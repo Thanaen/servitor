@@ -1,0 +1,159 @@
+namespace servitor.app
+
+/// What a turn gave.
+@derive(Eq, Show)
+pub enum Outcome {
+    Said(str)
+    Stopped
+    Failed(Fault)
+}
+
+@derive(Copy, Eq, Show)
+pub enum FaultKind { LoggedOut, NoQuota, Broken }
+
+@derive(Eq, Show)
+pub struct Fault { pub kind: FaultKind, pub why: str }
+
+@derive(Eq, Show)
+pub struct Told {
+    pub outcome: Outcome
+    pub tokens_in: i64 = 0
+    pub tokens_out: i64 = 0
+}
+
+/// A question for the model.
+pub struct Question {
+    pub turn: i64
+    pub token: str
+    pub model: str
+    pub system: str
+    /// Content blocks of the user message: texts and images.
+    pub content: Vec<std.json.Value>
+    pub tools: bool = true
+    /// The place served, 0 when the turn is not a conversation: then no new message may correct it.
+    pub place_id: i64 = 0
+    pub person_id: i64 = 0
+    /// Channel where « writes… » is shown, empty for none.
+    pub channel: str = ""
+    pub limit_secs: i64 = 1800
+}
+
+priv fn user_line(content: Vec<std.json.Value>) -> str {
+    jobj([("type", js("user")), ("message", jobj([("role", js("user")), ("content", jlist(content))]))]).encode()
+}
+
+pub fn text_block(s: str) -> std.json.Value { jobj([("type", js("text")), ("text", js(s))]) }
+
+/// Any tool we did not ask for means the CLI changed. Better no answer than an unknown power.
+pub fn stray_tool(init: std.json.Value) -> str from {} {
+    for t in jitems(init, "tools") {
+        match t.as_str() { .Some(n) => { if n != "WebSearch" && !n.starts_with("mcp__servitor__") { return n.clone() } }, .None => {} }
+    }
+    ""
+}
+
+/// Sorts the failures of `claude` by what must be done about them.
+pub fn fault_of(result: str) -> Fault {
+    let low = std.text.lower(result)
+    let why = servitor.domain.clip(result, 300)
+    for w in ["not logged in", "/login", "oauth", "authenticat", "api key", "401"] { if low.contains(w) { return Fault { kind: .LoggedOut, why } } }
+    for w in ["usage limit", "hit your limit", "limit reached", "rate limit", "resets "] { if low.contains(w) { return Fault { kind: .NoQuota, why } } }
+    Fault { kind: .Broken, why }
+}
+
+priv fn note_quota(mut db: bsqlite.Database, info: std.json.Value) needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    for w in ["five_hour", "seven_day"] {
+        match jat(info, "unifiedWindows.$w.utilization") {
+            .Some(u) => servitor.store.set_quota(mut db, w, ((u.as_f64() ?? 0.0) * 100.0).to_i64(), jint(info, "unifiedWindows.$w.resetsAt"), wall())?,
+            .None => {}
+        }
+    }
+}
+
+/// Addresses found by a web search become readable in this place.
+priv fn note_search(mut db: bsqlite.Database, place_id: i64, line: std.json.Value) needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    for b in jitems(line, "message.content") {
+        let t = jtext(b, "content")
+        if t.starts_with("Web search results") { for u in servitor.domain.find_urls(t) { servitor.store.see_url(mut db, place_id, u.key, wall())? } }
+    }
+}
+
+/// Asks the model and follows the turn to its end: corrections, stop request, quota and searches included.
+pub fn ask_model(mut db: bsqlite.Database, c: Config, bot: Bot, q: Question, search_place: i64) -> Told needs { Door, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, http.Client } fails { bsqlite.Error } {
+    let dial = try Link.connect(c.brain)
+    match move dial {
+        .Ok(l) => {
+            let link = l
+            let told = try follow(mut db, c, bot, q, search_place, mut link)
+            Link.close(move link)
+            told?
+        }
+        .Err(_) => broken("le service du cerveau ne répond pas"),
+    }
+}
+
+priv fn broken(why: str) -> Told { Told { outcome: .Failed(Fault { kind: .Broken, why: why.clone() }) } }
+
+priv fn follow(mut db: bsqlite.Database, c: Config, bot: Bot, q: Question, search_place: i64, mut link: Link) -> Told needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, http.Client } fails { bsqlite.Error } {
+    let start = jobj([("model", js(q.model)), ("system", js(q.system)), ("tools", jb(q.tools)), ("token", js(q.token)), ("socket", js(c.tools))]).encode()
+    let first = try { link.send(start)?; link.next(20_000)? } catch { _ => return broken("le service du cerveau a coupé") }
+    match first { .Line(s) => { if jtext(jparse(s), "type") != "ready" { return broken("le cerveau n'a pas démarré") } }, _ => return broken("le cerveau n'a pas démarré") }
+    try { link.send(user_line(q.content))? } catch { _ => return broken("le cerveau a coupé") }
+    let began = wall()
+    let sent: i64 = 1
+    let taken: i64 = 0
+    let last_typing: i64 = 0
+    let stopping: i64 = 0
+    let last_error: str = ""
+    let said: str = ""
+    loop {
+        let now = wall()
+        if stopping > 0 && now - stopping > 8 { return Told { outcome: .Stopped } }
+        if now - began > q.limit_secs && stopping == 0 { return broken("la tâche a dépassé ${q.limit_secs / 60} minutes") }
+        let got = try { link.next(500)? } catch { _ => .End }
+        match got {
+            .Quiet => {
+                if stopping == 0 {
+                    let state = match servitor.store.turn(mut db, q.turn)? { .Some(t) => t.state, .None => "stop" }
+                    if state == "stop" {
+                        stopping = now
+                        try { link.send(r#"{"type":"control_request","request_id":"stop","request":{"subtype":"interrupt"}}"#)? } catch { _ => return Told { outcome: .Stopped } }
+                        continue
+                    }
+                    if q.place_id != 0 {
+                        for m in servitor.store.waiting(mut db, q.place_id)? {
+                            if m.person_id != q.person_id { break }
+                            servitor.store.set_message_state(mut db, m.id, servitor.store.TAKEN)?
+                            try { link.send(user_line([text_block("Nouveau message pendant ton travail, tiens-en compte sans repartir de zéro :\n${m.author} : ${m.body}")]))? } catch { _ => return broken("le cerveau a coupé") }
+                            sent += 1
+                        }
+                    }
+                    if !q.channel.is_empty() && now - last_typing >= 8 { typing(c, bot.token, q.channel); last_typing = now }
+                }
+            }
+            .End => return if stopping > 0 { Told { outcome: .Stopped } } else if last_error.is_empty() { broken("Claude s'est arrêté sans répondre") } else { Told { outcome: .Failed(fault_of(last_error)) } },
+            .Line(s) => {
+                let v = jparse(s)
+                let kind = jtext(v, "type")
+                if kind == "" && !s.starts_with("{") { last_error = s.clone() }
+                if kind == "system" && jtext(v, "subtype") == "init" && q.tools {
+                    let odd = stray_tool(v)
+                    if !odd.is_empty() { return broken("outil inattendu dans Claude : $odd") }
+                    for m in jitems(v, "mcp_servers") { if jtext(m, "status") == "failed" { return broken("Claude ne joint pas mes outils") } }
+                }
+                if kind == "user" && jbool(v, "isReplay") { taken += 1 }
+                if kind == "user" { note_search(mut db, search_place, v)? }
+                if kind == "rate_limit_event" { match jat(v, "rate_limit_info") { .Some(i) => note_quota(mut db, i)?, .None => {} } }
+                if kind == "result" {
+                    let tokens_in = jint(v, "usage.input_tokens") + jint(v, "usage.cache_creation_input_tokens") + jint(v, "usage.cache_read_input_tokens")
+                    let tokens_out = jint(v, "usage.output_tokens")
+                    if stopping > 0 { return Told { outcome: .Stopped, tokens_in, tokens_out } }
+                    if jbool(v, "is_error") { return Told { outcome: .Failed(fault_of(if jhas(v, "result") { jtext(v, "result") } else { jtext(v, "errors.0") })), tokens_in, tokens_out } }
+                    said = std.text.trim("$said\n\n${jtext(v, "result")}")
+                    // A correction sent too late for this answer gets its own.
+                    if taken >= sent { return Told { outcome: .Said(said), tokens_in, tokens_out } }
+                }
+            }
+        }
+    }
+}

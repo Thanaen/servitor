@@ -97,6 +97,7 @@ pub fn hear(mut db: bsqlite.Database, c: Config, me: str, d: std.json.Value, now
     })?
     if added is .None { return .Nothing }
     for u in servitor.domain.find_urls(raw) { servitor.store.see_url(mut db, p.id, u.key, now)? }
+    for a in jitems(d, "attachments") { for u in servitor.domain.find_urls(jtext(a, "url")) { servitor.store.see_url(mut db, p.id, u.key, now)? } }
     if is_order && order == "stop" { let _ = servitor.store.stop_turn(mut db, p.id)?; return .Stop(p.id) }
     if is_order { servitor.store.set_muted(mut db, p.id, now + 4 * 3600)?; let _ = servitor.store.stop_turn(mut db, p.id)?; return .Hush(p.id) }
     if answer { .ToAnswer } else { .Nothing }

@@ -1,0 +1,125 @@
+namespace servitor.app
+
+/// Starts what is due. Every date is claimed once in the database, so a restart never runs it twice.
+pub fn run_due(mut db: bsqlite.Database, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    for j in servitor.store.due_jobs(mut db, now)? {
+        let next: Option<i64> = if j.cron.is_empty() { .None } else {
+            let tz = servitor.agenda.zone_or_utc(j.tz)
+            // From now on, not from the missed date: after a long stop a job runs once, not a hundred times.
+            try { .Some(servitor.agenda.next_run(j.cron, tz, now)?) } catch { _ => .None }
+        }
+        let late = now - j.next_at
+        if j.kind == "rappel" {
+            // A reminder is always worth delivering, even late.
+            match servitor.store.claim_run(mut db, j, next, "en_cours", now)? {
+                .Some(run) => remind(mut db, j, run, late, now)?,
+                .None => {}
+            }
+        } else {
+            let _ = servitor.store.claim_run(mut db, j, next, if late > j.grace { "manquee" } else { "attente" }, now)?
+        }
+    }
+}
+
+priv fn remind(mut db: bsqlite.Database, j: servitor.store.Job, run: i64, late: i64, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let who = match servitor.store.place(mut db, j.place_id)? {
+        .Some(p) => if p.kind is .Dm { "" } else { match servitor.store.person(mut db, j.person_id)? { .Some(x) => "<@${x.discord_id}> ", .None => "" } },
+        .None => "",
+    }
+    let excuse = if late > 900 { "\n-# Avec ${late / 60} minutes de retard : j'étais arrêté." } else { "" }
+    servitor.store.enqueue(mut db, servitor.store.Outgoing { place_id: j.place_id, body: "⏰ $who${servitor.domain.clip(j.payload, 1800)}$excuse", job_id: j.id, job_run_id: run, nonce: "j$run-0" }, now)?
+}
+
+/// Repairs what a sudden stop left open: unanswered messages, running turns and automations.
+pub fn recover(mut db: bsqlite.Database, now: i64) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let again = servitor.store.requeue_taken(mut db)?
+    for run in servitor.store.open_runs(mut db)? {
+        match servitor.store.job(mut db, servitor.store.run_job(mut db, run)?)? {
+            // The nonce makes this harmless when it was queued already.
+            .Some(j) => { if j.kind == "rappel" { remind(mut db, j, run, 0, now)?; continue } }
+            .None => {}
+        }
+        // Its answer may already wait in the outbox: then it is not lost.
+        if !servitor.store.has_delivery(mut db, run)? { let _ = servitor.store.end_run(mut db, run, "echec", "interrompue par un arrêt", now)? }
+    }
+    servitor.store.fail_granted(mut db)?
+    again
+}
+
+/// The clock of the bot: automations, daily cleaning, weekly report and proof of life.
+pub fn clock_loop(mut db: bsqlite.Database, c: Config, bot: Bot) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { bsqlite.Error } {
+    let last_day: i64 = 0
+    let last_ping: i64 = 0
+    while true {
+        let now = wall()
+        run_due(mut db, now)?
+        servitor.store.set_meta(mut db, "agenda_ok", "$now")?
+        if now - last_ping >= 60 {
+            last_ping = now
+            let seen = std.num.parse_i64(servitor.store.get_meta(mut db, "discord_ok")?) ?? 0
+            let url = secret(c, "alert_url")
+            // Silence is the alarm: the outside service writes an e-mail when this stops.
+            if !url.is_empty() && now - seen < 180 { let _ = try call(c, .Get, url, [("user-agent", "servitor")], [], 100_000, 10) }
+        }
+        if now - last_day >= 86400 {
+            last_day = now
+            servitor.store.tidy(mut db, now)?
+            daily(mut db, c, bot, now)?
+        }
+        std.sys.Clock.sleep(std.time.seconds(2))
+    }
+}
+
+/// Once a day: the report of the week on Mondays, and the end of the Claude token.
+priv fn daily(mut db: bsqlite.Database, c: Config, bot: Bot, now: i64) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { bsqlite.Error } {
+    let last = std.num.parse_i64(servitor.store.get_meta(mut db, "digest_at")?) ?? 0
+    if last == 0 { servitor.store.set_meta(mut db, "digest_at", "$now")? }
+    if last > 0 && now - last >= 7 * 86400 - 3600 {
+        servitor.store.set_meta(mut db, "digest_at", "$now")?
+        for f in servitor.store.feedbacks(mut db, "nouveau")? { offer_issue(mut db, c, bot, f.id)? }
+    }
+    let made = std.num.parse_i64(std.text.trim(secret(c, "claude_token_date"))) ?? 0
+    if made > 0 {
+        let left = 365 - (now - made) / 86400
+        if left <= 30 { tell_owner(mut db, c, bot, "Mon accès à Claude expire dans ${std.num.max(left, 0)} jours. Sur ma machine : `claude setup-token`, puis `sudo servitor-secret claude_token`.")? }
+    }
+}
+
+/// Sends the outbox, one message at a time and in order for each place.
+pub fn send_loop(mut db: bsqlite.Database, c: Config, bot: Bot) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { bsqlite.Error } {
+    while true {
+        let now = wall()
+        match servitor.store.next_outgoing(mut db, now)? {
+            .None => std.sys.Clock.sleep(std.time.millis(200)),
+            .Some(m) => {
+                let to = match servitor.store.place(mut db, m.place_id)? { .Some(p) => p.discord_id, .None => "" }
+                let hide = false
+                for u in servitor.domain.find_urls(m.body) { if !servitor.store.has_seen_url(mut db, m.place_id, u.key)? { hide = true } }
+                let sent = if to.is_empty() { Sent.Refused("lieu inconnu") } else { send(c, bot.token, to, m, hide) }
+                match sent {
+                    .Done(id) => {
+                        servitor.store.sent_outgoing(mut db, m, id, c.name, now)?
+                        if m.job_run_id > 0 { finish_delivery(mut db, c, bot, m, "livree", "")? }
+                    }
+                    .Later(secs) => {
+                        // Two days of tries, then it is lost and said so.
+                        if m.tries > 600 { servitor.store.drop_outgoing(mut db, m.id)?; if m.job_run_id > 0 { finish_delivery(mut db, c, bot, m, "echec", "Discord injoignable")? } }
+                        else { servitor.store.retry_outgoing(mut db, m.id, now + std.num.min(secs * (1 + m.tries), 300))? }
+                    }
+                    .Refused(why) => {
+                        log("discord: message ${m.id} refusé : $why")
+                        servitor.store.drop_outgoing(mut db, m.id)?
+                        if m.job_run_id > 0 { finish_delivery(mut db, c, bot, m, "echec", why)? }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn finish_delivery(mut db: bsqlite.Database, c: Config, bot: Bot, m: servitor.store.Outgoing, state: str, detail: str) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { bsqlite.Error } {
+    match servitor.store.job(mut db, m.job_id)? {
+        .Some(j) => { let _ = close_run(mut db, c, bot, m.job_run_id, j, state, detail)? }
+        .None => { let _ = servitor.store.end_run(mut db, m.job_run_id, state, detail, wall())? }
+    }
+}

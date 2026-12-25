@@ -93,16 +93,17 @@ pub fn run_job(mut db: bsqlite.Database, run_id: i64) -> i64 needs { std.sys.Fs 
     int_at(db.query_params("SELECT job_id FROM job_run WHERE id = ?", [num(run_id)])?, 0, 0)
 }
 
-/// Runs cut by a stop: the job cannot tell what was done, so it is a failure, never a silent success.
-pub fn fail_orphan_runs(mut db: bsqlite.Database, now: i64) -> Vec<i64> needs { std.sys.Fs } fails { bsqlite.Error } {
+/// Runs that a stop may have cut.
+pub fn open_runs(mut db: bsqlite.Database) -> Vec<i64> needs { std.sys.Fs } fails { bsqlite.Error } {
     let r = db.query("SELECT id FROM job_run WHERE state = 'en_cours'")?
     let out: Vec<i64> = []
-    for i in 0..r.len() {
-        let id = int_at(r, i, 0)
-        let _ = end_run(mut db, id, "echec", "interrompue par un arrêt", now)?
-        out.push(id)
-    }
+    for i in 0..r.len() { out.push(int_at(r, i, 0)) }
     out
+}
+
+/// Whether the result of a run is on its way to Discord.
+pub fn has_delivery(mut db: bsqlite.Database, run_id: i64) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    !db.query_params("SELECT 1 FROM outbox WHERE job_run_id = ? AND state = 'attente'", [num(run_id)])?.is_empty()
 }
 
 @derive(Eq, Show)
@@ -170,4 +171,9 @@ pub fn sent_outgoing(mut db: bsqlite.Database, m: Outgoing, discord_id: str, bot
 
 pub fn outbox_left(mut db: bsqlite.Database) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
     int_at(db.query("SELECT count(*) FROM outbox WHERE state = 'attente'")?, 0, 0)
+}
+
+/// Puts back a run that could not start, for example because Claude is logged out.
+pub fn wait_again(mut db: bsqlite.Database, run_id: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("UPDATE job_run SET state = 'attente' WHERE id = ? AND state = 'en_cours'", [num(run_id)])?
 }

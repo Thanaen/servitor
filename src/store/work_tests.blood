@@ -18,20 +18,6 @@ test "a due date runs once and three failures suspend the job" {
     }
 }
 
-test "a run cut by a stop is a failure" {
-    provide { std.sys.Host } {
-        let db = bsqlite.Database.open_memory_rw()?
-        defer bsqlite.Database.close(move db)
-        prepare(mut db)?
-        let _ = add_job(mut db, Job { place_id: 1, person_id: 1, kind: "rappel", title: "t", payload: "p", next_at: 100 }, 1)?
-        let j = due_jobs(mut db, 100)?[0].clone()
-        let _ = claim_run(mut db, j, .None, "en_cours", 100)?
-        assert due_jobs(mut db, 9999)?.len() == 0
-        assert fail_orphan_runs(mut db, 200)?.len() == 1
-        assert fail_orphan_runs(mut db, 200)?.len() == 0
-    }
-}
-
 test "the outbox keeps order inside a place and never sends twice" {
     provide { std.sys.Host } {
         let db = bsqlite.Database.open_memory_rw()?

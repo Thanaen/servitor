@@ -7,6 +7,8 @@ pub struct Reply {
     pub location: str
     /// Seconds asked by the server before another try.
     pub retry_after: i64
+    /// `mcp-session-id`, for external MCP servers.
+    pub session: str = ""
     pub body: Vec<u8>
 }
 
@@ -45,6 +47,7 @@ pub fn call(c: Config, method: http.Method, url: str, headers: Vec<(str, str)>, 
             kind: match got.header("content-type") { .Some(s) => s.clone(), .None => "" },
             location: match got.header("location") { .Some(s) => s.clone(), .None => "" },
             retry_after: std.num.parse_i64(match got.header("retry-after") { .Some(s) => s.clone(), .None => "0" }) ?? 0,
+            session: match got.header("mcp-session-id") { .Some(s) => s.clone(), .None => "" },
             body: got.body.clone(),
         }
     } catch {

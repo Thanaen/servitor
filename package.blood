@@ -1,13 +1,13 @@
 Package {
     name: "servitor"
-    version: "0.1.0"
+    version: "0.9.0"
     entry: "servitor.main"
     toolchain: "0.0.23"
+    ffi: .Some { value: Ffi { symbols: [] } }
     deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
         Dep { name: "html", source: .Blood, caps: [] }
-        Dep { name: "mcp", source: .Blood, caps: [.Stdio] }
         Dep { name: "schedule", source: .Blood, caps: [.Clock] }
         Dep { name: "time", source: .Blood, caps: [.Fs] }
     ]

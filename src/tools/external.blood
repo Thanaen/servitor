@@ -1,0 +1,83 @@
+namespace servitor.app
+
+/// An answer of an MCP server comes as JSON, or as one event of a stream.
+priv fn rpc_answer(r: Reply) -> std.json.Value {
+    if !r.kind.contains("event-stream") { return r.json() }
+    let last: std.json.Value = .Null
+    for line in std.text.lines(r.text()) {
+        if line.starts_with("data:") {
+            let v = jparse(std.text.trim(servitor.domain.cut(line, 5, line.len())))
+            if jhas(v, "result") || jhas(v, "error") { last = v }
+        }
+    }
+    last
+}
+
+/// One exchange with an external MCP server. The key never leaves the gateway.
+priv fn rpc(c: Config, s: McpServer, method: str, params: std.json.Value) -> std.json.Value needs { http.Client, std.sys.Fs } fails { WebFail } {
+    let head: Vec<(str, str)> = [("content-type", "application/json"), ("accept", "application/json, text/event-stream"), ("user-agent", "servitor")]
+    if s.secret != "-" {
+        let key = secret(c, s.secret)
+        if key.is_empty() { fail WebFail { why: "il manque le secret ${s.secret}" } }
+        head.push(("authorization", "Bearer $key"))
+    }
+    let hello = jobj([("jsonrpc", js("2.0")), ("id", jn(1)), ("method", js("initialize")), ("params", jobj([("protocolVersion", js("2025-06-18")), ("capabilities", jobj([])), ("clientInfo", jobj([("name", js("servitor")), ("version", js(VERSION))]))]))])
+    let r = call(c, .Post, s.url, head, std.bytes.of_str(hello.encode()), 2_000_000, 30)?
+    if !r.ok() { fail WebFail { why: "${s.name} répond ${r.status}" } }
+    if !r.session.is_empty() { head.push(("mcp-session-id", r.session.clone())) }
+    head.push(("mcp-protocol-version", if jhas(rpc_answer(r), "result.protocolVersion") { jtext(rpc_answer(r), "result.protocolVersion") } else { "2025-06-18" }))
+    let _ = call(c, .Post, s.url, head, std.bytes.of_str(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#), 100_000, 30)?
+    let ask_ = jobj([("jsonrpc", js("2.0")), ("id", jn(2)), ("method", js(method)), ("params", params.clone())])
+    let got = call(c, .Post, s.url, head, std.bytes.of_str(ask_.encode()), 8_000_000, 120)?
+    if !got.ok() { fail WebFail { why: "${s.name} répond ${got.status}" } }
+    let v = rpc_answer(got)
+    if jhas(v, "error") { fail WebFail { why: "${s.name} : ${servitor.domain.clip(jtext(v, "error.message"), 300)}" } }
+    match jat(v, "result") { .Some(x) => x.to_owned(), .None => fail WebFail { why: "${s.name} n'a rien répondu d'utile" } }
+}
+
+priv fn permits(s: McpServer, tool_name: str) -> bool { s.tools.contains("*") || s.tools.contains(tool_name) }
+
+/// Tools of the external servers, limited to those the owner listed, and kept for one hour.
+pub fn external_tools(mut db: bsqlite.Database, c: Config) -> Vec<std.json.Value> needs { http.Client, std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    let out: Vec<std.json.Value> = []
+    for s in c.mcp {
+        let key = "mcp:${s.name}"
+        let kept = jparse(servitor.store.get_meta(mut db, key)?)
+        let list = if wall() - jint(kept, "at") < 3600 { jitems(kept, "tools") } else {
+            let fresh = try rpc(c, s, "tools/list", jobj([]))
+            match fresh {
+                .Ok(v) => { servitor.store.set_meta(mut db, key, jobj([("at", jn(wall())), ("tools", jlist(jitems(v, "tools")))]).encode())?; jitems(v, "tools") }
+                .Err(_) => jitems(kept, "tools"),
+            }
+        }
+        for x in list {
+            if !permits(s, jtext(x, "name")) { continue }
+            out.push(jobj([("name", js("${s.name}__${jtext(x, "name")}")), ("description", js(jtext(x, "description"))), ("inputSchema", match jat(x, "inputSchema") { .Some(i) => i.to_owned(), .None => jparse(r#"{"type":"object"}"#) })]))
+        }
+    }
+    out
+}
+
+/// Calls an external tool. The owner opens each server once per place.
+priv fn external(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str, args: std.json.Value) -> Out needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { bsqlite.Error } {
+    let cut_at = std.text.find(name, "__") ?? 0
+    let server = servitor.domain.cut(name, 0, cut_at)
+    let tool_name = servitor.domain.cut(name, cut_at + 2, name.len())
+    for s in c.mcp {
+        if s.name != server { continue }
+        if !permits(s, tool_name) { return no("Cet outil n'est pas permis.") }
+        if !t.granted && !servitor.store.is_allowed(mut db, t.place.id, "service:$server")? {
+            return ask_first(mut db, c, bot, t, name, args, true, "Utiliser le service **$server** ici : `$tool_name`\n`${servitor.domain.clip(args.encode(), 600)}`")?
+        }
+        let r = try rpc(c, s, "tools/call", jobj([("name", js(tool_name)), ("arguments", args.clone())]))
+        return match r {
+            .Err(e) => no("Échec : ${e.why}"),
+            .Ok(v) => {
+                let text: str = ""
+                for b in jitems(v, "content") { if jtext(b, "type") == "text" { text.push("${jtext(b, "text")}\n") } }
+                Out { ok: !jbool(v, "isError"), text: servitor.domain.clip(text, 28_000) }
+            }
+        }
+    }
+    no("Service inconnu : $server")
+}

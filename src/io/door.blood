@@ -1,0 +1,27 @@
+namespace servitor.app
+
+/// Unix sockets for several threads. `std.sys.Unix` cannot cross into a thread in Blood 0.0.23, while the C
+/// library it calls can. Remove this file when it becomes shareable.
+pub shareable service Door {
+    fn dial(path: str) -> std.os.Fd from {} fails { std.sys.IoError };
+    fn open_door(path: str, mode: u32) -> std.os.Fd from {} fails { std.sys.IoError };
+    fn welcome(listener: std.os.Fd) -> std.os.Fd from {} fails { std.sys.IoError };
+}
+
+pub layer Door.Live: Door needs { std.os.Libc } {
+    fn dial(path: str) -> std.os.Fd fails { std.sys.IoError } {
+        try { std.os.unix_connect(path)? } catch { std.os.Errno { code } => fail std.sys.io_of(code, path) }
+    }
+    fn open_door(path: str, mode: u32) -> std.os.Fd fails { std.sys.IoError } {
+        try { std.os.unix_listen_with_mode(path, 64, mode)? } catch { std.os.Errno { code } => fail std.sys.io_of(code, path) }
+    }
+    fn welcome(listener: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } {
+        loop {
+            let got = try std.os.unix_accept(listener)
+            match move got {
+                .Ok(fd) => return move fd,
+                .Err(e) => if e.code != std.os.EINTR { fail std.sys.io_of(e.code, "") },
+            }
+        }
+    }
+}

@@ -21,7 +21,8 @@ pub struct Config {
     pub small_model: str = "haiku"
     pub tz: str = "Europe/Paris"
     pub db: str = "/var/lib/servitor/servitor.db"
-    pub secrets: str = "/run/credentials/servitor-gateway.service"
+    /// What precedes the name of a secret in its path.
+    pub secrets: str = "/run/credentials/servitor-gateway.service/secrets_"
     pub proxy: str = "127.0.0.1:18443"
     pub api: str = "https://discord.com/api/v10"
     pub gateway: str = "gateway.discord.gg"
@@ -91,7 +92,7 @@ pub fn load_config(path: str) -> (Config, Vec<str>) needs { std.sys.Fs } fails {
 /// A secret given by systemd, without its final newline. `""` when it does not exist.
 pub fn secret(c: Config, name: str) -> str from {} needs { std.sys.Fs } {
     try {
-        let b = std.sys.Fs.read_regular_bounded("${c.secrets}/$name", 20_000)?
+        let b = std.sys.Fs.read_regular_bounded("${c.secrets}$name", 20_000)?
         std.text.trim(std.text.from_utf8_lossy(b.view_of()))
     } catch { _ => "" }
 }

@@ -1,0 +1,43 @@
+namespace servitor.app
+
+/// The service that talks to Discord, keeps the database and decides every right.
+/// Each thread has its own connection to the database, and they share nothing else.
+pub fn gateway(c: Config) needs { std.tasks.Tasks, http.Client, http.HostLookup, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { bsqlite.Error, std.sys.IoError } {
+    let db = servitor.store.open(c.db)?
+    defer bsqlite.Database.close(move db)
+    let token = secret(c, "discord_token")
+    if token.is_empty() { log("il manque le secret discord_token"); return }
+    let bot = hello(c, token)
+    let again = recover(mut db, wall())?
+    log("servitor $VERSION : ${bot.name}, $again messages repris")
+    let _ = write_domains(mut db, c)?
+    if !register_commands(c, bot) { log("discord: commandes non enregistrées") }
+    // The brain user belongs to the group of this socket. Nobody else may open it.
+    let door = Door.open_door(c.tools, 0o660)?
+    defer std.sys.Net.close_quiet(move door)
+    // Three single threads, then the workers, then as many tool servers. The first worker is kept for
+    // conversations, so automations never make people wait.
+    let workers = c.workers + 1
+    let all = 3 + workers * 2
+    std.tasks.for_n_unordered(all, all, { i =>
+        if i == 0 { thread(c, bot, "discord", 0) }
+        else if i == 1 { thread(c, bot, "horloge", 0) }
+        else if i == 2 { thread(c, bot, "envoi", 0) }
+        else if i < 3 + workers { thread(c, bot, "travail", i - 3) }
+        else { tools_thread(c, bot, door) }
+    })
+}
+
+/// Discord may be away when the machine starts: wait for it instead of failing.
+priv fn hello(c: Config, token: str) -> Bot needs { http.Client, std.sys.Clock, std.sys.Stdio } {
+    let pause: i64 = 1
+    loop {
+        let r = try whoami(c, token)
+        match r {
+            .Ok(b) => return b.clone(),
+            .Err(e) => log("discord: ${e.why}, nouvelle tentative dans $pause s"),
+        }
+        std.sys.Clock.sleep(std.time.seconds(pause))
+        pause = std.num.min(pause * 2, 300)
+    }
+}

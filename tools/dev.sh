@@ -7,7 +7,7 @@ M=${SERVITOR_MACHINE:-servitor-dev}
 here="$(cd "$(dirname "$0")/.." && pwd)"
 sync() {
   tar czf - -C "$here" --exclude=.git --exclude=.blood --exclude=dist . |
-    "$K" machine shell "$M" -- sh -c 'mkdir -p /home/dev/servitor && cd /home/dev/servitor && find . -mindepth 1 -maxdepth 1 ! -name .blood ! -name dist ! -name package.lock -exec rm -rf {} + && tar xzf - --no-same-owner && chown -R dev:dev /home/dev/servitor'
+    "$K" machine shell "$M" -- sh -c 'mkdir -p /home/dev/servitor && cd /home/dev/servitor && find . -mindepth 1 -maxdepth 1 ! -name .blood ! -name dist -exec rm -rf {} + && tar xzf - --no-same-owner && chown -R dev:dev /home/dev/servitor'
 }
 case "$1" in
   sync) sync ;;

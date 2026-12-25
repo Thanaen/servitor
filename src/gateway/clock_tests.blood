@@ -1,0 +1,50 @@
+namespace servitor.app
+
+priv fn state_of(mut db: bsqlite.Database, sql: str) -> str from {} needs { std.sys.Fs } fails { bsqlite.Error } {
+    let r = db.query(sql)?
+    match r.cell(0, 0) { .Some(v) => match v { .Text(b) => std.text.from_utf8_lossy(b), .Int(n) => "$n", _ => "" }, .None => "" }
+}
+
+test "a month with stops: each date runs once, reminders are never lost" {
+    provide { std.sys.Host } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        servitor.store.prepare(mut db)?
+        let place = servitor.store.upsert_place(mut db, servitor.domain.Place { id: 0, kind: .Dm, discord_id: "d" })?
+        // 15 March 2027, 08:00 in Paris. The change of hour is on the 28th.
+        let start: i64 = 1_805_094_000
+        let _ = servitor.store.add_job(mut db, servitor.store.Job { place_id: place, person_id: 1, kind: "agent", title: "matin", payload: "p", cron: "30 8 * * *", next_at: start + 1800 }, start)?
+        let _ = servitor.store.add_job(mut db, servitor.store.Job { place_id: place, person_id: 1, kind: "rappel", title: "r", payload: "arroser", next_at: start + 5 * 86400 + 60 }, start)?
+        let now = start
+        while now < start + 30 * 86400 {
+            // Stopped from day 5 to day 7, noon.
+            let off = now > start + 5 * 86400 && now < start + 7 * 86400 + 4 * 3600
+            if !off { run_due(mut db, now)? }
+            now += 600
+        }
+        // 31 mornings, three of them during the stop: they count for one, too late to be useful.
+        assert state_of(mut db, "SELECT count(*) FROM job_run WHERE job_id = 1 AND state = 'attente'")? == "28"
+        assert state_of(mut db, "SELECT count(*) FROM job_run WHERE job_id = 1 AND state = 'manquee'")? == "1"
+        assert state_of(mut db, "SELECT count(*) FROM outbox WHERE body LIKE '%arroser%' AND body LIKE '%retard%'")? == "1"
+        // The last run is still at 08:30 on the local clock.
+        let tz = servitor.agenda.zone("Europe/Paris")?
+        assert servitor.agenda.local_text(tz, std.num.parse_i64(state_of(mut db, "SELECT max(due) FROM job_run WHERE job_id = 1")?)?, "%H:%M") == "08:30"
+    }
+}
+
+test "a sudden stop loses no message, no reminder and hides no failure" {
+    provide { std.sys.Host } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        servitor.store.prepare(mut db)?
+        let _ = servitor.store.add_message(mut db, servitor.store.Message { place_id: 1, person_id: 7, discord_id: "a", author: "x", body: "b", state: servitor.store.TAKEN, at: 1 })?
+        for k in ["rappel", "agent"] {
+            let _ = servitor.store.add_job(mut db, servitor.store.Job { place_id: 1, person_id: 1, kind: k.clone(), title: "t", payload: "p", next_at: 5 }, 1)?
+        }
+        for j in servitor.store.due_jobs(mut db, 9)? { let _ = servitor.store.claim_run(mut db, j, .None, "en_cours", 9)? }
+        assert recover(mut db, 10)? == 1
+        assert state_of(mut db, "SELECT count(*) FROM outbox")? == "1"
+        assert state_of(mut db, "SELECT state FROM job_run WHERE job_id = 2")? == "echec"
+        assert state_of(mut db, "SELECT state FROM message")? == servitor.store.WAITING
+    }
+}

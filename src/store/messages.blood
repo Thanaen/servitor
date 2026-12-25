@@ -140,3 +140,17 @@ pub fn wipe_history(mut db: bsqlite.Database, place_id: i64, now: i64) needs { s
         set_summary(mut d, place_id, "", 0)?
     }?
 }
+
+/// Discord id of the last message of a person here, or of anyone for `person_id` 0.
+pub fn last_message_of(mut db: bsqlite.Database, place_id: i64, person_id: i64) -> str from {} needs { std.sys.Fs } fails { bsqlite.Error } {
+    text_at(db.query_params("SELECT discord_id FROM message WHERE place_id = ?1 AND discord_id IS NOT NULL AND person_id <> 0 AND (?2 = 0 OR person_id = ?2) ORDER BY id DESC LIMIT 1", [num(place_id), num(person_id)])?, 0, 0)
+}
+
+pub fn oldest(mut db: bsqlite.Database, place_id: i64, after: i64, limit: i64) -> Vec<Message> needs { std.sys.Fs } fails { bsqlite.Error } {
+    messages_of(db.query_params("SELECT $MSG_COLS FROM message WHERE place_id = ? AND id > ? ORDER BY id LIMIT ?", [num(place_id), num(after), num(limit)])?)
+}
+
+/// The turn of a place answered these messages.
+pub fn close_taken(mut db: bsqlite.Database, place_id: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("UPDATE message SET state = '$SEEN' WHERE place_id = ? AND state = '$TAKEN'", [num(place_id)])?
+}

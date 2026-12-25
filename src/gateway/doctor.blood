@@ -1,0 +1,37 @@
+namespace servitor.app
+
+/// Checks each part for real and says what is broken. Returns 0 when everything works.
+pub fn doctor(c: Config) -> u8 needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { bsqlite.Error } {
+    let bad: u8 = 0
+    let db = servitor.store.open(c.db)?
+    defer bsqlite.Database.close(move db)
+    let checks: Vec<(str, str)> = []
+
+    checks.push(("propriétaire réglé", if c.owner.is_empty() { "« owner » manque dans les réglages" } else { "" }))
+    let token = secret(c, "discord_token")
+    let me = try whoami(c, token)
+    let bot = match me { .Ok(b) => b.clone(), .Err(_) => Bot { id: "", name: "", token: "" } }
+    checks.push(("Discord", match me { .Ok(_) => "", .Err(e) => e.why.clone() }))
+    for host in ["expired.badssl.com", "wrong.host.badssl.com", "self-signed.badssl.com"] {
+        let r = try call(c, .Get, "https://$host/", [], [], 100_000, 15)
+        checks.push(("certificat refusé : $host", match r { .Ok(x) => if x.status == 503 { "" } else { "accepté (${x.status}) : la vérification TLS ne marche pas" }, .Err(e) => e.why.clone() }))
+    }
+    let q = Question { turn: 0, token: "", model: c.small_model.clone(), system: "Réponds seulement : ok", content: [text_block("Réponds seulement : ok")], tools: false, limit_secs: 60 }
+    // Turn 0 does not exist, so the watcher would stop it: a real one is opened.
+    let turn = servitor.store.probe_turn(mut db, wall())?
+    let told = ask_model(mut db, c, bot, Question { turn, ..q }, 0)?
+    servitor.store.end_turn(mut db, turn, "fini", "", 0, 0, wall())?
+    checks.push(("Claude", match told.outcome { .Said(_) => "", .Stopped => "arrêté", .Failed(f) => f.why.clone() }))
+    let r = use_hands(c, jobj([("op", js("run")), ("place", jn(999_999)), ("command", js("echo ok")), ("secs", jn(60))]))
+    checks.push(("conteneurs", if std.text.trim(jtext(r, "out")) == "ok" { "" } else { jtext(r, "out") }))
+    for s in c.mcp {
+        let listed = try rpc(c, s, "tools/list", jobj([]))
+        checks.push(("service ${s.name}", match listed { .Ok(_) => "", .Err(e) => e.why.clone() }))
+    }
+    for x in checks {
+        std.sys.Stdio.eprintln("${if x.1.is_empty() { "✅" } else { "❌" }} ${x.0}${if x.1.is_empty() { "" } else { " : ${x.1}" }}")
+        if !x.1.is_empty() { bad = 1 }
+    }
+    std.sys.Stdio.eprintln(state_text(mut db, c, wall())?)
+    bad
+}

@@ -1,0 +1,48 @@
+namespace servitor.app
+
+/// `servitor brain`: one process per turn, started by systemd with the gateway's socket as input and output.
+/// It holds the Claude credentials and nothing else. The first line says how to start `claude`, which then
+/// inherits the socket and talks to the gateway directly.
+pub fn brain_main() -> u8 needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Random } {
+    let buf = std.bytes.Bytes.new()
+    try {
+        while buf.is_empty() || buf.byte(buf.len() - 1) != 10 {
+            if buf.len() > 2_000_000 || std.sys.Stdio.read_in(mut buf)? == 0 { return 1 }
+        }
+        let v = jparse(std.text.from_utf8_lossy(buf.view_of()))
+        let dir = "/tmp/tour-${std.text.to_hex(std.sys.Random.bytes(8) ?? [0])}"
+        std.sys.Fs.create_dir(dir)?
+        std.sys.Fs.write_atomic("$dir/system.txt", std.bytes.of_str(jtext(v, "system")))?
+        let args: Vec<str> = [
+            "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--replay-user-messages", "--no-session-persistence", "--strict-mcp-config", "--no-chrome", "--setting-sources", "",
+            "--model", jtext(v, "model"), "--system-prompt-file", "$dir/system.txt",
+        ]
+        if jbool(v, "tools") {
+            std.sys.Fs.write_atomic("$dir/mcp.json", std.bytes.of_str(mcp_config(jtext(v, "token"), jtext(v, "socket"))))?
+            for a in ["--tools", "WebSearch", "--allowedTools", "WebSearch,mcp__servitor", "--mcp-config", "$dir/mcp.json"] { args.push(a.clone()) }
+        } else {
+            for a in ["--tools", ""] { args.push(a.clone()) }
+        }
+        let cmd = std.sys.command("claude")
+        cmd.args = args
+        cmd.cwd = dir
+        // The gateway sends nothing more before this line, so nothing meant for `claude` was read here.
+        std.sys.Stdio.write_out("{\"type\":\"ready\"}\n")?
+        let opts = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
+        let child = std.sys.spawn_io(cmd, opts)?
+        let end = std.sys.IoChild.wait(move child)?
+        match end { .Code { code } => code, _ => 1 }
+    } catch {
+        _ => {
+            try { std.sys.Stdio.write_out("{\"type\":\"brain_error\"}\n")? } catch { _ => {} }
+            1
+        }
+    }
+}
+
+/// `claude` starts this relay as its only MCP server. The token opens the tools of one turn, and dies with it.
+priv fn mcp_config(token: str, socket: str) -> str {
+    let env = jobj([("T", js(token)), ("S", js(socket))])
+    let relay = jobj([("command", js("sh")), ("args", jlist([js("-c"), js("(printf '%s\\n' \"$$T\"; cat) | socat -t 5 - \"UNIX-CONNECT:$$S\"")])), ("env", env)])
+    jobj([("mcpServers", jobj([("servitor", relay)]))]).encode()
+}

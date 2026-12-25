@@ -1,0 +1,47 @@
+namespace servitor.app
+
+priv fn field(name: str, kind: str, about: str) -> (str, std.json.Value) {
+    let v = if kind == "liste" { jobj([("type", js("array")), ("items", jobj([("type", js("string"))])), ("description", js(about))]) } else { jobj([("type", js(kind)), ("description", js(about))]) }
+    (name.clone(), v)
+}
+
+/// The first `needed` fields are required.
+priv fn tool(name: str, about: str, fields: Vec<(str, std.json.Value)>, needed: u64) -> std.json.Value {
+    let req: Vec<std.json.Value> = []
+    for i in 0..std.num.min(needed, fields.len()) { req.push(js(fields[i].0)) }
+    jobj([("name", js(name)), ("description", js(about)), ("inputSchema", jobj([("type", js("object")), ("properties", jobj(fields)), ("required", jlist(req))]))])
+}
+
+/// Every tool of the agent, defined here and nowhere else. The rights are checked in `use_tool`.
+pub fn own_tools() -> Vec<std.json.Value> {
+    [
+        tool("rien_a_dire", "Termine sans rien envoyer. À appeler quand le silence est la bonne réponse : tu n'es pas concerné, ou une tâche automatique n'a rien trouvé d'intéressant. Ensuite, réponds juste « ok ».", [field("raison", "string", "Pourquoi, en quelques mots")], 1),
+        tool("reagir", "Met un emoji sur le dernier message. Suffit souvent à la place d'une réponse.", [field("emoji", "string", "Un seul emoji Unicode")], 1),
+        tool("lire_page", "Lit une page web publique. L'adresse doit venir d'un message, d'une recherche ou d'une page déjà lue ici, sinon un accord est demandé.", [field("url", "string", "Adresse complète"), field("debut", "integer", "Reprendre au caractère n, pour une longue page")], 1),
+        tool("memoriser", "Note un souvenir durable et utile : préférence, fait, décision. Une phrase complète, compréhensible seule. N'y mets jamais de mot de passe ni de clé.", [field("texte", "string", "Le souvenir"), field("sujet", "string", "La personne ou la chose concernée"), field("portee", "string", "« lieu » (par défaut), « serveur » ou « partout ». Au-delà de « lieu », la personne doit donner son accord.")], 1),
+        tool("chercher_memoire", "Cherche dans les souvenirs visibles ici. Ceux du contexte sont les plus fiables, pas tous.", [field("mots", "string", "Mots à chercher")], 1),
+        tool("noter_souvenir", "Dit si un souvenir s'est révélé juste ou faux. Sa confiance monte ou baisse.", [field("id", "integer", "Numéro du souvenir"), field("juste", "boolean", "Vrai s'il était juste et utile")], 2),
+        tool("corriger_souvenir", "Remplace le texte d'un souvenir devenu faux.", [field("id", "integer", "Numéro"), field("texte", "string", "Nouveau texte")], 2),
+        tool("oublier", "Efface un souvenir.", [field("id", "integer", "Numéro")], 1),
+        tool("chercher_historique", "Cherche dans les anciens messages de ce lieu.", [field("mots", "string", "Mots qui doivent tous apparaître")], 1),
+        tool("creer_tache", "Crée une automatisation. « rappel » envoie un texte tel quel. « agent » te réveille avec une consigne à exécuter. « script » lance une commande dans ton conteneur et publie sa sortie si elle n'est pas vide, sans modèle.", [
+            field("type", "string", "rappel, agent ou script"), field("titre", "string", "Titre court"), field("contenu", "string", "Texte du rappel, consigne pour toi, ou commande"),
+            field("quand", "string", "Date unique : +10m, +2h, +3j, 18:30 ou 2026-12-27 18:30, à l'heure de la personne"), field("rythme", "string", "Ou répétition, format cron à 5 champs : « 30 8 * * 1-5 »"),
+            field("controle", "string", "Pour « agent » : commande lancée d'abord. Sans sortie, tu n'es pas réveillé. Sinon tu reçois sa sortie."), field("destination", "string", "Autre lieu, si ce n'est pas ici : nom du salon ou de la personne"), field("urgent", "boolean", "Doit passer même quand le quota est presque épuisé"),
+        ], 3),
+        tool("taches", "Liste les automatisations de ce lieu.", [], 0),
+        tool("modifier_tache", "Change une automatisation : ne donne que ce qui change.", [field("id", "integer", "Numéro"), field("quand", "string", "Nouvelle date, mêmes formats"), field("rythme", "string", "Nouveau rythme cron"), field("titre", "string", "Nouveau titre"), field("contenu", "string", "Nouveau contenu"), field("active", "boolean", "Faux pour suspendre, vrai pour reprendre")], 1),
+        tool("supprimer_tache", "Supprime une automatisation.", [field("id", "integer", "Numéro")], 1),
+        tool("shell", "Lance une commande bash dans ton conteneur Debian. Tu y es root et tu peux installer des paquets (apt, pip, npm). Le réseau ne mène qu'aux dépôts de paquets et aux domaines accordés. Les fichiers restent d'une fois sur l'autre.", [field("commande", "string", "Commande bash"), field("secondes", "integer", "Durée maximale, 120 par défaut, 1800 au plus")], 1),
+        tool("ecrire_fichier", "Écrit un fichier texte dans ton conteneur.", [field("chemin", "string", "Chemin, relatif à /home/agent"), field("contenu", "string", "Contenu complet")], 2),
+        tool("telecharger", "Télécharge une adresse publique dans ton conteneur, 8 Mo au plus. Sert aussi pour les pièces jointes. Mêmes règles que lire_page.", [field("url", "string", "Adresse"), field("chemin", "string", "Où l'écrire")], 2),
+        tool("envoyer_fichier", "Envoie ici un fichier de ton conteneur, 8 Mo au plus.", [field("chemin", "string", "Chemin du fichier"), field("texte", "string", "Message qui l'accompagne")], 1),
+        tool("voir_image", "Te montre une image de ton conteneur.", [field("chemin", "string", "Chemin d'un png, jpg, gif ou webp")], 1),
+        tool("navigateur", "Pilote un vrai navigateur, commande par commande : [\"open\",\"https://…\"], [\"snapshot\",\"-i\"] pour voir les éléments et leurs repères @e1, [\"click\",\"@e1\"], [\"fill\",\"@e2\",\"texte\"], [\"press\",\"Enter\"], [\"get\",\"text\",\"@e1\"], [\"scroll\",\"down\"], [\"back\"], [\"wait\",\"2000\"], [\"screenshot\"], [\"close\"]. À garder pour les pages que lire_page ne sait pas lire. Remplir un formulaire demande un accord par site.", [field("commande", "liste", "La commande et ses arguments")], 1),
+        tool("demander_domaine", "Demande au propriétaire d'ouvrir un domaine à ton conteneur.", [field("domaine", "string", "Par exemple api.exemple.fr"), field("raison", "string", "Pourquoi")], 2),
+        tool("savoir_faire", "Tes procédures écrites. « lire » en ouvre une, « ecrire » en crée ou remplace une quand tu as appris à faire quelque chose de réutilisable, « supprimer » l'efface.", [field("action", "string", "lire, ecrire ou supprimer"), field("nom", "string", "Nom court"), field("description", "string", "Quand s'en servir, une phrase"), field("contenu", "string", "Procédure en Markdown")], 2),
+        tool("envoyer_message", "Envoie un message ailleurs qu'ici. La personne ou le propriétaire voit le texte exact et donne son accord.", [field("destination", "string", "Nom du salon ou de la personne"), field("texte", "string", "Texte exact")], 2),
+        tool("ouvrir_fil", "Ouvre un fil sur le dernier message et y écrit. Utile pour une longue discussion.", [field("titre", "string", "Titre du fil"), field("texte", "string", "Premier message")], 2),
+        tool("signaler_probleme", "Signale ce qui est cassé ou pénible dans ton fonctionnement, pour que ton propriétaire l'améliore. Décris le problème technique, sans nom ni contenu de conversation.", [field("titre", "string", "Une phrase"), field("detail", "string", "Ce que tu faisais, ce qui s'est passé, ce qui aiderait"), field("grave", "boolean", "Vrai si quelque chose d'important ne marche plus")], 2),
+    ]
+}

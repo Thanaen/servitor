@@ -88,3 +88,15 @@ pub fn members(mut db: bsqlite.Database, place_id: i64) -> Vec<servitor.domain.P
     for i in 0..r.len() { out.push(person_at(r, i)) }
     out
 }
+
+/// A channel or thread by its name, in this server first.
+pub fn channel_named(mut db: bsqlite.Database, name: str, guild_id: str) -> Option<i64> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let r = db.query_params("SELECT id FROM place WHERE kind <> 'dm' AND (lower(name) = lower(?1) OR discord_id = ?1) ORDER BY (guild_id = ?2) DESC, id LIMIT 1", [txt(name), txt(guild_id)])?
+    if r.is_empty() { .None } else { .Some(int_at(r, 0, 0)) }
+}
+
+/// A person by name. Two people with the same name are nobody: the caller must ask.
+pub fn person_named(mut db: bsqlite.Database, name: str) -> Option<servitor.domain.Person> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let r = db.query_params("SELECT id, discord_id, name, tz, is_bot FROM person WHERE is_bot = 0 AND (lower(name) = lower(?1) OR discord_id = ?1) LIMIT 2", [txt(name)])?
+    if r.len() == 1 { .Some(person_at(r, 0)) } else { .None }
+}

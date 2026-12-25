@@ -14,13 +14,13 @@ test "json paths never fail" {
 }
 
 test "lines cross a socket whole, and silence is not the end" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Door.Live } {
         let path = "/tmp/servitor-link-${std.text.to_hex(std.sys.Random.bytes(6)?)}.sock"
-        let door = std.sys.Unix.listen(path, 4)?
+        let door = Door.open_door(path, 0o600)?
         defer std.sys.Net.close_quiet(move door)
         let left = Link.connect(path)?
         defer Link.close(move left)
-        let right = Link.of(std.sys.Unix.accept(door)?)?
+        let right = Link.of(Door.welcome(door)?)?
         defer Link.close(move right)
         left.send("un")?
         left.send("deux é")?
@@ -28,7 +28,7 @@ test "lines cross a socket whole, and silence is not the end" {
         assert right.next(1000)? == .Line("deux é")
         assert right.next(10)? == .Quiet
         Link.close(move Link.connect(path)?)
-        let gone = Link.of(std.sys.Unix.accept(door)?)?
+        let gone = Link.of(Door.welcome(door)?)?
         defer Link.close(move gone)
         assert gone.next(1000)? == .End
     }

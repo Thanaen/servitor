@@ -1,0 +1,142 @@
+namespace servitor.app
+
+/// `servitor hands`: one process per request, started by systemd with the gateway's socket as input and output.
+/// It runs as a user without rights or secrets, and starts rootless containers: one per place for work, one for browsing.
+///
+/// Request: `{"op":"run"|"put"|"get"|"browse","place":3,"command":"…","path":"…","data":"<base64>","args":["…"],"secs":60}`.
+/// Answer: `{"code":0,"out":"…","data":"<base64>"}`.
+pub fn hands_main() -> u8 needs { std.sys.Stdio, std.sys.Process, std.sys.Clock } {
+    let buf = std.bytes.Bytes.new()
+    try {
+        while buf.is_empty() || buf.byte(buf.len() - 1) != 10 {
+            if buf.len() > 60_000_000 || std.sys.Stdio.read_in(mut buf)? == 0 { return 1 }
+        }
+        let answer = do_hands(jparse(std.text.from_utf8_lossy(buf.view_of())))
+        std.sys.Stdio.write_out("${answer.encode()}\n")?
+        0
+    } catch { _ => 1 }
+}
+
+pub const MAX_FILE: u64 = 8_000_000
+
+priv fn result(code: i64, out: str) -> std.json.Value { jobj([("code", jn(code)), ("out", js(out))]) }
+
+/// Runs a program and keeps the start and the end of what it wrote. Past its time it is killed.
+priv fn run(program: str, args: Vec<str>, input: Vec<u8>, secs: u64, keep: u64) -> (i64, Vec<u8>) needs { std.sys.Process, std.sys.Clock } {
+    let cmd = std.sys.command(program)
+    cmd.args = args.clone()
+    let opts = std.sys.SpawnOptions.piped()
+    opts.stderr = .MergeStdout
+    let started = try std.sys.spawn_io(cmd, opts)
+    match move started {
+        .Err(_) => (127, std.bytes.of_str("$program ne démarre pas").clone()),
+        .Ok(ch) => {
+            let child = ch
+            let out = std.bytes.Bytes.new()
+            let tail = std.bytes.Bytes.new()
+            let deadline = std.sys.Clock.now() + secs * 1_000_000_000
+            let code: i64 = try {
+                if !input.is_empty() { child.write_all(input)? }
+                child.close_stdin()
+                let open = true
+                while open && std.sys.Clock.now() < deadline {
+                    let chunk = std.bytes.Bytes.new()
+                    let quiet = false
+                    let n: u64 = try { child.read_stdout_within(mut chunk, 250_000_000)? } catch { std.sys.IoError { kind, .. } => { quiet = kind is .TimedOut; 0 } }
+                    if n == 0 && !quiet { open = false }
+                    let room = if out.len() < keep / 2 { keep / 2 - out.len() } else { 0 }
+                    let v = chunk.view_of()
+                    let head = std.num.min(room, v.len())
+                    out.push_bytes(v[0..head])
+                    tail.push_bytes(v[head..v.len()])
+                    if tail.len() > keep { tail.consume(tail.len() - keep / 2) }
+                }
+                if open { 124 } else {
+                    match child.wait_within(5_000_000_000)? { .Some(e) => match e { .Code { code } => code.to_i64(), _ => 137 }, .None => 124 }
+                }
+            } catch { _ => 1 }
+            std.sys.IoChild.abort(move child)
+            if out.len() + tail.len() > keep {
+                tail.consume(tail.len() - std.num.min(tail.len(), keep / 2))
+                out.push_str("\n[… sortie coupée …]\n")
+            }
+            out.push_bytes(tail.view_of())
+            (code, std.bytes.Bytes.into_vec(move out))
+        }
+    }
+}
+
+priv fn podman(args: Vec<str>, input: Vec<u8>, secs: u64) -> (i64, str) needs { std.sys.Process, std.sys.Clock } {
+    let (code, out) = run("podman", args, input, secs, 60_000)
+    (code, std.text.from_utf8_lossy(out))
+}
+
+/// Starts the container of a place if it is not running. It has no network card: only a socket to the proxy that suits it.
+/// Returns what went wrong, or `""`.
+priv fn ensure(name: str, image: str, door: str) -> str from {} needs { std.sys.Process, std.sys.Clock } {
+    let (_, seen) = podman(["inspect", "-f", "{{.State.Running}}", name.clone()], [], 30)
+    let state = std.text.trim(seen)
+    if state == "true" { return "" }
+    let (code, out) = if state == "false" { podman(["start", name.clone()], [], 60) } else {
+        podman([
+            "run", "-d", "--name", name.clone(), "--hostname", "servitor", "--network", "none", "--init", "--memory", "2g", "--pids-limit", "768", "--cpus", "2",
+            "--security-opt", "no-new-privileges", "--cap-drop", "ALL", "--cap-add", "CHOWN,DAC_OVERRIDE,FOWNER,FSETID,SETUID,SETGID,KILL",
+            "-v", "$door:/run/sortie.sock", "-v", "$name:/home/agent", "-w", "/home/agent", image.clone(),
+        ], [], 120)
+    }
+    if code == 0 { "" } else { "le conteneur ne démarre pas : ${servitor.domain.clip(out, 300)}" }
+}
+
+pub fn do_hands(q: std.json.Value) -> std.json.Value needs { std.sys.Process, std.sys.Clock } {
+    let place = jint(q, "place")
+    let secs = std.num.clamp(jint(q, "secs"), 1, 1800).to_u64()
+    let op = jtext(q, "op")
+    if place <= 0 { return result(1, "lieu invalide") }
+    if op == "browse" {
+        let name = "nav-$place"
+        let bad = ensure(name, "localhost/servitor-nav", "/run/servitor-egress/web.sock")
+        if !bad.is_empty() { return result(125, bad) }
+        let args: Vec<str> = ["exec", name.clone(), "agent-browser"]
+        for a in jitems(q, "args") { match a.as_str() { .Some(s) => args.push(s.clone()), .None => {} } }
+        let (code, out) = podman(args, [], secs)
+        if jtext(q, "path").is_empty() || code != 0 { return result(code, out) }
+        return fetch(name, jtext(q, "path"))
+    }
+    let name = "lieu-$place"
+    let bad = ensure(name, "localhost/servitor-lieu", "/run/servitor-egress/paquets.sock")
+    if !bad.is_empty() { return result(125, bad) }
+    if op == "run" {
+        // `timeout` ends the command inside the container; our own limit only ends the client.
+        let (code, out) = podman(["exec", "-i", name.clone(), "timeout", "-k", "5", "$secs", "bash", "-lc", jtext(q, "command")], [], secs + 10)
+        return result(code, out)
+    }
+    if op == "put" {
+        let data = std.enc.base64_decode_vec(std.bytes.of_str(jtext(q, "data")), .Standard) ?? []
+        let (code, out) = podman(["exec", "-i", name.clone(), "bash", "-c", "mkdir -p \"$$(dirname -- \"$$1\")\" && cat > \"$$1\"", "sh", jtext(q, "path")], data, 60)
+        return result(code, out)
+    }
+    if op == "get" { return fetch(name, jtext(q, "path")) }
+    result(1, "opération inconnue")
+}
+
+priv fn fetch(name: str, path: str) -> std.json.Value needs { std.sys.Process, std.sys.Clock } {
+    let (code, data) = run("podman", ["exec", name.clone(), "cat", "--", path.clone()], [], 60, MAX_FILE * 2)
+    if code != 0 { return result(code, std.text.from_utf8_lossy(data)) }
+    if data.len() > MAX_FILE { return result(1, "fichier trop gros : 8 Mo au plus") }
+    jobj([("code", jn(0)), ("out", js("")), ("data", js(std.enc.base64_str(data, .Standard)))])
+}
+
+/// One request from the gateway to the hands.
+pub fn use_hands(c: Config, q: std.json.Value) -> std.json.Value needs { Door, std.sys.Net, std.sys.Poll } {
+    let secs = std.num.clamp(jint(q, "secs"), 1, 1800).to_u64()
+    let dial = try Link.connect(c.hands)
+    match move dial {
+        .Ok(l) => {
+            let link = l
+            let got = try { link.send(q.encode())?; link.next((secs + 200) * 1000)? } catch { _ => .End }
+            Link.close(move link)
+            match got { .Line(s) => jparse(s), _ => result(1, "les mains ne répondent pas") }
+        }
+        .Err(_) => result(1, "le service des mains ne répond pas"),
+    }
+}

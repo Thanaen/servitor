@@ -285,3 +285,13 @@ pub fn tidy(mut db: bsqlite.Database, now: i64) needs { std.sys.Fs } fails { bsq
     let _ = db.exec_params("DELETE FROM seen_url WHERE at < ?", [num(old)])?
     let _ = db.exec_params("UPDATE approval SET state = 'expire' WHERE state = 'attente' AND expires < ?", [num(now)])?
 }
+
+/// A granted action cut by a stop may be half done: it is never run again by itself.
+pub fn fail_granted(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec("UPDATE approval SET state = 'echec' WHERE state = 'en_cours'")?
+}
+
+/// A turn without place, for checks.
+pub fn probe_turn(mut db: bsqlite.Database, now: i64) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    start_turn(mut db, 0, 0, 0, "essai-$now", "", now)?
+}

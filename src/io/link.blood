@@ -26,8 +26,8 @@ pub fn Link.of(move fd: std.os.Fd) -> Link needs { std.sys.Poll, std.sys.Net } f
     Link { fd: move fd, buf: std.bytes.Bytes.new(), scanned: 0, poll: p }
 }
 
-pub fn Link.connect(path: str) -> Link needs { std.sys.Unix, std.sys.Poll, std.sys.Net } fails { std.sys.IoError } {
-    Link.of(std.sys.Unix.connect(path)?)?
+pub fn Link.connect(path: str) -> Link needs { Door, std.sys.Poll, std.sys.Net } fails { std.sys.IoError } {
+    Link.of(Door.dial(path)?)?
 }
 
 pub fn Link.send(l: Link, line: str) needs { std.sys.Net } fails { std.sys.IoError } {

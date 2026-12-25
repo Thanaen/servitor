@@ -171,12 +171,13 @@ pub fn state_text(mut db: bsqlite.Database, c: Config, now: i64) -> str needs { 
     out
 }
 
-pub const VERSION: str = "1.0.0"
+pub const VERSION: str = "0.9.0"
 
 /// The lasting permission a request may become. Empty when each request must be asked again.
 pub fn lasting(a: servitor.store.Approval) -> str {
     let v = jparse(a.args)
     if a.action == "demander_domaine" { return "domaine:${jtext(v, "domaine")}" }
-    if a.action == "navigateur" { return "formulaire:${jtext(v, "_hote")}" }
+    if a.action == "navigateur" && jhas(v, "_hote") { return "formulaire:${jtext(v, "_hote")}" }
+    if a.action.contains("__") { return "service:${std.text.split(a.action, "__")[0]}" }
     ""
 }
