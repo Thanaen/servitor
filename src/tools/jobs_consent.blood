@@ -28,7 +28,7 @@ priv fn consent(mut db: bsqlite.Database, t: Ctx, j: servitor.store.Job) -> (boo
 }
 
 /// Asks for a job, described entirely. `before` is what it replaces.
-priv fn ask_job(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str, before: servitor.store.Job, j: servitor.store.Job, by_owner: bool, tz: time.TimeZone) -> Out needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { bsqlite.Error } {
+priv fn ask_job(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str, before: servitor.store.Job, j: servitor.store.Job, by_owner: bool, tz: time.TimeZone) -> Out needs { std.sys.Fs } fails { bsqlite.Error } {
     let kind = if j.kind == "rappel" { "Rappel" } else if j.kind == "agent" { "Consigne que j'exécuterai" } else { "Commande dans mon conteneur, dont je publierai la sortie" }
     let whither = if j.place_id == t.place.id { "" } else { ", ${place_label(mut db, j.place_id)?}" }
     let when = if j.cron.is_empty() { servitor.agenda.say_date(tz, j.next_at) } else { "au rythme `${j.cron}`, à partir de ${servitor.agenda.say_date(tz, j.next_at)}" }

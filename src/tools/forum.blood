@@ -123,7 +123,7 @@ priv fn publish_post(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, args
 }
 
 /// Rewrites a message of the bot. Requests for consent never change: people clicked on what they read.
-priv fn rewrite_message(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, args: std.json.Value) -> Out needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { bsqlite.Error } {
+priv fn rewrite_message(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, args: std.json.Value) -> Out needs { http.Client, std.sys.Fs } fails { bsqlite.Error } {
     let text = std.text.trim(jtext(args, "texte"))
     if text.is_empty() || servitor.domain.char_count(text) > 1900 { return no("Le nouveau texte fait entre 1 et 1900 caractères.") }
     let link = std.text.trim(jtext(args, "lien"))

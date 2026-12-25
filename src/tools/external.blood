@@ -66,7 +66,7 @@ pub fn external_tools(mut db: bsqlite.Database, c: Config) -> Vec<std.json.Value
 }
 
 /// Calls an external tool. The owner opens each server once per place.
-priv fn external(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str, args: std.json.Value) -> Out needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { bsqlite.Error } {
+priv fn external(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str, args: std.json.Value) -> Out needs { http.Client, std.sys.Fs } fails { bsqlite.Error } {
     let cut_at = std.text.find(name, "__") ?? 0
     let server = servitor.domain.cut(name, 0, cut_at)
     let tool_name = servitor.domain.cut(name, cut_at + 2, name.len())

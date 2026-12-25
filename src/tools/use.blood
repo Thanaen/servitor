@@ -57,7 +57,7 @@ priv fn ask_first(name: str, args: std.json.Value, by_owner: bool, summary: str,
 }
 
 /// Shows a call to the person who must accept it. What will run is stored now, word for word, and shown whole or not at all.
-priv fn ask_person(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, x: Ask, why: str) -> Out needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } fails { bsqlite.Error } {
+priv fn ask_person(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, x: Ask, why: str) -> Out needs { std.sys.Fs, std.sys.Clock, http.Client } fails { bsqlite.Error } {
     let summary = if why.is_empty() { x.summary.clone() } else { "${x.summary}\n-# Vérification automatique : ${std.text.replace(why, "`", "'")}" }
     let by_owner = x.by_owner
     let size = servitor.domain.char_count(summary)

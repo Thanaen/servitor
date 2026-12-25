@@ -150,7 +150,7 @@ priv fn serve_socket(mut db: bsqlite.Database, c: Config, bot: Bot, mut s: Sessi
     }
 }
 
-priv fn on_event(mut db: bsqlite.Database, c: Config, bot: Bot, kind: str, d: std.json.Value) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bsqlite.Error } {
+priv fn on_event(mut db: bsqlite.Database, c: Config, bot: Bot, kind: str, d: std.json.Value) needs { http.Client, std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
     if kind == "GUILD_CREATE" { learn_guild(mut db, d, bot.id)? }
     if kind == "CHANNEL_CREATE" || kind == "CHANNEL_UPDATE" || kind == "THREAD_CREATE" || kind == "THREAD_UPDATE" { let _ = learn_channel(mut db, d, "", bot.id)? }
     if kind == "MESSAGE_CREATE" { on_message(mut db, c, bot, d)? }

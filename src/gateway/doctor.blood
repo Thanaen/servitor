@@ -1,7 +1,7 @@
 namespace servitor.app
 
 /// Checks each part for real and says what is broken. Returns 0 when everything works.
-pub fn doctor(c: Config) -> u8 needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { bsqlite.Error } {
+pub fn doctor(c: Config) -> u8 needs { http.Client, std.sys.Fs, std.sys.Clock, Door, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { bsqlite.Error } {
     let bad: u8 = 0
     let db = servitor.store.open(c.db)?
     defer bsqlite.Database.close(move db)

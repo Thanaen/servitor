@@ -1,7 +1,5 @@
 namespace servitor.domain
 
-pub const DISCORD_LIMIT: u64 = 2000
-
 pub fn char_count(s: str) -> u64 {
     let n: u64 = 0
     for _c in s.chars() { n += 1 }

@@ -78,13 +78,6 @@ pub fn waiting(mut db: bsqlite.Database, place_id: i64) -> Vec<Message> needs { 
     messages_of(db.query_params("SELECT $MSG_COLS FROM message WHERE place_id = ? AND state = '$WAITING' ORDER BY id", [num(place_id)])?)
 }
 
-pub fn waiting_places(mut db: bsqlite.Database) -> Vec<i64> needs { std.sys.Fs } fails { bsqlite.Error } {
-    let r = db.query("SELECT place_id FROM message WHERE state = '$WAITING' GROUP BY place_id ORDER BY min(id)")?
-    let out: Vec<i64> = []
-    for i in 0..r.len() { out.push(int_at(r, i, 0)) }
-    out
-}
-
 pub fn set_message_state(mut db: bsqlite.Database, id: i64, state: str) needs { std.sys.Fs } fails { bsqlite.Error } {
     let _ = db.exec_params("UPDATE message SET state = ? WHERE id = ?", [txt(state), num(id)])?
 }

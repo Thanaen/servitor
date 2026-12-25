@@ -61,7 +61,7 @@ priv fn files_json(d: std.json.Value) -> str {
 }
 
 /// What a message received from Discord leads to.
-@derive(Eq, Show)
+@derive(Copy, Eq, Show)
 pub enum Heard {
     Nothing
     /// Stored, and a worker will answer it.

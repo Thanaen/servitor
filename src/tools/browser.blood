@@ -7,7 +7,7 @@ priv fn nav(mut db: bsqlite.Database, c: Config, t: Ctx, args: Vec<str>, path: s
 }
 
 /// One browser command. Only known ones pass, and those that send something need the consent of the person, site by site.
-priv fn browse(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, args: std.json.Value) -> Out needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
+priv fn browse(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, args: std.json.Value) -> Out needs { std.sys.Fs, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
     let cmd: Vec<str> = []
     for a in jitems(args, "commande") { cmd.push(a.as_str() ?? "") }
     if cmd.len() == 0 { return no("Commande vide.") }

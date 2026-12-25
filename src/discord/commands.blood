@@ -40,9 +40,10 @@ priv fn option_of(d: std.json.Value, name: str) -> std.json.Value {
 }
 
 /// Who clicked or typed.
+@derive(Copy)
 priv struct Actor { pub id: i64, pub is_owner: bool }
 
-pub fn on_interaction(mut db: bsqlite.Database, c: Config, bot: Bot, d: std.json.Value) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bsqlite.Error } {
+pub fn on_interaction(mut db: bsqlite.Database, c: Config, bot: Bot, d: std.json.Value) needs { http.Client, std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
     let u = if jhas(d, "member.user.id") { "member.user" } else { "user" }
     let discord_id = jtext(d, "$u.id")
     let guild = jtext(d, "guild_id")
@@ -192,7 +193,7 @@ pub fn state_text(mut db: bsqlite.Database, c: Config, now: i64) -> str needs { 
     out
 }
 
-pub const VERSION: str = "1.0.0"
+pub const VERSION: str = "1.0.1"
 
 /// The lasting permission a request may become. Empty when each request must be asked again.
 pub fn lasting(a: servitor.store.Approval) -> str {

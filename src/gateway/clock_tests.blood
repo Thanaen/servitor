@@ -54,3 +54,16 @@ test "a sudden stop loses no message, no reminder and hides no failure" {
         assert state_of(mut db, "SELECT state FROM message")? == servitor.store.WAITING
     }
 }
+
+test "a job whose next date cannot be found ends, and says so once" {
+    provide { std.sys.Host } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        servitor.store.prepare(mut db)?
+        let _ = servitor.store.add_job(mut db, servitor.store.Job { place_id: 1, person_id: 1, kind: "agent", title: "t", payload: "p", cron: "pas un rythme", next_at: 5 }, 1)?
+        run_due(mut db, 9)?
+        run_due(mut db, 20)?
+        assert state_of(mut db, "SELECT state FROM job")? == "finie"
+        assert state_of(mut db, "SELECT count(*) FROM outbox WHERE body LIKE '%rythme illisible%'")? == "1"
+    }
+}

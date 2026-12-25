@@ -3,7 +3,7 @@ namespace servitor.app
 /// The shortest time between two runs of an automation.
 priv const LEAST: i64 = 300
 
-priv fn create_job(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, args: std.json.Value, tz: time.TimeZone) -> Out needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { bsqlite.Error } {
+priv fn create_job(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, args: std.json.Value, tz: time.TimeZone) -> Out needs { http.Client, std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
     let now = wall()
     if t.granted {
         let j = accepted_job(args, now) catch { e => return no(e.why) }
@@ -34,7 +34,7 @@ priv const TOO_LONG: str = "Un rappel fait 1800 caractères au plus."
 
 priv fn too_long(j: servitor.store.Job) -> bool { j.kind == "rappel" && servitor.domain.char_count(j.payload) > 1800 }
 
-priv fn change_job(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str, args: std.json.Value, tz: time.TimeZone) -> Out needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { bsqlite.Error } {
+priv fn change_job(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str, args: std.json.Value, tz: time.TimeZone) -> Out needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
     let id = jint(args, "id")
     match servitor.store.job(mut db, id)? {
         .None => no("La tâche $id n'existe pas."),

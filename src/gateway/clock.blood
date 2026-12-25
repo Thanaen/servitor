@@ -3,11 +3,14 @@ namespace servitor.app
 /// Starts what is due. Every date is claimed once in the database, so a restart never runs it twice.
 pub fn run_due(mut db: bsqlite.Database, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
     for j in servitor.store.due_jobs(mut db, now)? {
+        let lost = ""
         let next: Option<i64> = if j.cron.is_empty() { .None } else {
             let tz = servitor.agenda.zone_or_utc(j.tz)
             // From now on, not from the missed date: after a long stop a job runs once, not a hundred times.
-            try { .Some(servitor.agenda.next_run(j.cron, tz, now)?) } catch { _ => .None }
+            try { .Some(servitor.agenda.next_run(j.cron, tz, now)?) } catch { e => { lost = e.why; .None } }
         }
+        // Without a next date the job ends with this run, so somebody must know.
+        if !lost.is_empty() { servitor.store.enqueue(mut db, servitor.store.Outgoing { place_id: j.place_id, body: "⚠️ Je ne sais plus quand relancer la tâche ${j.id}, « ${j.title} » : $lost. Elle s'arrête donc là : redemande-la avec un autre rythme.", job_id: j.id, nonce: "c${j.id}-${j.next_at}" }, now)? }
         let late = now - j.next_at
         if j.kind == "rappel" {
             // A reminder is always worth delivering, even late.
@@ -72,7 +75,7 @@ pub fn clock_loop(mut db: bsqlite.Database, c: Config, bot: Bot) needs { http.Cl
             // Silence is the alarm: the outside service writes an e-mail when this stops.
             if !url.is_empty() && now - seen < 180 { let _ = try call(c, .Get, url, [("user-agent", "servitor")], [], 100_000, 10) }
         }
-        if now - last_commands >= 600 { last_commands = now; let _ = register_commands(mut db, c, bot)? }
+        if now - last_commands >= 600 { last_commands = now; if !register_commands(mut db, c, bot)? { log("discord: commandes toujours pas enregistrées") } }
         if c.auto_reports && now >= next_reports {
             let why = publish_reports(mut db, c, bot)?
             if !why.is_empty() { log("signalements : $why") }
@@ -103,7 +106,7 @@ priv fn daily(mut db: bsqlite.Database, c: Config, bot: Bot, now: i64) needs { h
 }
 
 /// Sends the outbox, one message at a time and in order for each place.
-pub fn send_loop(mut db: bsqlite.Database, c: Config, bot: Bot) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { bsqlite.Error } {
+pub fn send_loop(mut db: bsqlite.Database, c: Config, bot: Bot) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bsqlite.Error } {
     while true {
         let now = wall()
         match servitor.store.next_outgoing(mut db, now)? {

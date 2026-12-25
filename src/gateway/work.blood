@@ -3,7 +3,7 @@ namespace servitor.app
 priv fn new_token() -> str needs { std.sys.Random } { std.text.to_hex(std.sys.Random.bytes(24) ?? []) }
 
 /// Takes work for ever: conversations first, then granted requests, automations and summaries.
-pub fn work_loop(mut db: bsqlite.Database, c: Config, bot: Bot, talk_only: bool) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { bsqlite.Error } {
+pub fn work_loop(mut db: bsqlite.Database, c: Config, bot: Bot, talk_only: bool) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
     while true {
         let token = new_token()
         // Without randomness there is no safe token, so no turn.
@@ -23,7 +23,7 @@ pub fn work_loop(mut db: bsqlite.Database, c: Config, bot: Bot, talk_only: bool)
 
 priv fn meta_time(mut db: bsqlite.Database, key: str) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } { std.num.parse_i64(servitor.store.get_meta(mut db, key)?) ?? 0 }
 
-priv fn do_work(mut db: bsqlite.Database, c: Config, bot: Bot, w: servitor.store.Work) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { bsqlite.Error } {
+priv fn do_work(mut db: bsqlite.Database, c: Config, bot: Bot, w: servitor.store.Work) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
     let turn_id = match w { .Talk { turn, .. } => turn, .Task { turn, .. } => turn, .Granted { turn, .. } => turn, .Shorten { turn, .. } => turn }
     let turn = match servitor.store.turn(mut db, turn_id)? { .Some(t) => t, .None => return }
     let t = match context_of(mut db, turn)? { .Some(x) => x, .None => { servitor.store.end_turn(mut db, turn_id, "echec", "lieu inconnu", 0, 0, wall())?; return } }

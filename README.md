@@ -80,7 +80,7 @@ Une adresse que personne n'a écrite ni affichée demande un accord avant d'êtr
 Le code est dans `src/`, l'installation dans `deploy/`. Les scripts de `tools/` compilent et testent dans une machine Linux depuis Windows.
 
 ```sh
-blood check --all-errors && blood test    # le code
+blood check --all-errors && tools/lint.sh && blood test    # le code. `tools/lint.sh --accepter` garde une remarque relue
 tools/pack.sh                             # l'archive d'une version, dans dist/
 python3 tests/e2e/run.py dist/servitor    # scénarios avec un faux Discord et un faux Claude
 sudo tests/securite.sh                    # isolation, sur une machine installée

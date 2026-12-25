@@ -1,0 +1,24 @@
+1 bool_param_flag servitor.store.decide_approval
+1 clone_in_loop servitor.app.readable
+1 empty_catch_swallow servitor.app.Link.close
+1 empty_catch_swallow servitor.app.brain_main
+1 empty_catch_swallow servitor.app.gateway
+1 empty_catch_swallow servitor.app.secret
+1 empty_catch_swallow servitor.store.twenty starts, ten connections each
+1 silent_catch servitor.agenda.civil_secs
+5 silent_catch servitor.agenda.dates and rhythms follow the local clock across a change of hour
+1 silent_catch servitor.agenda.zone_or_utc
+2 silent_catch servitor.app.await_hands
+5 silent_catch servitor.app.follow
+1 silent_catch servitor.app.hands_main
+1 silent_catch servitor.app.hear
+1 silent_catch servitor.app.react
+1 silent_catch servitor.app.register_commands
+1 silent_catch servitor.app.run
+1 silent_catch servitor.app.send
+3 silent_catch servitor.app.serve_one
+4 silent_catch servitor.app.serve_socket
+1 silent_catch servitor.app.try_ask
+1 silent_catch servitor.app.write_domains
+1 silent_try_discard servitor.app.clock_loop
+1 swappable_str_params servitor.app.react
