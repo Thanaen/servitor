@@ -3,6 +3,8 @@
 set -euo pipefail
 here=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd); . "$here/deploy/lib.sh"
 [ -x "$here/servitor" ] || die "Lance-moi depuis une archive de servitor."
+# Without this systemd cannot hand secrets to services. A normal machine has it; some containers do not.
+[ "$(findmnt -no PROPAGATION /)" = shared ] || die "La racine n'est pas « shared » : lance « mount --make-rshared / » à chaque démarrage, puis recommence."
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends ca-certificates curl jq zstd openssl socat sqlite3 minisign haproxy squid-openssl podman uidmap slirp4netns passt fuse-overlayfs catatonit dbus-user-session unattended-upgrades >/dev/null
@@ -20,7 +22,7 @@ if [ "$here" != "$d" ]; then install -d "$d"; cp -rT "$here/deploy" "$d/deploy";
 get_claude "${CLAUDE_VERSION:-$CLAUDE_VERSION_DEFAULT}"
 point $OPT/current "$d"; point $OPT/claude/current "$OPT/claude/${CLAUDE_VERSION:-$CLAUDE_VERSION_DEFAULT}"
 
-install -d -m 755 $ETC; install -d -m 700 $ETC/secrets; [ -f $ETC/claude_token ] || install -m 600 /dev/null $ETC/claude_token
+install -d -m 755 $ETC; install -d -m 700 $ETC/secrets $SAVES; [ -f $ETC/claude_token ] || install -m 600 /dev/null $ETC/claude_token
 [ -f $ETC/servitor.conf ] || install -m 644 "$d/deploy/servitor.conf" $ETC/servitor.conf
 [ -f $ETC/update.pub ] || [ ! -f "$d/deploy/update.pub" ] || install -m 644 "$d/deploy/update.pub" $ETC/update.pub
 printf 'HOME=/var/lib/servitor-hands\nXDG_RUNTIME_DIR=/run/user/%s\nDBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/%s/bus\nPATH=/usr/bin:/bin:/usr/sbin:/sbin\n' $u $u > $ETC/hands.env

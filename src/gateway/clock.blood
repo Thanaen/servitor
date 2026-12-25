@@ -23,7 +23,7 @@ pub fn run_due(mut db: bsqlite.Database, now: i64) needs { std.sys.Fs } fails { 
 
 priv fn remind(mut db: bsqlite.Database, j: servitor.store.Job, run: i64, late: i64, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
     let who = match servitor.store.place(mut db, j.place_id)? {
-        .Some(p) => if p.kind is .Dm { "" } else { match servitor.store.person(mut db, j.person_id)? { .Some(x) => "<@${x.discord_id}> ", .None => "" } },
+        .Some(p) => if p.kind is .Dm || j.payload.contains("<@") { "" } else { match servitor.store.person(mut db, j.person_id)? { .Some(x) => "<@${x.discord_id}> ", .None => "" } },
         .None => "",
     }
     let excuse = if late > 900 { "\n-# Avec ${late / 60} minutes de retard : j'étais arrêté." } else { "" }

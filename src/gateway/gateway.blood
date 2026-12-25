@@ -11,6 +11,8 @@ pub fn gateway(c: Config) needs { std.tasks.Tasks, http.Client, http.HostLookup,
     let again = recover(mut db, wall())?
     log("servitor $VERSION : ${bot.name}, $again messages repris")
     let _ = write_domains(mut db, c)?
+    // The updater writes to the owner there.
+    let _ = owner_place(mut db, c, bot)?
     if !register_commands(c, bot) { log("discord: commandes non enregistrées") }
     // The brain user belongs to the group of this socket. Nobody else may open it.
     // A sudden stop leaves the old socket file, which would refuse the new one.
