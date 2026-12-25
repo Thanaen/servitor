@@ -98,7 +98,12 @@ pub fn dm_name(mut db: bsqlite.Database, place_id: i64) -> str from {} needs { s
 /// A channel or thread by its name, in this server first.
 pub fn channel_named(mut db: bsqlite.Database, name: str, guild_id: str) -> Option<i64> needs { std.sys.Fs } fails { bsqlite.Error } {
     let r = db.query_params("SELECT id FROM place WHERE kind <> 'dm' AND (lower(name) = lower(?1) OR discord_id = ?1) ORDER BY (guild_id = ?2) DESC, id LIMIT 1", [txt(name), txt(guild_id)])?
-    if r.is_empty() { .None } else { .Some(int_at(r, 0, 0)) }
+    if !r.is_empty() { return .Some(int_at(r, 0, 0)) }
+    // Without its emoji, a name must point to a single channel.
+    let all = db.query_params("SELECT id, name FROM place WHERE kind = 'channel' AND name <> '' AND (?1 = '' OR guild_id = ?1)", [txt(guild_id)])?
+    let found: Vec<i64> = []
+    for i in 0..all.len() { if servitor.domain.plain_name(text_at(all, i, 1)) == servitor.domain.plain_name(name) { found.push(int_at(all, i, 0)) } }
+    if found.len() == 1 { .Some(found[0]) } else { .None }
 }
 
 /// A person by name. Two people with the same name are nobody: the caller must ask.

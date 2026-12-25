@@ -62,7 +62,7 @@ mcp.concerts = https://concerts.test/mcp x-api-key:concerts lister
         if p == "/users/@me": return web.json_response({"id": ME, "username": "moka"})
         if p == "/users/@me/guilds": return web.json_response([{"id": "g"}])
         if p == "/guilds/g/channels":
-            return web.json_response([{"id": "700", "type": 15, "name": "concerts", "flags": 16, "available_tags": [{"id": "71", "name": "Metal"}], "permission_overwrites": []},
+            return web.json_response([{"id": "700", "type": 15, "name": "🎟️concerts", "flags": 16, "available_tags": [{"id": "71", "name": "Metal"}], "permission_overwrites": []},
                 {"id": "800", "type": 15, "name": "prive", "available_tags": [], "permission_overwrites": [{"id": "g", "allow": "0", "deny": "1024"}]}])
         if p == "/guilds/g/threads/active": return web.json_response({"threads": [{"id": "701", "parent_id": "700", "name": "Gojira", "applied_tags": ["71"], "message_count": 2}, {"id": "801", "parent_id": "800", "name": "Secret"}]})
         if p.endswith("/archived/public"): return web.json_response({"threads": []})

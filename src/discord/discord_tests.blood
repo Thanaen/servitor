@@ -45,3 +45,17 @@ test "a message can notify people but never everyone" {
     assert jtext(v, "allowed_mentions.parse.0") == "users" && !jhas(v, "allowed_mentions.parse.1")
     assert jtext(v, "content") == "@everyone é\"" && jint(v, "flags") == 4 && jtext(v, "message_reference.message_id") == "5" && jbool(v, "enforce_nonce")
 }
+
+test "a channel is found without its emoji, unless two would fit" {
+    provide { std.sys.Host } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        servitor.store.prepare(mut db)?
+        learn_guild(mut db, jparse(r#"{"id":"g","channels":[{"id":"1","type":0,"name":"🎸musique"},{"id":"2","type":0,"name":"🎲jeux"},{"id":"3","type":0,"name":"🎮jeux"},{"id":"4","type":0,"name":"jeux"}]}"#), ME)?
+        learn_guild(mut db, jparse(r#"{"id":"h","channels":[{"id":"5","type":0,"name":"🍷vins"},{"id":"6","type":0,"name":"🎸bar"},{"id":"7","type":0,"name":"🎹bar"}]}"#), ME)?
+        assert servitor.store.channel_named(mut db, "Musique", "g")? == .Some(1)
+        assert servitor.store.channel_named(mut db, "jeux", "g")? == .Some(4)
+        assert servitor.store.channel_named(mut db, "vins", "g")? is .None
+        assert servitor.store.channel_named(mut db, "bar", "h")? is .None
+    }
+}

@@ -31,7 +31,7 @@ priv fn find_forum(c: Config, bot: Bot, t: Ctx, name: str) -> Option<Forum> need
         for ch in jelems(try_ask(c, bot.token, .Get, "/guilds/$g/channels")) {
             let kind = jint(ch, "type")
             if kind != 15 && kind != 16 { continue }
-            if jtext(ch, "id") != wanted && std.text.lower(jtext(ch, "name")) != wanted { continue }
+            if jtext(ch, "id") != wanted && servitor.domain.plain_name(jtext(ch, "name")) != servitor.domain.plain_name(wanted) { continue }
             if denied(ch, g, 1024) && !is_owner(c, t.person) { continue }
             let tags: Vec<(str, str)> = []
             for x in jitems(ch, "available_tags") { tags.push((jtext(x, "name"), jtext(x, "id"))) }

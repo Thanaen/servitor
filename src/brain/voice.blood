@@ -31,7 +31,7 @@ priv fn transcribe(c: Config, key: str, url: str, name: str) -> str needs { http
     if !audio.ok() { fail WebFail { why: "enregistrement introuvable" } }
     let edge = "servitor-voix-7f3a91c2"
     let file = std.text.replace(std.text.replace(std.text.replace(name, "\"", "_"), "\n", "_"), "\r", "_")
-    let b = std.bytes.of_str("--$edge\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n${c.voice_model}\r\n--$edge\r\nContent-Disposition: form-data; name=\"file\"; filename=\"$file\"\r\nContent-Type: application/octet-stream\r\n\r\n")
+    let b = std.bytes.of_str("--$edge\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n${c.voice_model}\r\n--$edge\r\nContent-Disposition: form-data; name=\"prompt\"\r\n\r\n${c.name}\r\n--$edge\r\nContent-Disposition: form-data; name=\"file\"; filename=\"$file\"\r\nContent-Type: application/octet-stream\r\n\r\n")
     for x in audio.body { b.push(x) }
     for x in std.bytes.of_str("\r\n--$edge--\r\n") { b.push(x) }
     let r = call(c, .Post, c.voice, [("authorization", "Bearer $key"), ("content-type", "multipart/form-data; boundary=$edge")], b, 2_000_000, 120)?

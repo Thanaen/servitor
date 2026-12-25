@@ -52,3 +52,8 @@ test "a sea of blank lines breaks nothing" {
     for p in split_message(text, 200) { assert char_count(p) <= 200; for w in p.split(" ") { if w.trim() == "mot" { n += 1 } } }
     assert n == 300
 }
+
+test "a channel is found by the name people say" {
+    assert servitor.domain.plain_name("🎟️concerts") == "concerts"
+    assert servitor.domain.plain_name("⚔️Été-2027") == "été-2027"
+}

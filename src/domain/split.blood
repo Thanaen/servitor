@@ -21,6 +21,18 @@ priv fn prefix_bytes(s: str, max: u64) -> u64 {
     lo
 }
 
+/// A channel name as people say it: lower case, without emojis.
+pub fn plain_name(s: str) -> str {
+    let out: Vec<u8> = []
+    let skip = false
+    for b in std.bytes.of_str(std.text.lower(s)) {
+        // Every character from U+2000 starts with a byte of at least 0xE2.
+        if b < 128 || b >= 192 { skip = b >= 226 }
+        if !skip { out.push(b) }
+    }
+    std.text.trim_matches(std.text.from_utf8_lossy(out.view_of()), " #-_|・")
+}
+
 pub fn clip(s: str, max: u64) -> str {
     let end = prefix_bytes(s, max)
     if end >= s.len() { return s.clone() }
