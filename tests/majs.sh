@@ -11,7 +11,7 @@ make() { # make <version> [cassee|proxy|unite]
   [ "${2:-}" != proxy ] || echo "nimporte quoi" >> $w/v/deploy/haproxy.cfg
   [ "${2:-}" != unite ] || { sed -i 's|^ExecStart=.*|ExecStart=/bin/false|' $w/v/deploy/units/servitor-front.service; cp $w/v/deploy/units/servitor-backup.service $w/v/deploy/units/servitor-neuf.service; }
   [ "${2:-}" != cassee ] || printf '#!/bin/sh\n[ "$1" = version ] && { echo %s >&2; exit 0; }\nexit 1\n' $1 > $w/v/servitor
-  local f=servitor-$1-$(uname -m).tar.zst; tar --zstd -cf $w/depot/$f -C $w/v .
+  local f=servitor-$1-$(uname -m).tar.zst; chmod 700 $w/v; tar --zstd --mtime=@0 -cf $w/depot/$f -C $w/v . # The worst an archive can be.
   echo "$1 $(sha256sum $w/depot/$f | cut -d' ' -f1) $(basename "$(readlink -f $OPT/claude/current)")" > $w/depot/derniere; minisign -Sm $w/depot/derniere -s $w/cle </dev/null >/dev/null
 }
 at() { [ "$(basename "$(readlink -f $OPT/current)")" = "$1" ] && systemctl is-active -q servitor-gateway && say "ok    $2" || { say "ECHEC $2 : en $(basename "$(readlink -f $OPT/current)")"; bad=1; }; }

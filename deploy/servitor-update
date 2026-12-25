@@ -2,6 +2,7 @@
 # Mise à jour de servitor. Aucune entrée du modèle n'arrive ici.
 # /etc/servitor/update.conf : URL=<dossier qui contient « derniere » et les archives>, ou REPO=owner/repo (GitHub).
 . /opt/servitor/current/deploy/lib.sh
+cd /
 URL=; REPO=; [ ! -f $ETC/update.conf ] || . $ETC/update.conf
 [ -n "$URL$REPO" ] || { say "Pas de source de mise à jour : rien à faire."; exit 0; }
 owner=$(sed -nE 's/^owner *= *([0-9]+).*/\1/p' $ETC/servitor.conf)
@@ -24,12 +25,12 @@ now=$(basename "$(readlink -f $OPT/current)")
 # A fault that is already there must not be blamed on the new version.
 doctor >/dev/null 2>&1 || die "Quelque chose ne va pas avant la mise à jour : reportée. Voir sudo servitor-doctor."
 f=servitor-$v-$(uname -m).tar.zst; get "$f"; echo "$sum  $t/$f" | sha256sum -c --quiet || die "Archive abîmée."
-rm -rf "$OPT/versions/$v"; install -d "$OPT/versions/$v"; tar --zstd -xf "$t/$f" -C "$OPT/versions/$v" --no-same-owner
+rm -rf "$OPT/versions/$v"; install -d "$OPT/versions/$v"; tar --zstd -xf "$t/$f" -C "$OPT/versions/$v" --no-same-owner -m; chmod 755 "$OPT/versions/$v"; touch "$OPT/versions/$v"
 get_claude "$claude"
 idle || die "Du travail est en cours depuis 30 minutes : reportée."
 # The files of the new version must be readable by the programs that will use them.
-haproxy -c -f "$OPT/versions/$v/deploy/haproxy.cfg" >/dev/null 2>&1 && squid -k parse -f "$OPT/versions/$v/deploy/squid.conf" >/dev/null 2>&1 \
-  || { echo "$v" >> $OPT/refusees; die "Réglages de $v illisibles : refusée, rien n'a changé."; }
+setpriv --reuid nobody --regid nogroup --clear-groups haproxy -c -f "$OPT/versions/$v/deploy/haproxy.cfg" >/dev/null 2>&1 && squid -k parse -f "$OPT/versions/$v/deploy/squid.conf" >/dev/null 2>&1 \
+  || { echo "$v" >> $OPT/refusees; rm -rf "$OPT/versions/$v"; die "Réglages de $v illisibles : refusée, rien n'a changé."; }
 oldc=$(readlink -f $OPT/claude/current)
 save "avant-$v"
 switch() { # switch <version folder> <claude folder>. Called in conditions, where « set -e » does nothing.
@@ -44,7 +45,7 @@ back() {
   if switch "$OPT/versions/$now" "$oldc"; then
     tell "La version $v ne marchait pas ici. Je suis revenu à la version $now, sans rien perdre." || true; say "$v ne marche pas : retour à $now."
     # Only the new version is at fault when the old one works now. Otherwise it gets another chance.
-    if [ -z "$cut" ] && doctor >/dev/null 2>&1; then echo "$v" >> $OPT/refusees; fi
+    if [ -z "$cut" ] && doctor >/dev/null 2>&1; then echo "$v" >> $OPT/refusees; rm -rf "$OPT/versions/$v"; fi
   else systemctl start servitor-gateway || true; say "$v ne marche pas, et $now ne repart pas : sudo servitor-doctor"; fi
   rm -rf "$t"; [ $r != 0 ] || r=1; exit $r
 }
