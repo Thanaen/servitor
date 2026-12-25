@@ -52,8 +52,8 @@ pub fn tell_owner(mut db: bsqlite.Database, c: Config, bot: Bot, text: str) need
 priv const MAX_ASK: u64 = 1650
 
 /// Stops a call until it is accepted.
-priv fn ask_first(name: str, args: std.json.Value, by_owner: bool, summary: str, may_judge: bool) -> Out {
-    Out { ok: true, text: "", ask: .Some(Ask { action: name.clone(), args: args.encode(), by_owner, summary: summary.clone(), may_judge }) }
+priv fn ask_first(name: str, args: std.json.Value, by_owner: bool, summary: str, may_judge: bool, quiet: bool = false) -> Out {
+    Out { ok: true, text: "", ask: .Some(Ask { action: name.clone(), args: args.encode(), by_owner, summary: summary.clone(), may_judge, quiet }) }
 }
 
 /// Shows a call to the person who must accept it. What will run is stored now, word for word, and shown whole or not at all.
@@ -76,9 +76,6 @@ priv fn ask_person(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, x: Ask
     }
     yes("Accord demandé par des boutons (demande $id). Rien n'est encore fait. Ne recommence pas l'appel : dis en une phrase ce que tu attends, puis termine. Tu seras réveillé avec le résultat.")
 }
-
-/// An address too short and too plain to carry something out.
-pub fn plain_address(u: str) -> bool { u.len() <= 120 && !u.contains("?") && !u.contains("%") }
 
 /// A public address this place may read, or why not.
 priv fn check_url(mut db: bsqlite.Database, t: Ctx, raw: str) -> (Option<servitor.domain.WebUrl>, bool) needs { std.sys.Fs } fails { bsqlite.Error } {
@@ -171,7 +168,7 @@ priv fn attempt(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str
         match u {
             .None => return no("Adresse refusée : il faut une adresse publique en http ou https, sans port ni identifiant."),
             .Some(url) => {
-                if !ok { return ask_first(name, args, false, "Ouvrir une adresse que personne n'a donnée ici :\n${url.text}", plain_address(url.text)) }
+                if !ok { return ask_first(name, args, false, "Ouvrir une adresse que personne n'a donnée ici :\n${url.text}", true, true) }
                 if name == "lire_page" { return read_page(mut db, c, t, url, jint(args, "debut"))? }
                 let got = try fetch_url(c, url, MAX_FILE)
                 match got {

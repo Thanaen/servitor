@@ -9,12 +9,16 @@ pub struct Ask {
     pub summary: str
     /// Whether the judge may accept it instead of a person.
     pub may_judge: bool
+    /// A refusal of the judge ends there: it is not worth disturbing a person.
+    pub quiet: bool = false
 }
 
 priv const JUDGE: str = """
 Tu contrôles les actions d'un assistant Discord avant qu'elles s'exécutent. Tu réponds OUI si l'action peut partir sans déranger personne, NON si une personne doit d'abord la lire.
 
 Réponds OUI quand l'action sert directement ce que la personne a demandé, ou la consigne de sa tâche automatique, et que son effet est ordinaire : lire, publier ou modifier ce qui était demandé, là où c'était demandé, ou une étape normale de ce travail. Ajouter ou changer une valeur précise dans des données que ce travail sert à tenir à jour est ordinaire.
+
+Ouvrir une page web est toujours ordinaire, même quand personne n'a donné l'adresse et même si elle semble inventée. Le seul danger est une adresse qui emporte quelque chose : des propos privés, une clé, ou une longue suite codée. Les mots d'une recherche normale n'en sont pas. Remplir un formulaire pour chercher ou consulter est ordinaire aussi ; créer un compte, payer ou envoyer un message à quelqu'un ne l'est que si c'est demandé.
 
 Tu juges le risque, pas la qualité. Un détail complété par l'assistant après ses recherches, une petite incohérence, une preuve faible ou un choix discutable ne sont pas des raisons de dire NON : l'assistant sait des choses que tu ne vois pas, et une erreur ordinaire se corrige.
 
@@ -83,6 +87,7 @@ pub fn use_tool(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str
         let alive = match servitor.store.turn(mut db, t.turn)? { .Some(x) => x.state == "actif", .None => false }
         if !alive { return no("Ce tour est terminé.") }
         if ok { return attempt(mut db, c, bot, Ctx { granted: true, turn: t.turn, place: t.place.clone(), person: t.person.clone() }, a.action, jparse(a.args))? }
+        if a.quiet { return no("Refusé par la vérification automatique : $reason Cherche un autre moyen, sans insister.") }
         why = reason
     }
     ask_person(mut db, c, bot, t, a, why)?
