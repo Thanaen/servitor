@@ -2,6 +2,7 @@
 Description=Servitor : porte « web » des conteneurs
 Requires=servitor-egress.service
 After=servitor-egress.service
+StartLimitIntervalSec=0
 [Service]
 ExecStart=/usr/lib/systemd/systemd-socket-proxyd 127.0.0.1:3130
 DynamicUser=yes

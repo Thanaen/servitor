@@ -2,6 +2,7 @@ FROM docker.io/library/node:24-trixie-slim
 ARG AGENT_BROWSER=0.45.1
 RUN apt-get update && apt-get install -y --no-install-recommends chromium fonts-noto-core fonts-noto-color-emoji socat && rm -rf /var/lib/apt/lists/* && npm install -g agent-browser@$AGENT_BROWSER
 # Chromium's own sandbox needs rights this container does not have; the container is the sandbox.
-ENV AGENT_BROWSER_EXECUTABLE_PATH=/usr/bin/chromium AGENT_BROWSER_PROXY=http://127.0.0.1:3128 AGENT_BROWSER_ARGS=--no-sandbox,--disable-dev-shm-usage AGENT_BROWSER_IDLE_TIMEOUT_MS=900000 LANG=fr_FR.UTF-8 HOME=/home/agent
+ENV AGENT_BROWSER_EXECUTABLE_PATH=/usr/bin/chromium AGENT_BROWSER_PROXY=http://127.0.0.1:3128 AGENT_BROWSER_ARGS=--no-sandbox,--disable-dev-shm-usage,--disable-background-networking,--disable-component-update,--no-first-run AGENT_BROWSER_IDLE_TIMEOUT_MS=900000 LANG=fr_FR.UTF-8 HOME=/home/agent
+RUN mkdir -p /etc/chromium/policies/managed && echo '{"URLBlocklist":["file://*","chrome://*","view-source:*"]}' > /etc/chromium/policies/managed/servitor.json
 WORKDIR /home/agent
 CMD ["socat", "TCP-LISTEN:3128,fork,reuseaddr,bind=127.0.0.1", "UNIX-CONNECT:/run/sortie/s"]

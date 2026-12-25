@@ -1,0 +1,12 @@
+#!/bin/bash
+# servitor-doctor : vérifie chaque partie pour de vrai.
+. /opt/servitor/current/deploy/lib.sh
+bad=0
+for u in servitor-front servitor-egress servitor-gateway servitor-brain.socket servitor-hands.socket servitor-egress-paquets.socket servitor-egress-web.socket servitor-domains.path servitor-backup.timer servitor-update.timer; do
+  systemctl is-active -q $u || { say "❌ $u est arrêté"; bad=1; }
+done
+use=$(df --output=pcent /var | tail -1 | tr -dc 0-9); [ "$use" -lt 85 ] && say "✅ disque ($use %)" || { say "❌ disque plein à $use %"; bad=1; }
+last=$(ls -t $SAVES/*.zst 2>/dev/null | head -1 || true)
+[ -n "$last" ] && [ -n "$(find "$last" -mtime -2)" ] && say "✅ sauvegarde récente" || { say "❌ pas de sauvegarde depuis deux jours"; bad=1; }
+doctor || bad=1
+exit $bad

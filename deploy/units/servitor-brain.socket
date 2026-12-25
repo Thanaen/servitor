@@ -1,6 +1,7 @@
 [Unit]
 Description=Servitor : cerveau
 [Socket]
+TriggerLimitIntervalSec=0
 ListenStream=/run/servitor-brain.sock
 Accept=yes
 MaxConnections=16

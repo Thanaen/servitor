@@ -1,0 +1,46 @@
+#!/bin/bash
+# Mise à jour de servitor. Aucune entrée du modèle n'arrive ici.
+# /etc/servitor/update.conf : URL=<dossier qui contient « derniere » et les archives>, ou REPO=owner/repo (GitHub).
+. /opt/servitor/current/deploy/lib.sh
+URL=; REPO=; [ ! -f $ETC/update.conf ] || . $ETC/update.conf
+[ -n "$URL$REPO" ] || { say "Pas de source de mise à jour : rien à faire."; exit 0; }
+owner=$(sed -nE 's/^owner *= *([0-9]+).*/\1/p' $ETC/servitor.conf)
+tell() { sqlite3 -cmd '.timeout 20000' "$DB" "INSERT INTO outbox(place_id, body, nonce, state, at) SELECT CAST(value AS INTEGER), '$1', 'maj-$(date +%s)', 'attente', strftime('%s','now') FROM meta WHERE key = 'dm:$owner'"; }
+t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+get() { # get <file>
+  if [ -n "$URL" ]; then curl -fsSL --max-time 300 -o "$t/$1" "$URL/$1"; return; fi
+  local auth=(); [ ! -s $ETC/update_token ] || auth=(-H "Authorization: Bearer $(cat $ETC/update_token)")
+  [ -f "$t/rel.json" ] || curl -fsSL "${auth[@]}" -o "$t/rel.json" "https://api.github.com/repos/$REPO/releases/latest"
+  curl -fsSL --max-time 300 "${auth[@]}" -H 'Accept: application/octet-stream' -o "$t/$1" "$(jq -re --arg n "$1" '.assets[]|select(.name==$n).url' "$t/rel.json")"
+}
+signed() { minisign -Vqm "$t/$1" -p $ETC/update.pub >/dev/null || die "Signature refusée : $1"; }
+get derniere; get derniere.minisig; signed derniere
+read -r v sum claude < "$t/derniere"
+[[ $v =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $sum =~ ^[0-9a-f]{64}$ && $claude =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "Annonce de version illisible."
+now=$(basename "$(readlink -f $OPT/current)")
+[ "$v" != "$now" ] || { say "Déjà en $v."; exit 0; }
+[ "$(printf '%s\n%s\n' "$now" "$v" | sort -V | tail -1)" = "$v" ] || die "$v est plus ancienne que $now : refusée."
+! grep -qx "$v" $OPT/refusees 2>/dev/null || { say "$v a déjà échoué ici : ignorée."; exit 0; }
+# A fault that is already there must not be blamed on the new version.
+doctor >/dev/null 2>&1 || die "Quelque chose ne va pas avant la mise à jour : reportée. Voir sudo servitor-doctor."
+f=servitor-$v-$(uname -m).tar.zst; get "$f"; echo "$sum  $t/$f" | sha256sum -c --quiet || die "Archive abîmée."
+rm -rf "$OPT/versions/$v"; install -d "$OPT/versions/$v"; tar --zstd -xf "$t/$f" -C "$OPT/versions/$v" --no-same-owner
+get_claude "$claude"
+idle || die "Du travail est en cours depuis 30 minutes : reportée."
+oldc=$(readlink -f $OPT/claude/current)
+save "avant-$v"
+switch() { # switch <version folder> <claude folder>
+  systemctl stop servitor-gateway; point $OPT/current "$1"; point $OPT/claude/current "$2"; systemctl daemon-reload
+  systemctl restart servitor-front servitor-egress; since=$(date +%s); systemctl start servitor-gateway
+}
+switch "$OPT/versions/$v" "$OPT/claude/$claude"
+if alive $since && doctor >/dev/null 2>&1; then
+  tell "Je suis passé de la version $now à la version $v." || true
+  ls -1dt $OPT/versions/*/ | tail -n +4 | while read -r d; do [ "$(readlink -f $OPT/current)/" = "$d" ] || rm -rf "$d"; done
+  say "Mis à jour : $now -> $v"
+else
+  echo "$v" >> $OPT/refusees
+  switch "$OPT/versions/$now" "$oldc"
+  alive $since && tell "La version $v ne marchait pas ici. Je suis revenu à la version $now, sans rien perdre." || true
+  die "$v ne marche pas : retour à $now."
+fi

@@ -2,8 +2,9 @@
 Description=Servitor : sortie filtrée des conteneurs
 Wants=network-online.target
 After=network-online.target
+StartLimitIntervalSec=0
 [Service]
-ExecStart=/usr/sbin/squid -N -f /opt/servitor/current/deploy/squid.conf
+ExecStart=/usr/sbin/squid -N -s -f /opt/servitor/current/deploy/squid.conf
 ExecReload=/bin/kill -HUP $MAINPID
 User=proxy
 Group=proxy

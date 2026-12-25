@@ -1,0 +1,26 @@
+#!/bin/bash
+# servitor-restore <fichier.db.zst> : revient à une sauvegarde, sans faire revenir ce qui a été effacé depuis
+# ni renvoyer ce qui a déjà été livré.
+. /opt/servitor/current/deploy/lib.sh
+f=${1:-}; [ -f "$f" ] || { say "Sauvegardes :"; ls -1t $SAVES >&2; die "Usage : sudo servitor-restore <fichier>"; }
+t=$(mktemp -d /var/lib/servitor/.restore.XXXX); trap 'rm -rf "$t"' EXIT
+zstd -qd "$f" -o "$t/new.db"; [ "$(sqlite3 "$t/new.db" 'PRAGMA integrity_check')" = ok ] || die "Cette sauvegarde est abîmée."
+systemctl stop servitor-gateway
+if sqlite3 "$DB" ".timeout 20000" ".backup '$t/old.db'" 2>/dev/null; then
+  save "avant-restauration-$(date +%s)"
+  sqlite3 "$t/new.db" <<SQL
+.bail on
+ATTACH '$t/old.db' AS old;
+BEGIN;
+DELETE FROM message WHERE discord_id IN (SELECT ref FROM old.tombstone WHERE kind='message');
+DELETE FROM memory WHERE id IN (SELECT CAST(ref AS INTEGER) FROM old.tombstone WHERE kind='memory');
+INSERT OR IGNORE INTO tombstone SELECT * FROM old.tombstone;
+UPDATE outbox SET state=(SELECT o.state FROM old.outbox o WHERE o.nonce=outbox.nonce), discord_id=(SELECT o.discord_id FROM old.outbox o WHERE o.nonce=outbox.nonce) WHERE nonce IN (SELECT nonce FROM old.outbox);
+INSERT OR IGNORE INTO job_run SELECT r.* FROM old.job_run r WHERE EXISTS (SELECT 1 FROM job j WHERE j.id=r.job_id);
+UPDATE job SET next_at=(SELECT o.next_at FROM old.job o WHERE o.id=job.id), state=(SELECT o.state FROM old.job o WHERE o.id=job.id) WHERE EXISTS (SELECT 1 FROM old.job o WHERE o.id=job.id AND o.created=job.created);
+COMMIT;
+SQL
+else say "La base actuelle est illisible : je ne peux ni rejouer les effacements ni savoir ce qui a été livré."; mv "$DB" "$SAVES/illisible-$(date +%s).db"; fi
+rm -f "$DB-wal" "$DB-shm"; install -m 600 -o servitor -g servitor-tools "$t/new.db" "$DB"
+now=$(date +%s); systemctl start servitor-gateway
+if alive $now; then say "Restauré."; else die "Restauré, mais la passerelle ne répond pas : sudo servitor-doctor"; fi

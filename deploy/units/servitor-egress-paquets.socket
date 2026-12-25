@@ -1,6 +1,7 @@
 [Unit]
 Description=Servitor : porte « paquets » des conteneurs
 [Socket]
+TriggerLimitIntervalSec=0
 ListenStream=/run/servitor-egress/paquets/s
 SocketUser=servitor-hands
 SocketMode=0600

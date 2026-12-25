@@ -1,0 +1,5 @@
+#!/bin/bash
+# Sauvegarde quotidienne, 14 jours gardés.
+. /opt/servitor/current/deploy/lib.sh
+save "jour-$(date +%F)"
+find $SAVES -name 'jour-*.zst' -mtime +14 -delete; find $SAVES -name 'avant-*.zst' -mtime +60 -delete

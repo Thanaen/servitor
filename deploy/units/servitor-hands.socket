@@ -1,6 +1,7 @@
 [Unit]
 Description=Servitor : mains
 [Socket]
+TriggerLimitIntervalSec=0
 ListenStream=/run/servitor-hands.sock
 Accept=yes
 MaxConnections=16
