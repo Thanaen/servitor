@@ -1,0 +1,287 @@
+namespace servitor.store
+
+/// Work a worker can take: answer messages, run an automation, execute a granted approval or shorten a history.
+@derive(Eq, Show)
+pub enum Work {
+    Talk { place_id: i64, turn: i64 }
+    Task { run_id: i64, job: Job, turn: i64 }
+    Granted { approval: Approval, turn: i64 }
+    Shorten { place_id: i64, turn: i64 }
+}
+
+@derive(Eq, Show)
+pub struct Turn {
+    pub id: i64
+    pub place_id: i64
+    pub person_id: i64
+    pub job_run_id: i64
+    pub token: str
+    pub state: str
+}
+
+priv fn turn_of(r: bsqlite.RowSet) -> Option<Turn> {
+    if r.is_empty() { return .None }
+    .Some(Turn { id: int_at(r, 0, 0), place_id: int_at(r, 0, 1), person_id: int_at(r, 0, 2), job_run_id: int_at(r, 0, 3), token: text_at(r, 0, 4), state: text_at(r, 0, 5) })
+}
+
+pub fn turn(mut db: bsqlite.Database, id: i64) -> Option<Turn> needs { std.sys.Fs } fails { bsqlite.Error } {
+    turn_of(db.query_params("SELECT id, place_id, person_id, job_run_id, token, state FROM turn WHERE id = ?", [num(id)])?)
+}
+
+/// The running turn a tool call belongs to. A finished turn has no rights left.
+pub fn turn_by_token(mut db: bsqlite.Database, token: str) -> Option<Turn> needs { std.sys.Fs } fails { bsqlite.Error } {
+    turn_of(db.query_params("SELECT id, place_id, person_id, job_run_id, token, state FROM turn WHERE token = ? AND state = 'actif'", [txt(token)])?)
+}
+
+priv fn start_turn(mut db: bsqlite.Database, place_id: i64, person_id: i64, run_id: i64, token: str, model: str, now: i64) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("INSERT INTO turn(place_id, person_id, job_run_id, token, model, state, started) VALUES(?, ?, ?, ?, ?, 'actif', ?)", [num(place_id), num(person_id), num(run_id), txt(token), txt(model), num(now)])?
+    db.last_insert_rowid()
+}
+
+pub fn end_turn(mut db: bsqlite.Database, id: i64, state: str, error: str, tokens_in: i64, tokens_out: i64, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("UPDATE turn SET state = ?, error = ?, tokens_in = ?, tokens_out = ?, ended = ? WHERE id = ?", [txt(state), txt(servitor.domain.clip(error, 500)), num(tokens_in), num(tokens_out), num(now), num(id)])?
+}
+
+/// Asks the running turn of a place to stop. Returns whether there was one.
+pub fn stop_turn(mut db: bsqlite.Database, place_id: i64) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    db.exec_params("UPDATE turn SET state = 'stop' WHERE place_id = ? AND state = 'actif'", [num(place_id)])? > 0
+}
+
+pub fn active_turns(mut db: bsqlite.Database) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    int_at(db.query("SELECT count(*) FROM turn WHERE state IN ('actif', 'stop')")?, 0, 0)
+}
+
+/// What a worker may take, and the token of the turn it opens.
+@derive(Eq, Show)
+pub struct Offer {
+    pub token: str
+    pub model: str
+    pub job_model: str
+    pub small_model: str
+    /// This worker is kept for conversations.
+    pub talk_only: bool = false
+    /// The subscription is nearly used up: only conversations and urgent tasks.
+    pub short_quota: bool = false
+    /// Claude is logged out: automations wait instead of failing one by one.
+    pub no_brain: bool = false
+    pub now: i64
+}
+
+priv const BUSY: str = "SELECT place_id FROM turn WHERE state IN ('actif', 'stop')"
+
+/// Gives one piece of work, once. A place never has two turns at a time.
+pub fn take_work(mut db: bsqlite.Database, o: Offer) -> Option<Work> needs { std.sys.Fs } fails { bsqlite.Error } {
+    db.transaction_immediate { mut d =>
+        let m = d.query("SELECT place_id, max(person_id) FROM message WHERE state = '$WAITING' AND place_id NOT IN ($BUSY) GROUP BY place_id ORDER BY min(id) LIMIT 1")?
+        if !m.is_empty() {
+            let place_id = int_at(m, 0, 0)
+            // The person served is the author of the last message.
+            let who = int_at(d.query_params("SELECT person_id FROM message WHERE place_id = ? AND state = '$WAITING' ORDER BY id DESC LIMIT 1", [num(place_id)])?, 0, 0)
+            let t = start_turn(mut d, place_id, who, 0, o.token, o.model, o.now)?
+            let _ = d.exec_params("UPDATE message SET state = '$TAKEN' WHERE place_id = ? AND state = '$WAITING'", [num(place_id)])?
+            return .Some(Work.Talk { place_id, turn: t })
+        }
+        let a = approvals_of(d.query("SELECT $APPROVAL_COLS FROM approval WHERE state = 'accorde' AND place_id NOT IN ($BUSY) ORDER BY id LIMIT 1")?)
+        if a.len() > 0 {
+            let _ = d.exec_params("UPDATE approval SET state = 'en_cours' WHERE id = ?", [num(a[0].id)])?
+            let t = start_turn(mut d, a[0].place_id, a[0].person_id, 0, o.token, "", o.now)?
+            return .Some(Work.Granted { approval: a[0].clone(), turn: t })
+        }
+        if o.talk_only { return .None }
+        let held = if o.no_brain { "AND j.kind <> 'agent'" } else if o.short_quota { "AND (j.kind <> 'agent' OR j.urgent = 1)" } else { "" }
+        let r = d.query("SELECT r.id, r.job_id FROM job_run r JOIN job j ON j.id = r.job_id WHERE r.state = 'attente' $held AND j.place_id NOT IN ($BUSY) ORDER BY j.urgent DESC, r.id LIMIT 1")?
+        if !r.is_empty() {
+            let run_id = int_at(r, 0, 0)
+            match job(mut d, int_at(r, 0, 1))? {
+                .Some(j) => {
+                    let _ = d.exec_params("UPDATE job_run SET state = 'en_cours' WHERE id = ?", [num(run_id)])?
+                    let t = start_turn(mut d, j.place_id, j.person_id, run_id, o.token, o.job_model, o.now)?
+                    return .Some(Work.Task { run_id, job: j, turn: t })
+                }
+                .None => {}
+            }
+        }
+        if o.short_quota || o.no_brain { return .None }
+        let s = d.query("SELECT m.place_id FROM message m JOIN place p ON p.id = m.place_id WHERE m.id > p.summary_upto AND m.place_id NOT IN ($BUSY) GROUP BY m.place_id HAVING count(*) > 90 LIMIT 1")?
+        if s.is_empty() { return .None }
+        let t = start_turn(mut d, int_at(s, 0, 0), 0, 0, o.token, o.small_model, o.now)?
+        Option.Some(Work.Shorten { place_id: int_at(s, 0, 0), turn: t })
+    }?
+}
+
+pub fn log_call(mut db: bsqlite.Database, turn_id: i64, tool: str, args: str, ok: bool, result: str, at: i64, ms: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("INSERT INTO tool_call(turn_id, tool, args, ok, result, at, ms) VALUES(?, ?, ?, ?, ?, ?, ?)", [num(turn_id), txt(tool), txt(servitor.domain.clip(args, 2000)), flag(ok), txt(servitor.domain.clip(result, 2000)), num(at), num(ms)])?
+}
+
+/// Whether a tool succeeded during a turn. Tells an explicit silence from a failure.
+pub fn called(mut db: bsqlite.Database, turn_id: i64, tool: str) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    !db.query_params("SELECT 1 FROM tool_call WHERE turn_id = ? AND tool = ? AND ok = 1 LIMIT 1", [num(turn_id), txt(tool)])?.is_empty()
+}
+
+/// An action waiting for a click. `args` is exactly what will run.
+@derive(Eq, Show)
+pub struct Approval {
+    pub id: i64 = 0
+    pub place_id: i64
+    pub person_id: i64
+    pub by_owner: bool
+    pub action: str
+    pub args: str
+    pub summary: str
+    pub state: str = "attente"
+    pub decided_by: i64 = 0
+    pub expires: i64
+}
+
+priv const APPROVAL_COLS: str = "id, place_id, person_id, by_owner, action, args, summary, state, decided_by, expires"
+
+priv fn approvals_of(r: bsqlite.RowSet) -> Vec<Approval> {
+    let out: Vec<Approval> = []
+    for i in 0..r.len() {
+        out.push(Approval { id: int_at(r, i, 0), place_id: int_at(r, i, 1), person_id: int_at(r, i, 2), by_owner: int_at(r, i, 3) == 1, action: text_at(r, i, 4), args: text_at(r, i, 5), summary: text_at(r, i, 6), state: text_at(r, i, 7), decided_by: int_at(r, i, 8), expires: int_at(r, i, 9) })
+    }
+    out
+}
+
+/// Records a request. The same request still waiting is returned again instead of asked twice.
+pub fn ask_approval(mut db: bsqlite.Database, a: Approval, now: i64) -> (i64, bool) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let same = db.query_params("SELECT id FROM approval WHERE place_id = ? AND action = ? AND args = ? AND state = 'attente' AND expires > ?", [num(a.place_id), txt(a.action), txt(a.args), num(now)])?
+    if !same.is_empty() { return (int_at(same, 0, 0), false) }
+    let _ = db.exec_params("INSERT INTO approval(place_id, person_id, by_owner, action, args, summary, state, created, expires) VALUES(?, ?, ?, ?, ?, ?, 'attente', ?, ?)", [num(a.place_id), num(a.person_id), flag(a.by_owner), txt(a.action), txt(a.args), txt(a.summary), num(now), num(a.expires)])?
+    (db.last_insert_rowid(), true)
+}
+
+pub fn approval(mut db: bsqlite.Database, id: i64) -> Option<Approval> needs { std.sys.Fs } fails { bsqlite.Error } {
+    approvals_of(db.query_params("SELECT $APPROVAL_COLS FROM approval WHERE id = ?", [num(id)])?).get_cloned(0)
+}
+
+/// Answers a request, once and before it expires. `is_owner` and `person_id` are those of the click.
+pub fn decide_approval(mut db: bsqlite.Database, id: i64, person_id: i64, is_owner: bool, yes: bool, now: i64) -> str from {} needs { std.sys.Fs } fails { bsqlite.Error } {
+    match approval(mut db, id)? {
+        .None => "Cette demande n'existe plus.",
+        .Some(a) => {
+            if a.state != "attente" { return "Cette demande a déjà reçu une réponse." }
+            if a.expires <= now { return "Cette demande a expiré." }
+            if a.by_owner && !is_owner { return "Seul le propriétaire du bot peut répondre à cette demande." }
+            if !a.by_owner && !is_owner && a.person_id != person_id { return "Seule la personne concernée peut répondre à cette demande." }
+            let _ = db.exec_params("UPDATE approval SET state = ?, decided_by = ? WHERE id = ? AND state = 'attente'", [txt(if yes { "accorde" } else { "refuse" }), num(person_id), num(id)])?
+            ""
+        }
+    }
+}
+
+pub fn close_approval(mut db: bsqlite.Database, id: i64, state: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("UPDATE approval SET state = ? WHERE id = ?", [txt(state), num(id)])?
+}
+
+/// Lasting permission of one place, for example `formulaire:exemple.fr`.
+pub fn allow(mut db: bsqlite.Database, place_id: i64, what: str, person_id: i64, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("INSERT INTO allowed(place_id, what, person_id, at) VALUES(?, ?, ?, ?) ON CONFLICT(place_id, what) DO NOTHING", [num(place_id), txt(what), num(person_id), num(now)])?
+}
+
+pub fn is_allowed(mut db: bsqlite.Database, place_id: i64, what: str) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    !db.query_params("SELECT 1 FROM allowed WHERE place_id = ? AND what = ?", [num(place_id), txt(what)])?.is_empty()
+}
+
+/// Every address approved for the shell, over all places.
+pub fn allowed_like(mut db: bsqlite.Database, prefix: str) -> Vec<str> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let r = db.query_params("SELECT DISTINCT what FROM allowed WHERE what LIKE ? ORDER BY what", [txt("$prefix%")])?
+    let out: Vec<str> = []
+    for i in 0..r.len() { out.push(text_at(r, i, 0)) }
+    out
+}
+
+pub fn see_url(mut db: bsqlite.Database, place_id: i64, key: str, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("INSERT INTO seen_url(place_id, key, at) VALUES(?, ?, ?) ON CONFLICT(place_id, key) DO UPDATE SET at = excluded.at", [num(place_id), txt(key), num(now)])?
+}
+
+pub fn has_seen_url(mut db: bsqlite.Database, place_id: i64, key: str) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    !db.query_params("SELECT 1 FROM seen_url WHERE place_id = ? AND key = ?", [num(place_id), txt(key)])?.is_empty()
+}
+
+@derive(Eq, Show)
+pub struct Feedback {
+    pub id: i64
+    pub title: str
+    pub body: str
+    pub grave: bool
+    pub seen: i64
+    pub state: str
+}
+
+/// Adds a report, or counts it again. Returns its id and whether it is new.
+pub fn add_feedback(mut db: bsqlite.Database, title: str, body: str, grave: bool, now: i64) -> (i64, bool) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let sig = std.text.join(fts_words(std.text.lower(title)), " ")
+    let old = db.query_params("SELECT id FROM feedback WHERE sig = ?", [txt(sig)])?
+    if !old.is_empty() {
+        let _ = db.exec_params("UPDATE feedback SET seen = seen + 1, last = ?, grave = max(grave, ?) WHERE id = ?", [num(now), flag(grave), num(int_at(old, 0, 0))])?
+        return (int_at(old, 0, 0), false)
+    }
+    let _ = db.exec_params("INSERT INTO feedback(sig, title, body, grave, first, last) VALUES(?, ?, ?, ?, ?, ?)", [txt(sig), txt(title), txt(body), flag(grave), num(now), num(now)])?
+    (db.last_insert_rowid(), true)
+}
+
+pub fn feedbacks(mut db: bsqlite.Database, state: str) -> Vec<Feedback> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let r = db.query_params("SELECT id, title, body, grave, seen, state FROM feedback WHERE state = ? ORDER BY grave DESC, seen DESC LIMIT 20", [txt(state)])?
+    let out: Vec<Feedback> = []
+    for i in 0..r.len() { out.push(Feedback { id: int_at(r, i, 0), title: text_at(r, i, 1), body: text_at(r, i, 2), grave: int_at(r, i, 3) == 1, seen: int_at(r, i, 4), state: text_at(r, i, 5) }) }
+    out
+}
+
+pub fn set_feedback(mut db: bsqlite.Database, id: i64, state: str, issue: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("UPDATE feedback SET state = ?, issue = CASE WHEN ?2 = '' THEN issue ELSE ?2 END WHERE id = ?3", [txt(state), txt(issue), num(id)])?
+}
+
+/// A procedure the agent wrote. Place 0 is shared by everyone.
+@derive(Eq, Show)
+pub struct Skill {
+    pub place_id: i64
+    pub name: str
+    pub about: str
+    pub body: str
+}
+
+pub fn save_skill(mut db: bsqlite.Database, s: Skill, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("INSERT INTO skill(place_id, name, about, body, updated) VALUES(?, ?, ?, ?, ?) ON CONFLICT(place_id, name) DO UPDATE SET about = excluded.about, body = excluded.body, updated = excluded.updated", [num(s.place_id), txt(s.name), txt(s.about), txt(s.body), num(now)])?
+}
+
+/// Procedures of a place, then the shared ones it does not replace. Bodies are included.
+pub fn skills(mut db: bsqlite.Database, place_id: i64) -> Vec<Skill> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let r = db.query_params("SELECT place_id, name, about, body FROM skill WHERE place_id = ? OR place_id = 0 ORDER BY place_id DESC, name", [num(place_id)])?
+    let out: Vec<Skill> = []
+    for i in 0..r.len() {
+        let s = Skill { place_id: int_at(r, i, 0), name: text_at(r, i, 1), about: text_at(r, i, 2), body: text_at(r, i, 3) }
+        let hidden = false
+        for o in out { if o.name == s.name { hidden = true } }
+        if !hidden { out.push(s) }
+    }
+    out
+}
+
+pub fn delete_skill(mut db: bsqlite.Database, place_id: i64, name: str) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    db.exec_params("DELETE FROM skill WHERE place_id = ? AND name = ?", [num(place_id), txt(name)])? > 0
+}
+
+/// Keeps the last reading of a subscription window, in percent.
+pub fn set_quota(mut db: bsqlite.Database, name: str, used: i64, resets: i64, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("INSERT INTO quota(name, used, resets, at) VALUES(?, ?, ?, ?) ON CONFLICT(name) DO UPDATE SET used = excluded.used, resets = excluded.resets, at = excluded.at", [txt(name), num(used), num(resets), num(now)])?
+}
+
+/// Windows still running: name, percent used, end.
+pub fn quotas(mut db: bsqlite.Database, now: i64) -> Vec<(str, i64, i64)> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let r = db.query_params("SELECT name, CAST(used AS INTEGER), resets FROM quota WHERE resets > ? ORDER BY used DESC", [num(now)])?
+    let out: Vec<(str, i64, i64)> = []
+    for i in 0..r.len() { out.push((text_at(r, i, 0), int_at(r, i, 1), int_at(r, i, 2))) }
+    out
+}
+
+/// Deletes what is no longer useful, so the database stays small.
+pub fn tidy(mut db: bsqlite.Database, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let old = now - 90 * 86400
+    let _ = db.exec_params("DELETE FROM tool_call WHERE at < ?", [num(old)])?
+    let _ = db.exec_params("DELETE FROM turn WHERE started < ? AND state NOT IN ('actif', 'stop')", [num(old)])?
+    let _ = db.exec_params("DELETE FROM job_run WHERE started < ? AND state NOT IN ('attente', 'en_cours')", [num(old)])?
+    let _ = db.exec_params("DELETE FROM outbox WHERE at < ? AND state <> 'attente'", [num(now - 7 * 86400)])?
+    let _ = db.exec_params("DELETE FROM seen_url WHERE at < ?", [num(old)])?
+    let _ = db.exec_params("UPDATE approval SET state = 'expire' WHERE state = 'attente' AND expires < ?", [num(now)])?
+}

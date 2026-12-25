@@ -1,0 +1,78 @@
+namespace servitor.io
+
+/// Follows a path such as `d.author.id` or `items.0`.
+pub fn at(v: std.json.Value, path: str) -> Option<view std.json.Value> from { v } {
+    let cur: view std.json.Value = v
+    for key in std.text.split(path, ".") {
+        let next = if cur.is_array() { cur.at_view(std.num.parse_u64(key) ?? 1_000_000_000) } else { cur.get_view(key) }
+        match next {
+            .Some(n) => { cur = n }
+            .None => return .None,
+        }
+    }
+    .Some(cur)
+}
+
+/// Text at a path, `""` when absent or of another type. Numbers are written in decimal.
+pub fn text(v: std.json.Value, path: str) -> str from {} {
+    match at(v, path) {
+        .Some(x) => match x.as_str() { .Some(s) => s, .None => match x.as_i64() { .Some(n) => "$n", .None => "" } },
+        .None => "",
+    }
+}
+
+pub fn int(v: std.json.Value, path: str) -> i64 {
+    match at(v, path) {
+        .Some(x) => match x.as_i64() {
+            .Some(n) => n,
+            .None => match x.as_str() { .Some(s) => std.num.parse_i64(s) ?? 0, .None => 0 },
+        },
+        .None => 0,
+    }
+}
+
+pub fn truthy(v: std.json.Value, path: str) -> bool {
+    match at(v, path) { .Some(x) => x.as_bool() ?? false, .None => false }
+}
+
+pub fn has(v: std.json.Value, path: str) -> bool {
+    match at(v, path) { .Some(x) => !x.is_null(), .None => false }
+}
+
+/// Elements of the list at a path. Anything else is an empty list.
+pub fn items(v: std.json.Value, path: str) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    match at(v, path) {
+        .Some(list) => {
+            if list.is_array() {
+                for i in 0..list.len() { match list.at_view(i) { .Some(x) => out.push(x.to_owned()), .None => {} } }
+            }
+        }
+        .None => {}
+    }
+    out
+}
+
+pub fn parse(s: str) -> std.json.Value { std.json.Value.parse(s) ?? std.json.Value.Null }
+
+pub fn js(s: str) -> std.json.Value { .Str { value: s.clone() } }
+
+pub fn jn(n: i64) -> std.json.Value { std.json.Value.from_i64(n) }
+
+pub fn jb(b: bool) -> std.json.Value { .Bool { value: b } }
+
+pub fn obj(pairs: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let o = std.json.object()
+    for p in pairs { o.push(p.0, p.1) }
+    std.json.ObjectBuilder.finish(move o)
+}
+
+pub fn list(xs: Vec<std.json.Value>) -> std.json.Value {
+    let s: str = "["
+    for i in 0..xs.len() {
+        if i > 0 { s.push(",") }
+        s.push(xs[i].encode())
+    }
+    s.push("]")
+    parse(s)
+}

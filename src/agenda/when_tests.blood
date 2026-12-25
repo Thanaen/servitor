@@ -1,0 +1,22 @@
+namespace servitor.agenda
+
+test "dates and rhythms follow the local clock across a change of hour" {
+    provide { std.sys.Host } {
+        let tz = zone("Europe/Paris")?
+        // 25 December 2026, 18:00 in Paris.
+        let now: i64 = 1_798_218_000
+        assert say_date(tz, now) == "vendredi 25 décembre 2026, 18:00"
+        assert parse_when("+10m", tz, now)? == now + 600
+        assert parse_when("18:30", tz, now)? == now + 1800
+        assert parse_when("17:00", tz, now)? == now + 23 * 3600
+        assert say_date(tz, parse_when("2026-07-14 09:05", tz, now)?) == "mardi 14 juillet 2026, 09:05"
+        // 28 March 2027: 02:30 does not exist.
+        let march = parse_when("2027-03-27 12:00", tz, now)?
+        assert local_text(tz, next_run("30 8 * * *", tz, march)?, "%d %H:%M") == "28 08:30"
+        assert local_text(tz, next_run("30 2 * * *", tz, march)?, "%d %H:%M") == "28 03:00"
+        assert try { let _ = parse_when("demain", tz, now)?; false } catch { _ => true }
+        assert try { check_pace("* * * * *", tz, now, 300)?; false } catch { _ => true }
+        check_pace("*/10 * * * *", tz, now, 300)?
+        assert try { let _ = zone("Mars/Phobos")?; false } catch { _ => true }
+    }
+}

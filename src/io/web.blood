@@ -1,0 +1,55 @@
+namespace servitor.io
+
+@derive(Eq, Show)
+pub struct Reply {
+    pub status: u16
+    pub kind: str
+    pub location: str
+    /// Seconds asked by the server before another try.
+    pub retry_after: i64
+    pub body: Vec<u8>
+}
+
+@derive(Eq, Show)
+pub struct WebFail { pub why: str }
+
+pub fn Reply.ok(r: Reply) -> bool { r.status >= 200 && r.status < 300 }
+
+pub fn Reply.json(r: Reply) -> std.json.Value { std.json.Value.parse_bytes(r.body) ?? std.json.Value.Null }
+
+pub fn Reply.text(r: Reply) -> str { std.text.from_utf8_lossy(r.body) }
+
+/// Splits `https://host/rest` into the host and `/rest`.
+priv fn host_and_path(url: str) -> (str, str) {
+    let bare = if url.starts_with("https://") { servitor.domain.cut(url, 8, url.len()) } else if url.starts_with("http://") { servitor.domain.cut(url, 7, url.len()) } else { url.clone() }
+    match std.text.find_byte_from(bare, 0, { b => b == 47 || b == 63 }) {
+        .Some(i) => {
+            let rest = servitor.domain.cut(bare, i, bare.len())
+            (servitor.domain.cut(bare, 0, i), if rest.starts_with("/") { rest } else { "/$rest" })
+        }
+        .None => (bare.clone(), "/"),
+    }
+}
+
+/// One HTTPS request through the local HAProxy, which alone opens and verifies TLS. Never follows redirects.
+pub fn call(c: Config, method: http.Method, url: str, headers: Vec<(str, str)>, body: Vec<u8>, max: u64 = 8_000_000, secs: u64 = 60) -> Reply needs { http.Client } fails { WebFail } {
+    let (host, path) = host_and_path(url)
+    try {
+        let r = http.ClientRequest.new(method, "http://${c.proxy}$path").with_header("x-upstream", host)?
+        for h in headers { r = http.ClientRequest.with_header(move r, h.0, h.1)? }
+        if !body.is_empty() { r = http.ClientRequest.with_bytes_body(move r, body.clone()) }
+        r = r.with_max_response_bytes(max).with_timeout(http.ClientTimeout { headers_ms: secs * 1000, total_ms: secs * 1000, idle_ms: secs * 1000 })
+        let got = http.Client.execute(r)?
+        Reply {
+            status: got.status,
+            kind: match got.header("content-type") { .Some(s) => s.clone(), .None => "" },
+            location: match got.header("location") { .Some(s) => s.clone(), .None => "" },
+            retry_after: std.num.parse_i64(match got.header("retry-after") { .Some(s) => s.clone(), .None => "0" }) ?? 0,
+            body: got.body.clone(),
+        }
+    } catch {
+        http.InvalidHeader { .. } => fail WebFail { why: "en-tête refusé" }
+        http.ClientError.Response { status, .. } => fail WebFail { why: "réponse illisible ($status)" }
+        _ => fail WebFail { why: "$host ne répond pas" }
+    }
+}

@@ -1,0 +1,64 @@
+namespace servitor.io
+
+/// One end of a Unix socket that carries lines.
+pub linear struct Link {
+    priv fd: std.os.Fd
+    priv buf: std.bytes.Bytes
+    priv scanned: u64
+    priv poll: std.sys.Poller
+}
+
+@derive(Eq, Show)
+pub enum Got {
+    Line(str)
+    /// Nothing arrived in time.
+    Quiet
+    End
+}
+
+/// A line larger than this is a fault, not a message.
+pub const MAX_LINE: u64 = 40_000_000
+
+pub fn Link.of(move fd: std.os.Fd) -> Link needs { std.sys.Poll, std.sys.Net } fails { std.sys.IoError } {
+    errdefer std.sys.Net.close_quiet(move fd)
+    let p = std.sys.Poll.open()?
+    std.sys.Poll.register_fd(mut p, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    Link { fd: move fd, buf: std.bytes.Bytes.new(), scanned: 0, poll: p }
+}
+
+pub fn Link.connect(path: str) -> Link needs { std.sys.Unix, std.sys.Poll, std.sys.Net } fails { std.sys.IoError } {
+    Link.of(std.sys.Unix.connect(path)?)?
+}
+
+pub fn Link.send(l: Link, line: str) needs { std.sys.Net } fails { std.sys.IoError } {
+    std.sys.Net.send(l.fd, "$line\n")?
+}
+
+priv fn Link.take_line(mut l: Link) -> Option<str> {
+    let n = l.buf.len()
+    let i = l.scanned
+    while i < n && l.buf.byte(i) != 10 { i = i + 1 }
+    if i == n { l.scanned = n; return .None }
+    let line = std.text.from_utf8_lossy(l.buf.view_range(0, i))
+    l.buf.consume(i + 1)
+    l.scanned = 0
+    .Some(line)
+}
+
+pub fn Link.next(mut l: Link, wait_ms: u64) -> Got needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let events: Vec<std.sys.PollEvent> = []
+    while true {
+        match l.take_line() { .Some(s) => return .Line(s), .None => {} }
+        if l.buf.len() > MAX_LINE { return .End }
+        if std.sys.Poll.wait(mut l.poll, mut events, .Some(wait_ms * 1_000_000))? == 0 { return .Quiet }
+        if std.sys.Net.recv(l.fd, mut l.buf)? == 0 { return .End }
+    }
+    .End
+}
+
+pub fn Link.close(move l: Link) needs { std.sys.Net, std.sys.Poll } {
+    let Link { fd, buf: _, scanned: _, poll } = move l
+    let p = poll
+    try { std.sys.Poll.close(mut p)? } catch { _ => {} }
+    std.sys.Net.close_quiet(move fd)
+}

@@ -1,0 +1,97 @@
+namespace servitor.io
+
+/// One external MCP server: `mcp.<name> = <https url> <secret file or -> <tool,tool or *>`.
+@derive(Eq, Show)
+pub struct McpServer {
+    pub name: str
+    pub url: str
+    pub secret: str
+    pub tools: Vec<str>
+}
+
+/// Settings of `/etc/servitor/servitor.conf`: one `key = value` per line, `#` for comments.
+@derive(Eq, Show)
+pub struct Config {
+    pub owner: str = ""
+    pub name: str = "Servitor"
+    /// Servers the bot serves. Empty means every server it was added to.
+    pub guilds: Vec<str> = []
+    pub model: str = "sonnet"
+    pub job_model: str = "sonnet"
+    pub small_model: str = "haiku"
+    pub tz: str = "Europe/Paris"
+    pub db: str = "/var/lib/servitor/servitor.db"
+    pub secrets: str = "/run/credentials/servitor-gateway.service"
+    pub proxy: str = "127.0.0.1:18443"
+    pub api: str = "https://discord.com/api/v10"
+    pub gateway: str = "gateway.discord.gg"
+    pub brain: str = "/run/servitor-brain.sock"
+    pub hands: str = "/run/servitor-hands.sock"
+    pub tools: str = "/run/servitor/tools.sock"
+    pub domains: str = "/var/lib/servitor/domains.txt"
+    /// `owner/repo` for feedback issues. Empty keeps reports in Discord only.
+    pub repo: str = ""
+    pub github: str = "https://api.github.com"
+    pub workers: u64 = 3
+    pub quota_stop: i64 = 85
+    pub mcp: Vec<McpServer> = []
+}
+
+priv fn words(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in std.text.split(std.text.replace(std.text.replace(s, ",", " "), "\t", " "), " ") { if !w.is_empty() { out.push(w.clone()) } }
+    out
+}
+
+/// Reads settings. Returns the lines it does not understand, so a typo is never silent.
+pub fn read_config(text: str) -> (Config, Vec<str>) {
+    let c = Config {}
+    let bad: Vec<str> = []
+    for raw in std.text.lines(text) {
+        let line = std.text.trim(raw)
+        if line.is_empty() || line.starts_with("#") { continue }
+        let eq = std.text.find(line, "=") ?? 0
+        let k = std.text.trim(servitor.domain.cut(line, 0, eq))
+        let v = std.text.trim(servitor.domain.cut(line, eq + 1, line.len()))
+        if k == "owner" { c.owner = v }
+        else if k == "name" { c.name = v }
+        else if k == "guilds" { c.guilds = words(v) }
+        else if k == "model" { c.model = v }
+        else if k == "job_model" { c.job_model = v }
+        else if k == "small_model" { c.small_model = v }
+        else if k == "tz" { c.tz = v }
+        else if k == "db" { c.db = v }
+        else if k == "secrets" { c.secrets = v }
+        else if k == "proxy" { c.proxy = v }
+        else if k == "api" { c.api = v }
+        else if k == "gateway" { c.gateway = v }
+        else if k == "brain" { c.brain = v }
+        else if k == "hands" { c.hands = v }
+        else if k == "tools" { c.tools = v }
+        else if k == "domains" { c.domains = v }
+        else if k == "repo" { c.repo = v }
+        else if k == "github" { c.github = v }
+        else if k == "workers" { c.workers = std.num.clamp(std.num.parse_u64(v) ?? 3, 1, 16) }
+        else if k == "quota_stop" { c.quota_stop = std.num.parse_i64(v) ?? 85 }
+        else if k.starts_with("mcp.") {
+            let w = words(v)
+            if w.len() < 3 { bad.push(line); continue }
+            c.mcp.push(McpServer { name: servitor.domain.cut(k, 4, k.len()), url: w[0].clone(), secret: w[1].clone(), tools: w.slice(2, w.len()).clone() })
+        }
+        else { bad.push(line) }
+    }
+    (c, bad)
+}
+
+pub fn load_config(path: str) -> (Config, Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let b = std.sys.Fs.read_regular_bounded(path, 100_000)?
+    read_config(std.text.from_utf8_lossy(b.view_of()))
+}
+
+/// A secret given by systemd, without its final newline. `""` when it does not exist.
+pub fn secret(c: Config, name: str) -> str from {} needs { std.sys.Fs } {
+    try {
+        let b = std.sys.Fs.read_regular_bounded("${c.secrets}/$name", 20_000)?
+        std.text.trim(std.text.from_utf8_lossy(b.view_of()))
+    } catch { _ => "" }
+}

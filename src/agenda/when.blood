@@ -1,0 +1,83 @@
+namespace servitor.agenda
+
+/// Why a date, a rhythm or a zone was refused, in words the user can act on.
+@derive(Eq, Show)
+pub struct BadWhen { pub why: str }
+
+priv const DAYS: [str; 7] = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"]
+priv const MONTHS: [str; 12] = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"]
+
+pub fn zone(name: str) -> time.TimeZone needs { std.sys.Fs } fails { BadWhen } {
+    if !time.is_valid_zone_name(name) { fail BadWhen { why: "fuseau inconnu : $name" } }
+    try { time.load_system(name)? } catch { _ => fail BadWhen { why: "fuseau inconnu : $name" } }
+}
+
+/// Seconds since 1970 of a local wall clock time. A time skipped by a clock change moves forward.
+priv fn from_local(tz: time.TimeZone, local: i64) -> i64 {
+    match tz.resolve_local(local) {
+        .Unique(z) => local - z.offset_secs.to_i64(),
+        .Ambiguous { earlier, .. } => local - earlier.offset_secs.to_i64(),
+        .Gap { before, .. } => local - before.offset_secs.to_i64(),
+    }
+}
+
+/// Reads `+10m`, `+2h`, `+3j`, `18:30`, `2026-12-27 18:30` or a full RFC 3339 date.
+pub fn parse_when(text: str, tz: time.TimeZone, now: i64) -> i64 fails { BadWhen } {
+    let t = std.text.trim(text)
+    let bad = BadWhen { why: "date illisible : « $t ». Formats : +10m, +2h, +3j, 18:30, 2026-12-27 18:30" }
+    if t.starts_with("+") && t.len() > 2 && t.len() < 9 {
+        let n = std.num.parse_i64(servitor.domain.cut(t, 1, t.len() - 1)) ?? 0
+        let unit = servitor.domain.cut(t, t.len() - 1, t.len())
+        let secs: i64 = if unit == "m" { 60 } else if unit == "h" { 3600 } else if unit == "j" || unit == "d" { 86400 } else { 0 }
+        if n <= 0 || secs == 0 { fail bad }
+        return now + n * secs
+    }
+    if t.len() == 5 {
+        let day = local_text(tz, now, "%Y-%m-%d")
+        let at = from_local(tz, civil_secs("${day}T$t:00Z") ?? -1)
+        if civil_secs("${day}T$t:00Z") is .None { fail bad }
+        return if at > now { at } else { from_local(tz, (civil_secs("${day}T$t:00Z") ?? 0) + 86400) }
+    }
+    if t.len() == 16 {
+        let iso = "${servitor.domain.cut(t, 0, 10)}T${servitor.domain.cut(t, 11, 16)}:00Z"
+        match civil_secs(iso) { .Some(s) => return from_local(tz, s), .None => fail bad }
+    }
+    match civil_secs(t) { .Some(s) => s, .None => fail bad }
+}
+
+priv fn civil_secs(iso: str) -> Option<i64> {
+    try { .Some(std.time.parse_rfc3339(iso)?.ns / 1_000_000_000) } catch { _ => .None }
+}
+
+/// The next date of a rhythm after `after`, daylight saving included.
+pub fn next_run(cron: str, tz: time.TimeZone, after: i64) -> i64 fails { BadWhen } {
+    let s = try { schedule.CronSchedule.parse(cron)? } catch { _ => fail BadWhen { why: "rythme illisible : « $cron ». Format cron à 5 champs, par exemple « 30 8 * * 1-5 »" } }
+    match s.next_after_with_offset(after * 1_000_000_000, { t => tz.offset_at(t / 1_000_000_000).offset_secs }, .ShiftForward, .First) {
+        .Some(ns) => ns / 1_000_000_000,
+        .None => fail BadWhen { why: "ce rythme ne tombe jamais" },
+    }
+}
+
+/// Refuses a rhythm that would run more often than every `least` seconds.
+pub fn check_pace(cron: str, tz: time.TimeZone, now: i64, least: i64) fails { BadWhen } {
+    let prev = next_run(cron, tz, now)?
+    for _ in 0..12u64 {
+        let next = next_run(cron, tz, prev)?
+        if next - prev < least { fail BadWhen { why: "trop fréquent : au moins ${least / 60} minutes entre deux passages" } }
+        prev = next
+    }
+}
+
+pub fn local_text(tz: time.TimeZone, at: i64, fmt: str) -> str from {} {
+    std.time.format_civil(std.time.at_offset(std.time.Timestamp { ns: at * 1_000_000_000 }, tz.offset_at(at).offset_secs.to_i64()), fmt)
+}
+
+/// `vendredi 25 décembre 2026, 18:40`.
+pub fn say_date(tz: time.TimeZone, at: i64) -> str from {} {
+    let local = at + tz.offset_at(at).offset_secs.to_i64()
+    // 1 January 1970 was a Thursday.
+    let dow = ((local / 86400 + 3) % 7).to_u64()
+    let month = std.num.parse_u64(local_text(tz, at, "%m")) ?? 1
+    let day = std.num.parse_u64(local_text(tz, at, "%d")) ?? 1
+    "${DAYS[dow]} $day ${MONTHS[month - 1]} ${local_text(tz, at, "%Y, %H:%M")}"
+}

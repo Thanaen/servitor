@@ -1,0 +1,81 @@
+namespace servitor.store
+
+priv fn kind(w: Option<Work>) -> str {
+    match w {
+        .Some(x) => match x { .Talk { .. } => "Talk", .Task { .. } => "Task", .Granted { .. } => "Granted", .Shorten { .. } => "Shorten" },
+        .None => "",
+    }
+}
+
+priv fn offer(token: str, talk_only: bool = false, short_quota: bool = false) -> Offer {
+    Offer { token: token.clone(), model: "m", job_model: "j", small_model: "s", talk_only, short_quota, now: 10 }
+}
+
+test "a place has one turn at a time and conversations come first" {
+    provide { std.sys.Host } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        prepare(mut db)?
+        let _ = add_job(mut db, Job { place_id: 9, person_id: 1, kind: "agent", title: "t", payload: "p", next_at: 5 }, 1)?
+        let j = due_jobs(mut db, 9)?[0].clone()
+        let _ = claim_run(mut db, j, .None, "attente", 9)?
+        let _ = add_message(mut db, Message { place_id: 1, person_id: 7, discord_id: "a", author: "x", body: "b", state: WAITING, at: 1 })?
+        let _ = add_message(mut db, Message { place_id: 1, person_id: 8, discord_id: "b", author: "x", body: "b", state: WAITING, at: 1 })?
+        assert kind(take_work(mut db, offer("t1"))?) == "Talk"
+        assert (turn_by_token(mut db, "t1")? ?? Turn { id: 0, place_id: 0, person_id: 0, job_run_id: 0, token: "", state: "" }).person_id == 8
+        let _ = add_message(mut db, Message { place_id: 1, person_id: 7, discord_id: "c", author: "x", body: "b", state: WAITING, at: 2 })?
+        assert take_work(mut db, offer("t2", true))? is .None
+        assert take_work(mut db, offer("t2", false, true))? is .None
+        assert kind(take_work(mut db, offer("t2"))?) == "Task"
+        assert take_work(mut db, offer("t3"))? is .None
+        assert stop_turn(mut db, 1)?
+        assert turn_by_token(mut db, "t1")? is .None
+        end_turn(mut db, 1, "fini", "", 0, 0, 11)?
+        assert kind(take_work(mut db, offer("t4"))?) == "Talk"
+        assert requeue_taken(mut db)? == 3
+        assert kind(take_work(mut db, offer("t5"))?) == "Talk"
+    }
+}
+
+test "only the right person grants, once, in time" {
+    provide { std.sys.Host } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        prepare(mut db)?
+        let mine = Approval { place_id: 1, person_id: 7, by_owner: false, action: "x", args: "{}", summary: "s", expires: 100 }
+        let (id, fresh) = ask_approval(mut db, mine, 1)?
+        assert fresh && !ask_approval(mut db, mine, 1)?.1
+        assert decide_approval(mut db, id, 8, false, true, 2)? != ""
+        assert decide_approval(mut db, id, 7, false, true, 200)? != ""
+        assert decide_approval(mut db, id, 7, false, true, 2)? == ""
+        assert decide_approval(mut db, id, 7, false, false, 2)? != ""
+        assert kind(take_work(mut db, offer("g"))?) == "Granted"
+        assert take_work(mut db, offer("h"))? is .None
+        let (own, _) = ask_approval(mut db, Approval { by_owner: true, action: "y", ..mine }, 1)?
+        assert decide_approval(mut db, own, 7, false, true, 2)? != ""
+        assert decide_approval(mut db, own, 1, true, true, 2)? == ""
+    }
+}
+
+test "reports are grouped and place skills hide shared ones" {
+    provide { std.sys.Host } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        prepare(mut db)?
+        assert add_feedback(mut db, "Le web échoue !", "a", false, 1)?.1
+        assert !add_feedback(mut db, "le web échoue", "b", true, 2)?.1
+        assert feedbacks(mut db, "nouveau")?[0].seen == 2 && feedbacks(mut db, "nouveau")?[0].grave
+        set_feedback(mut db, 1, "ouvert", "https://x")?
+        assert feedbacks(mut db, "ouvert")?.len() == 1
+        save_skill(mut db, Skill { place_id: 0, name: "a", about: "commun", body: "" }, 1)?
+        save_skill(mut db, Skill { place_id: 3, name: "a", about: "local", body: "" }, 1)?
+        assert skills(mut db, 3)?.len() == 1 && skills(mut db, 3)?[0].about == "local"
+        assert skills(mut db, 4)?[0].about == "commun"
+        set_quota(mut db, "five_hour", 91, 100, 1)?
+        assert quotas(mut db, 50)?[0].1 == 91 && quotas(mut db, 100)?.len() == 0
+        tidy(mut db, 9_999_999)?
+        assert allowed_like(mut db, "domaine:")?.len() == 0
+        allow(mut db, 1, "domaine:a.fr", 1, 1)?
+        assert allowed_like(mut db, "domaine:")?[0] == "domaine:a.fr"
+    }
+}
