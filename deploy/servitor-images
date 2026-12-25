@@ -1,13 +1,14 @@
 #!/bin/bash
 # Construit les images des conteneurs. Une image de navigateur qui n'ouvre pas de page n'est pas adoptée.
 . /opt/servitor/current/deploy/lib.sh
-b=/var/lib/servitor-hands/build; rm -rf $b; cp -r /opt/servitor/current/deploy/{lieu,nav} -t "$(install -d -o servitor-hands -g servitor-hands $b && echo $b)"
-cp /var/lib/servitor-egress/ca.crt $b/lieu/ca.crt; chown -R servitor-hands:servitor-hands $b
+# Written by the user of the containers itself: root touches nothing in a folder that is not its own.
+b=/var/lib/servitor-hands/build; tar -c -C /opt/servitor/current/deploy lieu nav | hands sh -c "rm -rf $b && mkdir $b && tar -x -C $b"
+hands sh -c "cat > $b/lieu/ca.crt" < /var/lib/servitor-egress/ca.crt
 for i in lieu nav; do hands podman build -q --pull=newer ${CACHE---no-cache} -t localhost/servitor-$i:essai $b/$i >/dev/null; done
 hands podman run --rm --network none -v /run/servitor-egress/paquets:/run/sortie:ro localhost/servitor-lieu:essai bash -c 'socat TCP-LISTEN:3128,fork,reuseaddr,bind=127.0.0.1 UNIX-CONNECT:/run/sortie/s & sleep 1; curl -fsS -o /dev/null https://pypi.org/simple/six/' || die "L'image de travail n'atteint pas les paquets : ancienne gardée."
 page=$(hands podman run --rm --network none -v /run/servitor-egress/web:/run/sortie:ro localhost/servitor-nav:essai bash -c 'socat TCP-LISTEN:3128,fork,reuseaddr,bind=127.0.0.1 UNIX-CONNECT:/run/sortie/s & sleep 1; agent-browser open https://example.com && agent-browser get title') || true; [[ $page == *"Example Domain"* ]] || die "Le navigateur n'ouvre pas de page : ancienne image gardée."
 for i in lieu nav; do hands podman tag localhost/servitor-$i:essai localhost/servitor-$i:latest; hands podman untag localhost/servitor-$i:essai localhost/servitor-$i:essai; done
 # Browser containers hold nothing worth keeping: the next use takes the new image. Work containers keep what was installed in them.
-for c in $(hands podman ps -a --format '{{.Names}}' --filter name='^nav-'); do hands podman stop -q -t 5 $c >/dev/null; hands podman container rm $c >/dev/null; done
+for c in $(hands podman ps -a --format '{{.Names}}' --filter name='^nav-'); do hands podman stop -t 5 $c >/dev/null; hands podman container rm $c >/dev/null; done
 hands podman image prune -f >/dev/null
 say "Images à jour."

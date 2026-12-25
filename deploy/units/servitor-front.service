@@ -14,5 +14,7 @@ NoNewPrivileges=yes
 CapabilityBoundingSet=
 Restart=always
 RestartSec=2
+RestartSteps=6
+RestartMaxDelaySec=60
 [Install]
 WantedBy=multi-user.target

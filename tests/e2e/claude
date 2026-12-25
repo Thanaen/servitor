@@ -65,5 +65,7 @@ while True:
         elif w == "panne": sys.exit(3)
         elif w == "deconnecte":
             out({"type": "result", "subtype": "success", "is_error": True, "result": "Not logged in · Please run /login"}); sys.exit(1)
+        elif w == "epuise":
+            out({"type": "result", "subtype": "success", "is_error": True, "result": "You've hit your limit · resets 5pm"}); sys.exit(1)
         else: said = "compris : " + o
     out({"type": "result", "subtype": "success", "is_error": stopped, "result": said, "usage": {"input_tokens": 10, "output_tokens": 5}})

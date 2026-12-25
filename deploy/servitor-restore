@@ -3,24 +3,45 @@
 # ni renvoyer ce qui a déjà été livré.
 . /opt/servitor/current/deploy/lib.sh
 f=${1:-}; [ -f "$f" ] || { say "Sauvegardes :"; ls -1t $SAVES >&2; die "Usage : sudo servitor-restore <fichier>"; }
-t=$(mktemp -d /var/lib/servitor/.restore.XXXX); trap 'rm -rf "$t"' EXIT
+install -d -m 700 $SAVES; t=$(mktemp -d $SAVES/.restore.XXXX); trap 'rm -rf "$t"' EXIT
 zstd -qd "$f" -o "$t/new.db"; [ "$(sqlite3 "$t/new.db" 'PRAGMA integrity_check')" = ok ] || die "Cette sauvegarde est abîmée."
-systemctl stop servitor-gateway
-if sqlite3 "$DB" ".timeout 20000" ".backup '$t/old.db'" 2>/dev/null; then
-  save "avant-restauration-$(date +%s)"
+systemctl stop servitor-gateway; trap 'rm -rf "$t"; systemctl start servitor-gateway' EXIT
+base() { sqlite3 "$1" "SELECT value FROM meta WHERE key='base_id'"; }
+if ! sqlite3 "$DB" ".timeout 20000" ".backup '$t/old.db'" 2>/dev/null || [ "$(sqlite3 "$t/old.db" 'PRAGMA integrity_check' 2>&1)" != ok ]; then
+  say "La base actuelle est illisible : je ne peux ni rejouer les effacements ni savoir ce qui a été livré."
+  [ ! -f "$DB" ] || mv "$DB" "$SAVES/illisible-$(date +%s).db"
+elif save "avant-restauration-$(date +%s)"; [ -z "$(base "$t/new.db")" ] || [ "$(base "$t/new.db")" != "$(base "$t/old.db")" ]; then
+  say "Cette sauvegarde vient d'une autre machine : elle remplace tout, sans rejouer les effacements faits ici."
+else
+  # Same base, older: what happened since is kept (deliveries, erasures, refusals, new messages), so nothing is done twice.
+  common() { # common <table> : its columns that both bases have
+    sqlite3 "$t/new.db" "ATTACH '$t/old.db' AS o; SELECT group_concat(n.name) FROM pragma_table_info('$1') n WHERE n.name IN (SELECT name FROM pragma_table_info('$1','o'))"; }
+  add() { local c; c=$(common "$1"); echo "INSERT OR IGNORE INTO $1($c) SELECT $c FROM old.$1 ${2:-};"; }
   sqlite3 "$t/new.db" <<SQL
 .bail on
 ATTACH '$t/old.db' AS old;
 BEGIN;
+$(add person)
+$(add place | sed "s/OR IGNORE/OR REPLACE/")
+$(add member)
+UPDATE message SET state=coalesce((SELECT o.state FROM old.message o WHERE o.id=message.id),'vu') WHERE state<>'vu';
 DELETE FROM message WHERE discord_id IN (SELECT ref FROM old.tombstone WHERE kind='message');
-DELETE FROM memory WHERE id IN (SELECT CAST(ref AS INTEGER) FROM old.tombstone WHERE kind='memory');
-INSERT OR IGNORE INTO tombstone SELECT * FROM old.tombstone;
-UPDATE outbox SET state=(SELECT o.state FROM old.outbox o WHERE o.nonce=outbox.nonce), discord_id=(SELECT o.discord_id FROM old.outbox o WHERE o.nonce=outbox.nonce) WHERE nonce IN (SELECT nonce FROM old.outbox);
-INSERT OR IGNORE INTO job_run SELECT r.* FROM old.job_run r WHERE EXISTS (SELECT 1 FROM job j WHERE j.id=r.job_id);
-UPDATE job SET next_at=(SELECT o.next_at FROM old.job o WHERE o.id=job.id), state=(SELECT o.state FROM old.job o WHERE o.id=job.id) WHERE EXISTS (SELECT 1 FROM old.job o WHERE o.id=job.id AND o.created=job.created);
+DELETE FROM message WHERE EXISTS (SELECT 1 FROM old.tombstone o WHERE o.kind='lieu' AND CAST(o.ref AS INTEGER)=message.place_id AND o.at>=message.at);
+-- Numbers are used again after an erasure, so the new messages come after it, and a memory is compared with its date.
+$(add message "WHERE id > (SELECT coalesce(max(id),0) FROM main.message)")
+DELETE FROM memory WHERE EXISTS (SELECT 1 FROM old.tombstone o WHERE o.kind='memory' AND CAST(o.ref AS INTEGER)=memory.id AND o.at>=memory.created);
+$(add tombstone)
+UPDATE outbox SET state=coalesce((SELECT o.state FROM old.outbox o WHERE o.nonce=outbox.nonce),'echec'), discord_id=coalesce((SELECT o.discord_id FROM old.outbox o WHERE o.nonce=outbox.nonce),discord_id) WHERE state='attente';
+DELETE FROM job WHERE NOT EXISTS (SELECT 1 FROM old.job o WHERE o.id=job.id AND o.created=job.created);
+UPDATE job SET next_at=(SELECT o.next_at FROM old.job o WHERE o.id=job.id), state=(SELECT o.state FROM old.job o WHERE o.id=job.id);
+UPDATE job_run SET state=(SELECT o.state FROM old.job_run o WHERE o.id=job_run.id) WHERE EXISTS (SELECT 1 FROM old.job_run o WHERE o.id=job_run.id AND o.job_id=job_run.job_id AND o.due=job_run.due);
+$(add job_run "WHERE job_id IN (SELECT id FROM main.job)")
+UPDATE approval SET state=coalesce((SELECT o.state FROM old.approval o WHERE o.id=approval.id AND o.created=approval.created),'expire') WHERE state IN ('attente','accorde','en_cours');
+DELETE FROM allowed WHERE NOT EXISTS (SELECT 1 FROM old.allowed o WHERE o.place_id=allowed.place_id AND o.what=allowed.what);
+INSERT OR REPLACE INTO meta(key, value) SELECT key, value FROM old.meta WHERE key <> 'schema';
 COMMIT;
 SQL
-else say "La base actuelle est illisible : je ne peux ni rejouer les effacements ni savoir ce qui a été livré."; mv "$DB" "$SAVES/illisible-$(date +%s).db"; fi
+fi
 rm -f "$DB-wal" "$DB-shm"; install -m 600 -o servitor -g servitor-tools "$t/new.db" "$DB"
-now=$(date +%s); systemctl start servitor-gateway
+trap 'rm -rf "$t"' EXIT; now=$(date +%s); systemctl start servitor-gateway
 if alive $now; then say "Restauré."; else die "Restauré, mais la passerelle ne répond pas : sudo servitor-doctor"; fi

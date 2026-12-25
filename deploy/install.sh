@@ -28,7 +28,7 @@ install -d -m 755 $ETC; install -d -m 700 $ETC/secrets $SAVES; [ -f $ETC/claude_
 printf 'HOME=/var/lib/servitor-hands\nXDG_RUNTIME_DIR=/run/user/%s\nDBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/%s/bus\nPATH=/usr/bin:/bin:/usr/sbin:/sbin\n' $u $u > $ETC/hands.env
 install -d -m 755 -o servitor -g servitor-tools /var/lib/servitor; chmod 700 /var/lib/servitor
 
-e=/var/lib/servitor-egress; install -d -m 755 -o proxy -g proxy $e; touch $e/domains.txt
+e=/var/lib/servitor-egress; install -d -m 755 -o root -g root $e; touch $e/domains.txt; chown root:root $e/domains.txt # Squid only writes in ssl_db.
 if [ ! -f $e/ca.pem ]; then
   (umask 077; openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj "/CN=Servitor, conteneurs de cette machine" -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign -keyout $e/key -out $e/crt 2>/dev/null; cat $e/key $e/crt > $e/ca.pem; mv $e/crt $e/ca.crt; rm $e/key)
   chown proxy:proxy $e/ca.pem; chmod 400 $e/ca.pem; chmod 644 $e/ca.crt
@@ -37,10 +37,9 @@ fi
 printf 'd /run/servitor-egress 0755 root root -\nd /run/servitor-egress/paquets 0755 root root -\nd /run/servitor-egress/web 0755 root root -\n' > /etc/tmpfiles.d/servitor.conf
 systemd-tmpfiles --create /etc/tmpfiles.d/servitor.conf
 
-# Units are links into the current version, so an update or a return changes them too.
-for f in $OPT/current/deploy/units/*; do ln -sfn "$f" /etc/systemd/system/$(basename "$f"); done
+link_units
 for s in secret doctor backup restore update import; do ln -sfn $OPT/current/deploy/servitor-$s /usr/local/sbin/servitor-$s; done
-systemctl daemon-reload; systemctl reset-failed "servitor-*" 2>/dev/null || true
+systemctl reset-failed "servitor-*" 2>/dev/null || true
 systemctl enable -q --now servitor-front servitor-egress servitor-egress-paquets.socket servitor-egress-web.socket servitor-brain.socket servitor-hands.socket servitor-domains.path servitor-backup.timer servitor-update.timer servitor-images.timer
 systemctl restart servitor-front servitor-egress
 hands podman image exists localhost/servitor-nav:latest || { say "Construction des images, quelques minutes…"; $OPT/current/deploy/servitor-images; }

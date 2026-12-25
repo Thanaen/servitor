@@ -42,4 +42,9 @@ get_claude() { # get_claude <version> : official binary, checked against the off
   echo "$sum  $d/claude.tmp" | sha256sum -c --quiet || { rm -f "$d/claude.tmp"; die "Empreinte de claude $v incorrecte"; }
   chmod 755 "$d/claude.tmp"; mv "$d/claude.tmp" "$d/claude"
 }
+link_units() { # Units are links into the current version, so an update or a return changes them too.
+  local f; for f in $OPT/current/deploy/units/*; do ln -sfn "$f" "/etc/systemd/system/$(basename "$f")" || return 1; done
+  find /etc/systemd/system -maxdepth 1 -name 'servitor-*' -xtype l -delete
+  systemctl daemon-reload
+}
 point() { ln -sfn "$2" "$1.new"; mv -T "$1.new" "$1"; } # point <link> <target>, atomically

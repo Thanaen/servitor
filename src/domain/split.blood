@@ -55,6 +55,8 @@ pub fn split_message(text: str, limit: u64) -> Vec<str> requires limit >= 40 {
                 cur_n = char_count(fence)
                 continue
             }
+            // Many blank lines alone can fill a message: they are dropped.
+            if cur.trim().is_empty() && cur_n > 0 { cur = ""; cur_n = 0; continue }
             let room = limit - 4 - reserve - cur_n - sep
             let cut = prefix_bytes(rest, room)
             let head: view str = rest[0..cut]

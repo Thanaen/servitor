@@ -70,7 +70,7 @@ priv fn external(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: st
         if s.name != server { continue }
         if !permits(s, tool_name) { return no("Cet outil n'est pas permis.") }
         if !t.granted && !servitor.store.is_allowed(mut db, t.place.id, "service:$server")? {
-            return ask_first(mut db, c, bot, t, name, args, true, "Utiliser le service **$server** ici : `$tool_name`\n`${servitor.domain.clip(args.encode(), 600)}`")?
+            return ask_first(mut db, c, bot, t, name, args, true, "Utiliser le service **$server** ici : `$tool_name`\n${exact(args.encode())}")?
         }
         let r = try rpc(c, s, "tools/call", jobj([("name", js(tool_name)), ("arguments", args.clone())]))
         return match r {

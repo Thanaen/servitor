@@ -25,15 +25,21 @@ priv fn wall() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_
 
 pub fn log(s: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(s) }
 
-/// Keeps the bot connected for ever. Fails only when nothing but a person can fix it.
-pub fn listen_discord(mut db: bsqlite.Database, c: Config, bot: Bot) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, http.Client, std.sys.Fs, std.sys.Stdio } fails { bsqlite.Error } {
+/// Keeps the bot connected for ever.
+pub fn listen_discord(mut db: bsqlite.Database, c: Config, bot: Bot) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, http.Client, std.sys.Fs, std.sys.Stdio } fails { bsqlite.Error } {
     let s = Session { id: servitor.store.get_meta(mut db, "ws_id")?, seq: std.num.parse_i64(servitor.store.get_meta(mut db, "ws_seq")?) ?? 0, url: servitor.store.get_meta(mut db, "ws_url")? }
     let pause: u64 = 1
-    loop {
+    while true {
         let began = wall()
         let end = one_connection(mut db, c, bot, mut s)?
         match end {
-            .Fatal(why) => return why.clone(),
+            .Fatal(why) => {
+                // Only a person can fix it, and Discord blocks a bot that insists. A new token restarts the service.
+                log("discord: $why Nouvel essai dans une heure.")
+                s = Session {}
+                std.sys.Clock.sleep(std.time.seconds(3600))
+                continue
+            }
             .Fresh => { s = Session {} }
             .Retry => {}
         }
@@ -146,8 +152,10 @@ priv fn on_event(mut db: bsqlite.Database, c: Config, bot: Bot, kind: str, d: st
 }
 
 priv fn on_message(mut db: bsqlite.Database, c: Config, bot: Bot, d: std.json.Value) needs { http.Client, std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    let direct = jtext(d, "guild_id").is_empty()
+    if direct && jtext(d, "author.id") != bot.id && !admits(mut db, c, bot, jtext(d, "author.id"))? { return }
     // An unknown server channel may be a thread: its kind decides whether we answer.
-    if !jtext(d, "guild_id").is_empty() && servitor.store.place_by_discord(mut db, jtext(d, "channel_id"))? is .None {
+    if !direct && servitor.store.place_by_discord(mut db, jtext(d, "channel_id"))? is .None {
         let ch = try_ask(c, bot.token, .Get, "/channels/${jtext(d, "channel_id")}")
         if jhas(ch, "id") { let _ = learn_channel(mut db, ch, jtext(d, "guild_id"), bot.id)? }
     }

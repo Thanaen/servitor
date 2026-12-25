@@ -12,5 +12,3 @@ release-assets.githubusercontent.com
 index.crates.io
 static.crates.io
 crates.io
-proxy.golang.org
-sum.golang.org

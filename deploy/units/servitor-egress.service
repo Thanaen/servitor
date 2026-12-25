@@ -14,8 +14,10 @@ PrivateTmp=yes
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 InaccessiblePaths=-/etc/servitor -/var/lib/servitor
-ReadWritePaths=/var/lib/servitor-egress
+ReadWritePaths=/var/lib/servitor-egress/ssl_db
 Restart=always
 RestartSec=2
+RestartSteps=6
+RestartMaxDelaySec=60
 [Install]
 WantedBy=multi-user.target

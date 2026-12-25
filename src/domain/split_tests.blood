@@ -43,3 +43,12 @@ test "a single huge line is cut" {
     }
     assert total == 5000
 }
+
+test "a sea of blank lines breaks nothing" {
+    let text: str = "a\n"
+    for _i in 0u64..4000 { text.push("\n ") }
+    for _i in 0u64..300 { text.push("mot ") }
+    let n: u64 = 0
+    for p in split_message(text, 200) { assert char_count(p) <= 200; for w in p.split(" ") { if w.trim() == "mot" { n += 1 } } }
+    assert n == 300
+}

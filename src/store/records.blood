@@ -64,6 +64,8 @@ pub struct Offer {
     pub short_quota: bool = false
     /// Claude is logged out: automations wait instead of failing one by one.
     pub no_brain: bool = false
+    /// The last summary failed: leave them for a while.
+    pub no_summary: bool = false
     pub now: i64
 }
 
@@ -89,7 +91,7 @@ pub fn take_work(mut db: bsqlite.Database, o: Offer) -> Option<Work> needs { std
         }
         if o.talk_only { return .None }
         let held = if o.no_brain { "AND j.kind <> 'agent'" } else if o.short_quota { "AND (j.kind <> 'agent' OR j.urgent = 1)" } else { "" }
-        let r = d.query("SELECT r.id, r.job_id FROM job_run r JOIN job j ON j.id = r.job_id WHERE r.state = 'attente' $held AND j.place_id NOT IN ($BUSY) ORDER BY j.urgent DESC, r.id LIMIT 1")?
+        let r = d.query_params("SELECT r.id, r.job_id FROM job_run r JOIN job j ON j.id = r.job_id WHERE r.state = 'attente' AND r.not_before <= ? $held AND j.place_id NOT IN ($BUSY) ORDER BY j.urgent DESC, r.id LIMIT 1", [num(o.now)])?
         if !r.is_empty() {
             let run_id = int_at(r, 0, 0)
             match job(mut d, int_at(r, 0, 1))? {
@@ -101,7 +103,7 @@ pub fn take_work(mut db: bsqlite.Database, o: Offer) -> Option<Work> needs { std
                 .None => {}
             }
         }
-        if o.short_quota || o.no_brain { return .None }
+        if o.short_quota || o.no_brain || o.no_summary { return .None }
         let s = d.query("SELECT m.place_id FROM message m JOIN place p ON p.id = m.place_id WHERE m.id > p.summary_upto AND m.place_id NOT IN ($BUSY) GROUP BY m.place_id HAVING count(*) > 90 LIMIT 1")?
         if s.is_empty() { return .None }
         let t = start_turn(mut d, int_at(s, 0, 0), 0, 0, o.token, o.small_model, o.now)?
@@ -181,6 +183,19 @@ pub fn allow(mut db: bsqlite.Database, place_id: i64, what: str, person_id: i64,
 
 pub fn is_allowed(mut db: bsqlite.Database, place_id: i64, what: str) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
     !db.query_params("SELECT 1 FROM allowed WHERE place_id = ? AND what = ?", [num(place_id), txt(what)])?.is_empty()
+}
+
+/// Lasting permissions of all places: number, place and what.
+pub fn permissions(mut db: bsqlite.Database) -> Vec<(i64, i64, str)> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let r = db.query("SELECT rowid, place_id, what FROM allowed ORDER BY what, place_id")?
+    let out: Vec<(i64, i64, str)> = []
+    for i in 0..r.len() { out.push((int_at(r, i, 0), int_at(r, i, 1), text_at(r, i, 2))) }
+    out
+}
+
+/// Takes back a permission. A domain was open for every place, so it closes for every place.
+pub fn revoke(mut db: bsqlite.Database, what: str, place_id: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("DELETE FROM allowed WHERE what = ?1 AND (place_id = ?2 OR ?1 LIKE 'domaine:%')", [txt(what), num(place_id)])?
 }
 
 /// Every address approved for the shell, over all places.
@@ -283,12 +298,15 @@ pub fn tidy(mut db: bsqlite.Database, now: i64) needs { std.sys.Fs } fails { bsq
     let _ = db.exec_params("DELETE FROM job_run WHERE started < ? AND state NOT IN ('attente', 'en_cours')", [num(old)])?
     let _ = db.exec_params("DELETE FROM outbox WHERE at < ? AND state <> 'attente'", [num(now - 7 * 86400)])?
     let _ = db.exec_params("DELETE FROM seen_url WHERE at < ?", [num(old)])?
+    let _ = db.exec("DELETE FROM meta WHERE key LIKE 'membre:%'")?
     let _ = db.exec_params("UPDATE approval SET state = 'expire' WHERE state = 'attente' AND expires < ?", [num(now)])?
 }
 
-/// A granted action cut by a stop may be half done: it is never run again by itself.
-pub fn fail_granted(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+/// A granted action cut by a stop may be half done: it is never run again by itself. Returns those actions.
+pub fn fail_granted(mut db: bsqlite.Database) -> Vec<Approval> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let cut = approvals_of(db.query("SELECT $APPROVAL_COLS FROM approval WHERE state = 'en_cours'")?)
     let _ = db.exec("UPDATE approval SET state = 'echec' WHERE state = 'en_cours'")?
+    cut
 }
 
 /// A turn without place, for checks.

@@ -3,7 +3,7 @@ namespace servitor.app
 /// `servitor hands`: one process per request, started by systemd with the gateway's socket as input and output.
 /// It runs as a user without rights or secrets, and starts rootless containers: one per place for work, one for browsing.
 ///
-/// Request: `{"op":"run"|"put"|"get"|"browse","place":3,"command":"…","path":"…","data":"<base64>","args":["…"],"secs":60}`.
+/// Request: `{"op":"run"|"put"|"get"|"browse"|"stop","place":3,"turn":12,"command":"…","path":"…","data":"<base64>","args":["…"],"secs":60}`.
 /// Answer: `{"code":0,"out":"…","data":"<base64>"}`.
 pub fn hands_main() -> u8 needs { std.sys.Stdio, std.sys.Process, std.sys.Clock } {
     let buf = std.bytes.Bytes.new()
@@ -34,6 +34,7 @@ priv fn run(program: str, args: Vec<str>, input: Vec<u8>, secs: u64, keep: u64) 
             let child = ch
             let out = std.bytes.Bytes.new()
             let tail = std.bytes.Bytes.new()
+            let dropped = false
             let deadline = std.sys.Clock.now() + secs * 1_000_000_000
             let code: i64 = try {
                 if !input.is_empty() { child.write_all(input)? }
@@ -49,14 +50,14 @@ priv fn run(program: str, args: Vec<str>, input: Vec<u8>, secs: u64, keep: u64) 
                     let head = std.num.min(room, v.len())
                     out.push_bytes(v[0..head])
                     tail.push_bytes(v[head..v.len()])
-                    if tail.len() > keep { tail.consume(tail.len() - keep / 2) }
+                    if tail.len() > keep { tail.consume(tail.len() - keep / 2); dropped = true }
                 }
                 if open { 124 } else {
                     match child.wait_within(5_000_000_000)? { .Some(e) => match e { .Code { code } => code.to_i64(), _ => 137 }, .None => 124 }
                 }
             } catch { _ => 1 }
             std.sys.IoChild.abort(move child)
-            if out.len() + tail.len() > keep {
+            if dropped || out.len() + tail.len() > keep {
                 tail.consume(tail.len() - std.num.min(tail.len(), keep / 2))
                 out.push_str("\n[… sortie coupée …]\n")
             }
@@ -107,7 +108,13 @@ pub fn do_hands(q: std.json.Value) -> std.json.Value needs { std.sys.Process, st
     if !bad.is_empty() { return result(125, bad) }
     if op == "run" {
         // `timeout` ends the command inside the container; our own limit only ends the client.
-        let (code, out) = podman(["exec", "-i", name.clone(), "timeout", "-k", "5", "$secs", "bash", "-lc", jtext(q, "command")], [], secs + 10)
+        let (code, out) = podman(["exec", "-i", "-e", "SERVITOR_TOUR=${jint(q, "turn")}", name.clone(), "timeout", "-k", "5", "$secs", "bash", "-lc", jtext(q, "command")], [], secs + 10)
+        return result(code, out)
+    }
+    if op == "stop" {
+        // Everything a turn started carries its number. Twice, for what was being born the first time.
+        let kill = "for i in 1 2; do for e in /proc/[0-9]*/environ; do if grep -qz '^SERVITOR_TOUR=${jint(q, "turn")}$$' $$e 2>/dev/null; then p=$${e#/proc/}; kill -9 $${p%/environ}; fi; done; done; true"
+        let (code, out) = podman(["exec", name.clone(), "bash", "-c", kill], [], 20)
         return result(code, out)
     }
     if op == "put" {
@@ -126,17 +133,39 @@ priv fn fetch(name: str, path: str) -> std.json.Value needs { std.sys.Process, s
     jobj([("code", jn(0)), ("out", js("")), ("data", js(std.enc.base64_str(data, .Standard)))])
 }
 
-/// One request from the gateway to the hands.
-pub fn use_hands(c: Config, q: std.json.Value) -> std.json.Value needs { Door, std.sys.Net, std.sys.Poll } {
-    let secs = std.num.clamp(jint(q, "secs"), 1, 1800).to_u64()
+/// The code of a command that somebody stopped.
+pub const STOPPED: i64 = 130
+
+/// One request from the gateway to the hands. When somebody stops the turn, its command is stopped too. Turn 0 is never stopped.
+pub fn use_hands(mut db: bsqlite.Database, c: Config, turn: i64, q: std.json.Value) -> std.json.Value needs { Door, std.sys.Net, std.sys.Poll, std.sys.Fs } fails { bsqlite.Error } {
     let dial = try Link.connect(c.hands)
     match move dial {
         .Ok(l) => {
             let link = l
-            let got = try { link.send(q.encode())?; link.next((secs + 200) * 1000)? } catch { _ => .End }
+            let got = try await_hands(mut db, turn, q, mut link)
             Link.close(move link)
-            match got { .Line(s) => jparse(s), _ => result(1, "les mains ne répondent pas") }
+            let (stopped, answer) = got?
+            if stopped && jtext(q, "op") == "run" {
+                let _ = use_hands(mut db, c, 0, jobj([("op", js("stop")), ("place", jn(jint(q, "place"))), ("turn", jn(jint(q, "turn"))), ("secs", jn(20))]))?
+            }
+            answer
         }
         .Err(_) => result(1, "le service des mains ne répond pas"),
     }
+}
+
+priv fn await_hands(mut db: bsqlite.Database, turn: i64, q: std.json.Value, mut link: Link) -> (bool, std.json.Value) needs { std.sys.Net, std.sys.Poll, std.sys.Fs } fails { bsqlite.Error } {
+    let mute = result(1, "les mains ne répondent pas")
+    try { link.send(q.encode())? } catch { _ => return (false, mute) }
+    for _ in 0..(std.num.clamp(jint(q, "secs"), 1, 1800) + 200) * 2 {
+        match try { link.next(500)? } catch { _ => .End } {
+            .Line(s) => return (false, jparse(s)),
+            .End => return (false, mute),
+            .Quiet => {}
+        }
+        if turn == 0 { continue }
+        let on = match servitor.store.turn(mut db, turn)? { .Some(t) => t.state == "actif", .None => false }
+        if !on { return (true, result(STOPPED, "arrêté par quelqu'un")) }
+    }
+    (false, mute)
 }

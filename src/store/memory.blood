@@ -107,11 +107,3 @@ pub fn forget_memory(mut db: bsqlite.Database, id: i64, now: i64) needs { std.sy
     let _ = db.exec_params("DELETE FROM memory WHERE id = ?", [num(id)])?
     let _ = db.exec_params("INSERT INTO tombstone(kind, ref, at) VALUES('memory', ?, ?)", [txt("$id"), num(now)])?
 }
-
-/// Deletes again what was erased after the restored copy was made.
-pub fn replay_tombstones(mut db: bsqlite.Database, kinds_refs: Vec<(str, str)>) needs { std.sys.Fs } fails { bsqlite.Error } {
-    for kr in kinds_refs {
-        if kr.0 == "message" { let _ = db.exec_params("DELETE FROM message WHERE discord_id = ?", [txt(kr.1)])? }
-        if kr.0 == "memory" { let _ = db.exec_params("DELETE FROM memory WHERE id = ?", [num(std.num.parse_i64(kr.1) ?? 0)])? }
-    }
-}

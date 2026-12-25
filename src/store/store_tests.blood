@@ -8,6 +8,6 @@ test "the schema is created once" {
         set_meta(mut db, "x", "é")?
         prepare(mut db)?
         assert get_meta(mut db, "x")? == "é"
-        assert get_meta(mut db, "schema")? == "1"
+        assert get_meta(mut db, "schema")? == "2"
     }
 }

@@ -27,20 +27,28 @@ f=servitor-$v-$(uname -m).tar.zst; get "$f"; echo "$sum  $t/$f" | sha256sum -c -
 rm -rf "$OPT/versions/$v"; install -d "$OPT/versions/$v"; tar --zstd -xf "$t/$f" -C "$OPT/versions/$v" --no-same-owner
 get_claude "$claude"
 idle || die "Du travail est en cours depuis 30 minutes : reportée."
+# The files of the new version must be readable by the programs that will use them.
+haproxy -c -f "$OPT/versions/$v/deploy/haproxy.cfg" >/dev/null 2>&1 && squid -k parse -f "$OPT/versions/$v/deploy/squid.conf" >/dev/null 2>&1 \
+  || { echo "$v" >> $OPT/refusees; die "Réglages de $v illisibles : refusée, rien n'a changé."; }
 oldc=$(readlink -f $OPT/claude/current)
 save "avant-$v"
-switch() { # switch <version folder> <claude folder>
-  systemctl stop servitor-gateway; point $OPT/current "$1"; point $OPT/claude/current "$2"; systemctl daemon-reload
-  systemctl restart servitor-front servitor-egress; since=$(date +%s); systemctl start servitor-gateway
+switch() { # switch <version folder> <claude folder>. Called in conditions, where « set -e » does nothing.
+  systemctl stop servitor-gateway || return 1
+  point $OPT/current "$1" && point $OPT/claude/current "$2" && link_units || return 1
+  systemctl restart servitor-front servitor-egress || return 1
+  since=$(date +%s); systemctl start servitor-gateway && alive $since
 }
-switch "$OPT/versions/$v" "$OPT/claude/$claude"
-if alive $since && doctor >/dev/null 2>&1; then
-  tell "Je suis passé de la version $now à la version $v." || true
-  ls -1dt $OPT/versions/*/ | tail -n +4 | while read -r d; do [ "$(readlink -f $OPT/current)/" = "$d" ] || rm -rf "$d"; done
-  say "Mis à jour : $now -> $v"
-else
-  echo "$v" >> $OPT/refusees
-  switch "$OPT/versions/$now" "$oldc"
-  alive $since && tell "La version $v ne marchait pas ici. Je suis revenu à la version $now, sans rien perdre." || true
-  die "$v ne marche pas : retour à $now."
-fi
+# From here, whatever ends this script puts the old version back.
+back() {
+  local r=$?; trap - EXIT; trap '' INT TERM HUP; echo "$v" >> $OPT/refusees
+  if switch "$OPT/versions/$now" "$oldc"; then
+    tell "La version $v ne marchait pas ici. Je suis revenu à la version $now, sans rien perdre." || true; say "$v ne marche pas : retour à $now."
+  else say "$v ne marche pas, et $now ne repart pas : sudo servitor-doctor"; fi
+  rm -rf "$t"; [ $r != 0 ] || r=1; exit $r
+}
+trap back EXIT; trap 'exit 1' INT TERM HUP
+switch "$OPT/versions/$v" "$OPT/claude/$claude" && doctor >/dev/null 2>&1 || exit 1
+trap 'rm -rf "$t"' EXIT
+tell "Je suis passé de la version $now à la version $v." || true
+ls -1dt $OPT/versions/*/ | tail -n +4 | while read -r d; do [ "$(readlink -f $OPT/current)/" = "$d" ] || rm -rf "$d"; done
+say "Mis à jour : $now -> $v"

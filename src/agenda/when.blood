@@ -25,6 +25,8 @@ priv fn from_local(tz: time.TimeZone, local: i64) -> i64 {
 pub fn parse_when(text: str, tz: time.TimeZone, now: i64) -> i64 fails { BadWhen } {
     let t = std.text.trim(text)
     let bad = BadWhen { why: "date illisible : « $t ». Formats : +10m, +2h, +3j, 18:30, 2026-12-27 18:30" }
+    // The cuts below count bytes.
+    if !plain(t) { fail bad }
     if t.starts_with("+") && t.len() > 2 && t.len() < 9 {
         let n = std.num.parse_i64(servitor.domain.cut(t, 1, t.len() - 1)) ?? 0
         let unit = servitor.domain.cut(t, t.len() - 1, t.len())
@@ -45,12 +47,18 @@ pub fn parse_when(text: str, tz: time.TimeZone, now: i64) -> i64 fails { BadWhen
     match civil_secs(t) { .Some(s) => s, .None => fail bad }
 }
 
+priv fn plain(s: str) -> bool {
+    for b in std.bytes.of_str(s) { if b >= 128 { return false } }
+    true
+}
+
 priv fn civil_secs(iso: str) -> Option<i64> {
     try { .Some(std.time.parse_rfc3339(iso)?.ns / 1_000_000_000) } catch { _ => .None }
 }
 
 /// The next date of a rhythm after `after`, daylight saving included.
 pub fn next_run(cron: str, tz: time.TimeZone, after: i64) -> i64 fails { BadWhen } {
+    if !plain(cron) { fail BadWhen { why: "rythme illisible : « $cron »" } }
     let s = try { schedule.CronSchedule.parse(cron)? } catch { _ => fail BadWhen { why: "rythme illisible : « $cron ». Format cron à 5 champs, par exemple « 30 8 * * 1-5 »" } }
     match s.next_after_with_offset(after * 1_000_000_000, { t => tz.offset_at(t / 1_000_000_000).offset_secs }, .ShiftForward, .First) {
         .Some(ns) => ns / 1_000_000_000,

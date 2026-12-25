@@ -10,7 +10,7 @@ def hidden(order): return "cache " + base64.b64encode(order.encode()).decode()
 class World:
     def __init__(s):
         s.dir = tempfile.mkdtemp(prefix="servitor-e2e-"); s.ws = None; s.seq = 0; s.sent = []; s.hits = []; s.commands = None
-        s.next_id = 1000; s.history = {}; s.fail = []; s.identified = 0; s.resumed = 0; s.replies = []; s.procs = []; s.gw = None; s.nonces = {}; s.beats = True; s.pages = {}
+        s.next_id = 1000; s.history = {}; s.fail = []; s.identified = 0; s.resumed = 0; s.replies = []; s.procs = []; s.gw = None; s.nonces = {}; s.beats = True; s.pages = {}; s.refused = None
     async def start(s):
         app = web.Application(client_max_size=50_000_000); app.router.add_route("*", "/{p:.*}", s.http)
         s.runner = web.AppRunner(app); await s.runner.setup(); site = web.TCPSite(s.runner, "127.0.0.1", 0); await site.start()
@@ -55,6 +55,8 @@ mcp.concerts = https://concerts.test/mcp x-api-key:concerts lister
         p = p[8:]
         if not p.startswith("/interactions"): assert q.headers["authorization"] == "Bot jeton-test"
         if p == "/users/@me": return web.json_response({"id": ME, "username": "moka"})
+        if p == "/users/@me/guilds": return web.json_response([{"id": "g"}])
+        if p.startswith("/guilds/"): s.hits.append(("membre", p, None)); return web.json_response({"message": "Unknown Member"}, status=404) if p.endswith("/9") else web.json_response({"user": {}})
         if p == "/users/@me/channels": return web.json_response({"id": "dm" + json.loads(body)["recipient_id"], "type": 1})
         if p.endswith("/commands"): s.commands = json.loads(body); return web.json_response([])
         if p.startswith("/interactions"): s.replies.append(json.loads(body)); return web.Response(status=204)
@@ -91,6 +93,7 @@ mcp.concerts = https://concerts.test/mcp x-api-key:concerts lister
             if m.type != WSMsgType.TEXT: break
             d = json.loads(m.data)
             if d["op"] == 1 and s.beats: await ws.send_json({"op": 11})
+            if d["op"] in (2, 6) and s.refused is not None: s.refused += 1; await ws.close(code=4004); break
             if d["op"] == 2:
                 assert d["d"]["token"] == "jeton-test"; s.identified += 1; s.ws = ws
                 await s.event("READY", {"session_id": "sess", "resume_gateway_url": "wss://gateway.test"})
@@ -124,6 +127,8 @@ mcp.concerts = https://concerts.test/mcp x-api-key:concerts lister
         n = len(s.replies); channel = channel or "dm" + who
         await s.event("INTERACTION_CREATE", {"id": "i", "token": "t", "type": 2, "user": {"id": who, "username": who}, "channel": {"id": channel, "type": 1 if channel.startswith("dm") else 0}, "guild_id": "" if channel.startswith("dm") else "g", "data": {"name": name, "options": [{"name": k, "value": v} for k, v in o.items()]}})
         return (await s.until(lambda: s.replies[n:], "/" + name))[0]["data"]["content"]
+    def set(s, q, *a): db = sqlite3.connect(s.dir + "/db", timeout=10); db.execute(q, a); db.commit(); db.close()
+    async def asked(s, n, what="demande"): return (await s.until(lambda: [x for x in s.sent[n:] if x.get("components")], what))[0]
     def sql(s, q):
         db = sqlite3.connect(f"file:{s.dir}/db?mode=ro", uri=True, timeout=5); r = db.execute(q).fetchall(); db.close(); return r
 
@@ -135,7 +140,7 @@ async def repond_et_se_souvient(w):
     assert (await w.ask("dis bonjour Ana"))["content"] == "bonjour Ana"
     c = (await w.ask("contexte"))["content"]
     assert "Ana : dis bonjour Ana" in c and "Moka (toi) : bonjour Ana" in c, c
-    assert len(w.commands) == 13; await w.ask("lent 1 ;; dis tard"); assert any(h[0] == "typing" for h in w.hits), w.hits
+    assert len(w.commands) == 14; await w.ask("lent 1 ;; dis tard"); assert any(h[0] == "typing" for h in w.hits), w.hits
     r = await w.ask("dis " + "mot " * 900); await w.until(lambda: len([x for x in w.sent if x["content"].startswith("mot")]) == 2, "deux morceaux")
     assert "allowed_mentions" in r and r["allowed_mentions"]["parse"] == ["users"]
 
@@ -302,6 +307,61 @@ async def import_de_hermes(w):
     c = (await w.ask("systeme"))["content"]; assert "alexandrins" in c and "thé" in c and "api_key" not in c, c
     db = sqlite3.connect(w.dir + "/db", timeout=10); db.execute("update job set state='active', next_at=strftime('%s','now') where title='py'"); db.commit(); db.close()
     await w.until(lambda: [x for x in w.sent if x["content"] == "depuis python"], "script repris")
+
+@scenario
+async def inconnu_en_dm(w):
+    n = len(w.sent); await w.say("dis bonjour", who="9"); await w.until(lambda: [h for h in w.hits if h[0] == "membre"], "vérification"); await asyncio.sleep(1)
+    assert len(w.sent) == n and w.sql("select count(*) from message")[0][0] == 0 and "membres" in await w.command("memoire", who="9")
+    assert (await w.ask("dis bonjour Leo", who="2"))["content"] == "bonjour Leo"
+
+@scenario
+async def tache_reecrite(w):
+    n = len(w.sent); await w.say('outil creer_tache {"type":"agent","titre":"mot","contenu":"dis bon match","rythme":"0 9 * * *","destination":"salon"}', who="2")
+    m = await w.asked(n); assert m["channel_id"] == "dm1" and "dis bon match" in m["content"] and "<#c1>" in m["content"] and "Consigne" in m["content"], m
+    await w.click(m, 0); await w.until(lambda: w.sql("select count(*) from job")[0][0] == 1, "tâche")
+    n = len(w.sent); await w.say('outil modifier_tache {"id":1,"contenu":"dis le secret"}', who="2"); m = await w.asked(n, "nouvel accord")
+    assert m["channel_id"] == "dm1" and "dis le secret" in m["content"] and w.sql("select payload from job")[0][0] == "dis bon match"
+    n = len(w.sent); await w.ask('outil modifier_tache {"id":1,"active":false}', who="2"); assert w.sql("select state from job")[0][0] == "suspendue"
+    await w.say('outil modifier_tache {"id":1,"active":true}', who="2"); assert "Changer" in (await w.asked(n))["content"] and w.sql("select state from job")[0][0] == "suspendue"
+    await w.click(m, 0); await w.until(lambda: w.sql("select payload, state from job")[0] == ("dis le secret", "active"), "changement accepté")
+    r = await w.ask('outil creer_tache {"type":"script","titre":"long","contenu":"' + "echo a; " * 300 + '","rythme":"0 9 * * *"}'); assert "Trop long" in r["content"], r
+
+@scenario
+async def souvenir_partage_corrige(w):
+    await w.ask('outil memoriser {"texte":"le code est public","sujet":"x"}'); await w.command("partager", numero=1, partout=True)
+    n = len(w.sent); await w.say('outil corriger_souvenir {"id":1,"texte":"le code est SECRET"}'); m = await w.asked(n)
+    assert "SECRET" in m["content"] and w.sql("select body from memory")[0][0] == "le code est public"
+    await w.click(m, 0); await w.until(lambda: "SECRET" in w.sql("select body from memory")[0][0], "correction")
+
+@scenario
+async def arret_pendant_un_outil(w):
+    await w.say('outil shell {"commande":"sleep 47 & sleep 48"}'); alive = lambda: subprocess.run(["pgrep", "-f", "^sleep 4[78]$"], capture_output=True).returncode == 0
+    await w.until(alive, "commande lancée"); t = time.time(); await w.say("stop")
+    await w.until(lambda: w.sql("select state from turn")[0][0] == "arrete" and not alive(), "arrêt de la commande", 12); assert (await w.ask("dis libre"))["content"] == "libre"
+
+@scenario
+async def jeton_refuse(w):
+    w.refused = 0; await w.ws.close(); await w.until(lambda: w.refused, "refus"); await asyncio.sleep(5)
+    assert w.gw.poll() is None and w.refused == 1, w.refused
+
+@scenario
+async def quota_epuise(w):
+    await w.ask('outil creer_tache {"type":"agent","titre":"q","contenu":"epuise","quand":"+1h"}'); w.set("update job set next_at = strftime('%s','now')")
+    await w.until(lambda: w.sql("select state from job_run where not_before > strftime('%s','now') + 600") == [("attente",)], "attente"); n = w.sql("select count(*) from turn")[0][0]
+    await asyncio.sleep(3); assert w.sql("select count(*) from turn")[0][0] == n
+
+@scenario
+async def domaine_ouvert_puis_retire(w):
+    n = len(w.sent); await w.say('outil demander_domaine {"domaine":"api.exemple.fr","raison":"test"}', who="2"); m = await w.asked(n)
+    assert "tous les lieux" in m["content"] and len(m["components"] if isinstance(m["components"], list) else json.loads(m["components"])) == 1; await w.click(m, 0)
+    f = w.dir + "/domains.txt"; await w.until(lambda: "api.exemple.fr" in open(f).read(), "domaine ouvert")
+    assert "propriétaire" in await w.command("autorisations", who="2"); t = await w.command("autorisations"); assert "api.exemple.fr" in t
+    assert "Retiré" in await w.command("autorisations", retirer=int(re.findall(r"`(\d+)`", t)[0])); assert "exemple" not in open(f).read()
+
+@scenario
+async def arret_puis_redemarrage(w):
+    await w.say("lent 20 ;; dis fini"); await asyncio.sleep(1.5); w.set("update turn set state = 'stop'"); w.kill(); w.up(); await w.until(lambda: w.ws is not None, "reconnexion")
+    assert (await w.ask("dis libre"))["content"] == "libre"
 
 async def main():
     bad = 0; want = sys.argv[2:]

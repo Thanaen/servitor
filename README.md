@@ -6,7 +6,7 @@ Il lui faut une machine à lui : Ubuntu 24.04 ou Debian 13, 2 Go de mémoire au 
 
 ## Installer
 
-1. Crée une application sur le [portail Discord](https://discord.com/developers/applications). Active « Message Content Intent ». Invite le bot avec les droits : voir les salons, envoyer des messages, envoyer dans les fils, créer des fils publics, joindre des fichiers, intégrer des liens, lire l'historique, ajouter des réactions.
+1. Crée une application sur le [portail Discord](https://discord.com/developers/applications). Active « Message Content Intent » et désactive « Public Bot », pour que toi seul puisses l'inviter. Invite le bot avec les droits : voir les salons, envoyer des messages, envoyer dans les fils, créer des fils publics, joindre des fichiers, intégrer des liens, lire l'historique, ajouter des réactions.
 2. Sur la machine, décompresse l'archive d'une version, puis lance :
 
    ```sh
@@ -31,7 +31,7 @@ Il lui faut une machine à lui : Ubuntu 24.04 ou Debian 13, 2 Go de mémoire au 
 
 ## S'en servir
 
-Le bot répond en message privé, quand on le mentionne, quand on lui répond, et dans les fils qu'il a ouverts. `/mode-libre` le laisse intervenir sans être appelé. Écrire pendant qu'il travaille corrige sa tâche en cours ; `stop` l'arrête.
+Le bot répond en message privé aux membres des serveurs qu'il sert, quand on le mentionne, quand on lui répond, et dans les fils qu'il a ouverts. `/mode-libre` le laisse intervenir sans être appelé. Écrire pendant qu'il travaille corrige sa tâche en cours ; `stop` l'arrête.
 
 | Commande | Effet |
 |---|---|
@@ -40,6 +40,7 @@ Le bot répond en message privé, quand on le mentionne, quand on lui répond, e
 | `/chut`, `/mode-libre`, `/personnalite`, `/fuseau` | Régler le bot dans ce lieu |
 | `/effacer-historique`, `/confidentialite` | Effacer sa copie de la conversation, savoir ce qu'il garde |
 | `/etat` | Voir si tout va bien et le quota restant |
+| `/autorisations` | Voir et retirer les accords durables : domaines, sites, services (propriétaire) |
 
 ## Exploiter
 
@@ -48,7 +49,7 @@ Le bot répond en message privé, quand on le mentionne, quand on lui répond, e
 | Vérifier chaque partie | `sudo servitor-doctor` |
 | Changer un secret | `sudo servitor-secret <nom>` |
 | Sauvegarder maintenant | `sudo servitor-backup` (une copie part chaque nuit, 14 jours gardés dans `/var/backups/servitor`) |
-| Revenir à une sauvegarde | `sudo servitor-restore <fichier>` : ce qui a été effacé depuis reste effacé, rien n'est renvoyé |
+| Revenir à une sauvegarde | `sudo servitor-restore <fichier>` : ce qui a été effacé depuis reste effacé, les nouveaux messages sont gardés, rien n'est renvoyé |
 | Mettre à jour maintenant | `sudo servitor-update` |
 | Reprendre un profil Hermes | `sudo servitor-import --help` |
 | Lire le journal | `journalctl -u servitor-gateway` |
@@ -68,7 +69,7 @@ Le bot répond en message privé, quand on le mentionne, quand on lui répond, e
 | `hands` | `servitor-hands` | Rien | Lire un secret, la base, ou parler au cerveau |
 | conteneurs | root dans le conteneur seulement | Les fichiers du lieu | Joindre la machine, le réseau local, un autre lieu ou un site que tu n'as pas ouvert |
 
-Une adresse que personne n'a écrite ni affichée demande un accord avant d'être ouverte. L'accord porte sur l'action exacte.
+Une adresse que personne n'a écrite ni affichée demande un accord avant d'être ouverte. L'accord porte sur l'action exacte, montrée en entier : une demande trop longue pour tenir dans un message est refusée. Réécrire, relancer ou répéter une automatisation demande le même accord que la créer. Un domaine ouvert l'est pour les conteneurs de tous les lieux.
 
 **Limite connue.** Le navigateur ouvre toute adresse publique, et un clic peut envoyer des données à la page déjà ouverte.
 

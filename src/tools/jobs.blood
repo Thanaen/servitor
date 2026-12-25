@@ -5,6 +5,11 @@ priv const LEAST: i64 = 300
 
 priv fn create_job(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, args: std.json.Value, tz: time.TimeZone) -> Out needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { bsqlite.Error } {
     let now = wall()
+    if t.granted {
+        let j = accepted_job(args, now) catch { e => return no(e.why) }
+        let id = servitor.store.add_job(mut db, j, now)?
+        return yes("Tâche $id créée. Prochaine fois : ${servitor.agenda.say_date(tz, j.next_at)}.")
+    }
     let kind = jtext(args, "type")
     if kind != "rappel" && kind != "agent" && kind != "script" { return no("Type inconnu : rappel, agent ou script.") }
     let cron = std.text.trim(jtext(args, "rythme"))
@@ -17,18 +22,17 @@ priv fn create_job(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, args: 
     let elsewhere = jtext(args, "destination")
     let to = if elsewhere.is_empty() { t.place.id } else { find_place(mut db, c, bot, t, elsewhere)? }
     if to == 0 { return no("Je ne trouve pas « $elsewhere ».") }
-    let script = jtext(args, "controle")
-    let body = jtext(args, "contenu")
-    let away = to != t.place.id
-    let commands = kind == "script" || !script.is_empty()
-    let shared = !cron.is_empty() && !(t.place.kind is .Dm)
-    if (away || commands || shared) && !t.granted {
-        let by_owner = commands && !cron.is_empty() || away && !may_send(mut db, t, to)?
-        return ask_first(mut db, c, bot, t, "creer_tache", args, by_owner, "Créer « ${jtext(args, "titre")} »${if away { " ${place_label(mut db, to)?}" } else { "" }}, ${if cron.is_empty() { servitor.agenda.say_date(tz, next) } else { "au rythme `$cron`, à partir de ${servitor.agenda.say_date(tz, next)}" }} :\n${quote(body)}${if script.is_empty() { "" } else { "\nContrôle :\n${quote(script)}" }}")?
-    }
-    let id = servitor.store.add_job(mut db, servitor.store.Job { place_id: to, person_id: t.person.id, kind, title: jtext(args, "titre"), payload: body, script, cron, tz: t.person.tz.clone(), next_at: next, urgent: jbool(args, "urgent") }, now)?
+    let j = servitor.store.Job { place_id: to, person_id: t.person.id, kind, title: servitor.domain.clip(jtext(args, "titre"), 100), payload: jtext(args, "contenu"), script: jtext(args, "controle"), cron, tz: t.person.tz.clone(), next_at: next, urgent: jbool(args, "urgent") }
+    if too_long(j) { return no(TOO_LONG) }
+    let (needed, by_owner) = consent(mut db, t, j)?
+    if needed { return ask_job(mut db, c, bot, t, "creer_tache", j, by_owner, tz)? }
+    let id = servitor.store.add_job(mut db, j, now)?
     yes("Tâche $id créée. Prochaine fois : ${servitor.agenda.say_date(tz, next)}.")
 }
+
+priv const TOO_LONG: str = "Un rappel fait 1800 caractères au plus."
+
+priv fn too_long(j: servitor.store.Job) -> bool { j.kind == "rappel" && servitor.domain.char_count(j.payload) > 1800 }
 
 priv fn change_job(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str, args: std.json.Value, tz: time.TimeZone) -> Out needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { bsqlite.Error } {
     let id = jint(args, "id")
@@ -38,14 +42,17 @@ priv fn change_job(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: 
             if found.place_id != t.place.id && found.person_id != t.person.id { return no("La tâche $id n'existe pas ici.") }
             if found.person_id != t.person.id && !is_owner(c, t.person) { return no("Seule la personne qui l'a créée peut la changer.") }
             if name == "supprimer_tache" { servitor.store.delete_job(mut db, id)?; return yes("Supprimée.") }
-            let j = found.clone()
             let now = wall()
-            let job_tz = servitor.agenda.zone_or_utc(j.tz)
-            if jhas(args, "titre") { j.title = jtext(args, "titre") }
-            if jhas(args, "contenu") {
-                j.payload = jtext(args, "contenu")
-                if j.kind == "script" && !t.granted { return ask_first(mut db, c, bot, t, name, args, true, "Changer la commande de la tâche $id, « ${j.title} » :\n${quote(j.payload)}")? }
+            if t.granted {
+                let done = accepted_job(args, now) catch { e => return no(e.why) }
+                servitor.store.save_job(mut db, done)?
+                return yes("Modifiée. ${if done.state == "active" { "Prochaine fois : ${servitor.agenda.say_date(tz, done.next_at)}." } else { "Elle est suspendue." }}")
             }
+            let j = found.clone()
+            let job_tz = servitor.agenda.zone_or_utc(j.tz)
+            if jhas(args, "titre") { j.title = servitor.domain.clip(jtext(args, "titre"), 100) }
+            if jhas(args, "contenu") { j.payload = jtext(args, "contenu") }
+            if too_long(j) { return no(TOO_LONG) }
             let timed: Option<str> = try {
                 if jhas(args, "rythme") { j.cron = std.text.trim(jtext(args, "rythme")); servitor.agenda.check_pace(j.cron, job_tz, now, LEAST)?; j.next_at = servitor.agenda.next_run(j.cron, job_tz, now)? }
                 // For a repeated job this moves the next run only.
@@ -61,6 +68,11 @@ priv fn change_job(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: 
             // A one-shot already delivered comes back to life when it gets a new date.
             if jhas(args, "quand") && j.state == "finie" { j.state = "active" }
             if j.state == "active" && j.next_at <= now { return no("Cette date est passée.") }
+            // Moving the next date of a running job, or suspending it, does nothing that was not accepted.
+            let rewritten = jhas(args, "titre") || jhas(args, "contenu") || jhas(args, "rythme")
+            let revived = j.state == "active" && found.state != "active"
+            let (needed, by_owner) = consent(mut db, t, j)?
+            if needed && (rewritten || revived) { return ask_job(mut db, c, bot, t, name, j, by_owner, tz)? }
             servitor.store.save_job(mut db, j)?
             yes("Modifiée. ${if j.state == "active" { "Prochaine fois : ${servitor.agenda.say_date(tz, j.next_at)}." } else { "Elle est suspendue." }}")
         }

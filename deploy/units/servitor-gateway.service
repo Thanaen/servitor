@@ -28,5 +28,7 @@ InaccessiblePaths=-/etc/servitor/secrets -/etc/servitor/claude_token -/var/backu
 MemoryMax=1G
 Restart=always
 RestartSec=2
+RestartSteps=6
+RestartMaxDelaySec=60
 [Install]
 WantedBy=multi-user.target

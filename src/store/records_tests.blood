@@ -79,3 +79,57 @@ test "reports are grouped and place skills hide shared ones" {
         assert allowed_like(mut db, "domaine:")?[0] == "domaine:a.fr"
     }
 }
+
+test "a restart frees a stopped place, and gives up on a message that always stops us" {
+    provide { std.sys.Host } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        prepare(mut db)?
+        let _ = add_message(mut db, Message { place_id: 1, person_id: 7, discord_id: "a", author: "x", body: "b", state: WAITING, at: 1 })?
+        assert kind(take_work(mut db, offer("t1"))?) == "Talk"
+        assert stop_turn(mut db, 1)?
+        assert requeue_taken(mut db)? == 0
+        let _ = add_message(mut db, Message { place_id: 1, person_id: 7, discord_id: "b", author: "x", body: "b", state: WAITING, at: 2 })?
+        for k in ["1", "2", "3"] {
+            assert kind(take_work(mut db, offer("c$k"))?) == "Talk"
+            assert give_up(mut db)?.len() == (if k == "3" { 1 } else { 0 })
+            assert requeue_taken(mut db)? == (if k == "3" { 0 } else { 1 })
+        }
+        assert take_work(mut db, offer("fin"))? is .None
+        // Erased here: Discord showing it again changes nothing.
+        delete_message(mut db, "b", 3)?
+        assert add_message(mut db, Message { place_id: 1, discord_id: "b", author: "x", body: "b", at: 4 })? is .None
+    }
+}
+
+test "a run without quota waits for its hour, and only the last one waits" {
+    provide { std.sys.Host } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        prepare(mut db)?
+        let _ = add_job(mut db, Job { place_id: 9, person_id: 1, kind: "agent", title: "t", payload: "p", cron: "* * * * *", next_at: 5 }, 1)?
+        let first = claim_run(mut db, due_jobs(mut db, 9)?[0], .Some(6), "attente", 9)? ?? 0
+        assert kind(take_work(mut db, offer("a"))?) == "Task"
+        wait_again(mut db, first, 50)?
+        end_turn(mut db, 1, "echec", "", 0, 0, 9)?
+        assert take_work(mut db, offer("b"))? is .None
+        assert kind(take_work(mut db, Offer { now: 50, ..offer("c") })?) == "Task"
+        wait_again(mut db, first, 0)?
+        end_turn(mut db, 2, "echec", "", 0, 0, 51)?
+        let _ = claim_run(mut db, due_jobs(mut db, 60)?[0], .Some(70), "attente", 60)?
+        assert int_at(db.query("SELECT count(*) FROM job_run WHERE state = 'attente'")?, 0, 0) == 1
+    }
+}
+
+test "a domain is taken back everywhere, a service in its place" {
+    provide { std.sys.Host } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        prepare(mut db)?
+        for p in [1i64, 2] { allow(mut db, p, "domaine:a.fr", 1, 1)?; allow(mut db, p, "service:x", 1, 1)? }
+        assert permissions(mut db)?.len() == 4
+        revoke(mut db, "domaine:a.fr", 1)?
+        revoke(mut db, "service:x", 1)?
+        assert permissions(mut db)?.len() == 1 && permissions(mut db)?[0].1 == 2
+    }
+}

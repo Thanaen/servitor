@@ -1,0 +1,45 @@
+namespace servitor.app
+
+/// A whole automation as JSON. An approval keeps this, so what runs is what was shown.
+priv fn job_json(j: servitor.store.Job) -> std.json.Value {
+    jobj([
+        ("id", jn(j.id)), ("place", jn(j.place_id)), ("person", jn(j.person_id)), ("kind", js(j.kind)), ("title", js(j.title)), ("payload", js(j.payload)), ("script", js(j.script)),
+        ("cron", js(j.cron)), ("tz", js(j.tz)), ("next_at", jn(j.next_at)), ("urgent", jb(j.urgent)), ("state", js(j.state)),
+    ])
+}
+
+priv fn job_of(v: std.json.Value) -> servitor.store.Job {
+    servitor.store.Job {
+        id: jint(v, "id"), place_id: jint(v, "place"), person_id: jint(v, "person"), kind: jtext(v, "kind"), title: jtext(v, "title"), payload: jtext(v, "payload"), script: jtext(v, "script"),
+        cron: jtext(v, "cron"), tz: jtext(v, "tz"), next_at: jint(v, "next_at"), urgent: jbool(v, "urgent"), state: jtext(v, "state"),
+    }
+}
+
+/// Whether an automation needs an agreement, and whether it must be the owner's. The one rule, for a new job as for a changed one.
+priv fn consent(mut db: bsqlite.Database, t: Ctx, j: servitor.store.Job) -> (bool, bool) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let away = j.place_id != t.place.id
+    let commands = j.kind == "script" || !j.script.is_empty()
+    let repeats = !j.cron.is_empty()
+    let shared = repeats && !(t.place.kind is .Dm)
+    (away || commands || shared, commands && repeats || away && !may_send(mut db, t, j.place_id)?)
+}
+
+/// Asks for a job, described entirely.
+priv fn ask_job(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str, j: servitor.store.Job, by_owner: bool, tz: time.TimeZone) -> Out needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { bsqlite.Error } {
+    let kind = if j.kind == "rappel" { "Rappel" } else if j.kind == "agent" { "Consigne que j'exécuterai" } else { "Commande dans mon conteneur, dont je publierai la sortie" }
+    let whither = if j.place_id == t.place.id { "" } else { ", ${place_label(mut db, j.place_id)?}" }
+    let when = if j.cron.is_empty() { servitor.agenda.say_date(tz, j.next_at) } else { "au rythme `${j.cron}`, à partir de ${servitor.agenda.say_date(tz, j.next_at)}" }
+    let check = if j.script.is_empty() { "" } else { "\nCommande de contrôle, lancée d'abord :\n${exact(j.script)}" }
+    ask_first(mut db, c, bot, t, name, jobj([("id", jn(j.id)), ("_tache", job_json(j))]), by_owner, "${if j.id == 0 { "Créer" } else { "Changer la tâche ${j.id} :" }} « ${j.title} »$whither, $when${if j.urgent { ", même quand le quota est presque épuisé" } else { "" }}.\n$kind :\n${exact(j.payload)}$check")?
+}
+
+/// The automation somebody accepted, or why it can no longer run.
+priv fn accepted_job(args: std.json.Value, now: i64) -> servitor.store.Job needs { std.sys.Fs } fails { servitor.agenda.BadWhen } {
+    let j = job_of(match jat(args, "_tache") { .Some(x) => x.to_owned(), .None => .Null })
+    if j.kind.is_empty() { fail servitor.agenda.BadWhen { why: "demande illisible" } }
+    if j.next_at <= now && j.state == "active" {
+        if j.cron.is_empty() { fail servitor.agenda.BadWhen { why: "La date acceptée est passée." } }
+        j.next_at = servitor.agenda.next_run(j.cron, servitor.agenda.zone_or_utc(j.tz), now)?
+    }
+    j
+}

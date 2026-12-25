@@ -22,7 +22,7 @@ pub fn doctor(c: Config) -> u8 needs { http.Client, std.sys.Fs, std.sys.Clock, s
     let told = ask_model(mut db, c, bot, Question { turn, ..q }, 0)?
     servitor.store.end_turn(mut db, turn, "fini", "", 0, 0, wall())?
     checks.push(("Claude", match told.outcome { .Said(_) => "", .Stopped => "arrêté", .Failed(f) => f.why.clone() }))
-    let r = use_hands(c, jobj([("op", js("run")), ("place", jn(999_999)), ("command", js("echo ok")), ("secs", jn(60))]))
+    let r = use_hands(mut db, c, 0, jobj([("op", js("run")), ("place", jn(999_999)), ("command", js("echo ok")), ("secs", jn(60))]))?
     checks.push(("conteneurs", if std.text.trim(jtext(r, "out")) == "ok" { "" } else { jtext(r, "out") }))
     for s in c.mcp {
         let listed = try rpc(c, s, "tools/list", jobj([]))

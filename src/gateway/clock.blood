@@ -31,18 +31,24 @@ priv fn remind(mut db: bsqlite.Database, j: servitor.store.Job, run: i64, late: 
 }
 
 /// Repairs what a sudden stop left open: unanswered messages, running turns and automations.
-pub fn recover(mut db: bsqlite.Database, now: i64) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+pub fn recover(mut db: bsqlite.Database, now: i64) -> i64 needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    for place_id in servitor.store.give_up(mut db)? {
+        servitor.store.enqueue(mut db, servitor.store.Outgoing { place_id, body: "⚠️ Je me suis arrêté trois fois en traitant le dernier message d'ici. Je le laisse de côté : reformule-le si tu en as encore besoin.", nonce: "r$place_id-$now" }, now)?
+        let _ = servitor.store.add_feedback(mut db, "Un message arrête la passerelle à chaque essai", "Trois arrêts pendant la même réponse.", true, now)?
+    }
     let again = servitor.store.requeue_taken(mut db)?
     for run in servitor.store.open_runs(mut db)? {
+        // Its answer may already wait in the outbox: then it is not lost.
+        let safe = servitor.store.has_delivery(mut db, run)?
         match servitor.store.job(mut db, servitor.store.run_job(mut db, run)?)? {
             // The nonce makes this harmless when it was queued already.
-            .Some(j) => { if j.kind == "rappel" { remind(mut db, j, run, 0, now)?; continue } }
-            .None => {}
+            .Some(j) => if j.kind == "rappel" { remind(mut db, j, run, 0, now)? } else if !safe { let _ = close_run(mut db, run, j, "echec", "interrompue par un arrêt")? },
+            .None => { let _ = servitor.store.end_run(mut db, run, "echec", "tâche supprimée", now)? }
         }
-        // Its answer may already wait in the outbox: then it is not lost.
-        if !servitor.store.has_delivery(mut db, run)? { let _ = servitor.store.end_run(mut db, run, "echec", "interrompue par un arrêt", now)? }
     }
-    servitor.store.fail_granted(mut db)?
+    for a in servitor.store.fail_granted(mut db)? {
+        servitor.store.enqueue(mut db, servitor.store.Outgoing { place_id: a.place_id, body: "⚠️ J'ai été arrêté pendant une action acceptée. Elle est peut-être faite à moitié : vérifie avant de la redemander.\n${a.summary}", nonce: "g${a.id}-x" }, now)?
+    }
     again
 }
 
@@ -99,17 +105,17 @@ pub fn send_loop(mut db: bsqlite.Database, c: Config, bot: Bot) needs { http.Cli
                 match sent {
                     .Done(id) => {
                         servitor.store.sent_outgoing(mut db, m, id, c.name, now)?
-                        if m.job_run_id > 0 { finish_delivery(mut db, c, bot, m, "livree", "")? }
+                        if m.job_run_id > 0 { finish_delivery(mut db, m, "livree", "")? }
                     }
                     .Later(secs) => {
                         // Two days of tries, then it is lost and said so.
-                        if m.tries > 600 { servitor.store.drop_outgoing(mut db, m.id)?; if m.job_run_id > 0 { finish_delivery(mut db, c, bot, m, "echec", "Discord injoignable")? } }
+                        if m.tries > 600 { servitor.store.drop_outgoing(mut db, m.id)?; if m.job_run_id > 0 { finish_delivery(mut db, m, "echec", "Discord injoignable")? } }
                         else { servitor.store.retry_outgoing(mut db, m.id, now + std.num.min(secs * (1 + m.tries), 300))? }
                     }
                     .Refused(why) => {
                         log("discord: message ${m.id} refusé : $why")
                         servitor.store.drop_outgoing(mut db, m.id)?
-                        if m.job_run_id > 0 { finish_delivery(mut db, c, bot, m, "echec", why)? }
+                        if m.job_run_id > 0 { finish_delivery(mut db, m, "echec", why)? }
                     }
                 }
             }
@@ -117,9 +123,9 @@ pub fn send_loop(mut db: bsqlite.Database, c: Config, bot: Bot) needs { http.Cli
     }
 }
 
-priv fn finish_delivery(mut db: bsqlite.Database, c: Config, bot: Bot, m: servitor.store.Outgoing, state: str, detail: str) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { bsqlite.Error } {
+priv fn finish_delivery(mut db: bsqlite.Database, m: servitor.store.Outgoing, state: str, detail: str) needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
     match servitor.store.job(mut db, m.job_id)? {
-        .Some(j) => { let _ = close_run(mut db, c, bot, m.job_run_id, j, state, detail)? }
+        .Some(j) => { let _ = close_run(mut db, m.job_run_id, j, state, detail)? }
         .None => { let _ = servitor.store.end_run(mut db, m.job_run_id, state, detail, wall())? }
     }
 }

@@ -34,8 +34,9 @@ priv fn messages_of(r: bsqlite.RowSet) -> Vec<Message> {
     out
 }
 
-/// Stores a message once. Returns its id, or `.None` when Discord sent it before.
+/// Stores a message once. Returns its id, or `.None` when Discord sent it before or when it was erased here.
 pub fn add_message(mut db: bsqlite.Database, m: Message) -> Option<i64> needs { std.sys.Fs } fails { bsqlite.Error } {
+    if !m.discord_id.is_empty() && !db.query_params("SELECT 1 FROM tombstone WHERE kind = 'message' AND ref = ? LIMIT 1", [txt(m.discord_id)])?.is_empty() { return .None }
     let did: bsqlite.OwnedVal = if m.discord_id.is_empty() { .Null } else { txt(m.discord_id) }
     let n = db.exec_params("INSERT INTO message(place_id, person_id, discord_id, author, body, files, reply_to, job_id, state, at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(discord_id) DO NOTHING",
         [num(m.place_id), num(m.person_id), move did, txt(m.author), txt(m.body), txt(m.files), txt(m.reply_to), num(m.job_id), txt(m.state), num(m.at)])?
@@ -79,9 +80,20 @@ pub fn set_message_state(mut db: bsqlite.Database, id: i64, state: str) needs { 
     let _ = db.exec_params("UPDATE message SET state = ? WHERE id = ?", [txt(state), num(id)])?
 }
 
-/// After a crash, messages whose turn never finished are answered again.
+/// Messages that were being answered at three sudden stops probably cause them. They are left alone, and their places returned.
+pub fn give_up(mut db: bsqlite.Database) -> Vec<i64> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("UPDATE message SET tries = tries + 1 WHERE state = '$TAKEN'", [])?
+    let r = db.query("SELECT DISTINCT place_id FROM message WHERE state = '$TAKEN' AND tries >= 3")?
+    let _ = db.exec_params("UPDATE message SET state = '$SEEN' WHERE state = '$TAKEN' AND tries >= 3", [])?
+    let out: Vec<i64> = []
+    for i in 0..r.len() { out.push(int_at(r, i, 0)) }
+    out
+}
+
+/// After a crash, messages whose turn never finished are answered again, except where somebody said stop.
 pub fn requeue_taken(mut db: bsqlite.Database) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
-    let _ = db.exec("UPDATE turn SET state = 'perdu' WHERE state = 'actif'")?
+    let _ = db.exec_params("UPDATE message SET state = '$SEEN' WHERE state = '$TAKEN' AND place_id IN (SELECT place_id FROM turn WHERE state = 'stop')", [])?
+    let _ = db.exec("UPDATE turn SET state = 'perdu' WHERE state IN ('actif', 'stop')")?
     db.exec_params("UPDATE message SET state = '$WAITING' WHERE state = '$TAKEN'", [])?
 }
 
@@ -136,6 +148,8 @@ pub fn last_heard(mut db: bsqlite.Database) -> Vec<(str, str, str)> needs { std.
 pub fn wipe_history(mut db: bsqlite.Database, place_id: i64, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
     db.transaction_immediate { mut d =>
         let _ = d.exec_params("INSERT INTO tombstone(kind, ref, at) SELECT 'message', discord_id, ? FROM message WHERE place_id = ? AND discord_id IS NOT NULL", [num(now), num(place_id)])?
+        // For the lines that have no Discord id.
+        let _ = d.exec_params("INSERT INTO tombstone(kind, ref, at) VALUES('lieu', ?, ?)", [txt("$place_id"), num(now)])?
         let _ = d.exec_params("DELETE FROM message WHERE place_id = ?", [num(place_id)])?
         set_summary(mut d, place_id, "", 0)?
     }?

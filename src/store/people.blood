@@ -77,7 +77,7 @@ pub fn touch_member(mut db: bsqlite.Database, place_id: i64, person_id: i64, now
     let _ = db.exec_params("INSERT INTO member(place_id, person_id, last_seen) VALUES(?, ?, ?) ON CONFLICT(place_id, person_id) DO UPDATE SET last_seen = excluded.last_seen", [num(place_id), num(person_id), num(now)])?
 }
 
-/// Whether this person already wrote in an admitted server.
+/// Whether this person already wrote in an admitted server. Used only when Discord does not answer.
 pub fn is_member(mut db: bsqlite.Database, person_id: i64) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
     !db.query_params("SELECT 1 FROM member JOIN place ON place.id = member.place_id WHERE member.person_id = ? AND place.guild_id <> '' LIMIT 1", [num(person_id)])?.is_empty()
 }
@@ -87,6 +87,11 @@ pub fn members(mut db: bsqlite.Database, place_id: i64) -> Vec<servitor.domain.P
     let out: Vec<servitor.domain.Person> = []
     for i in 0..r.len() { out.push(person_at(r, i)) }
     out
+}
+
+/// Whose direct messages the bot opened there, `""` when unknown.
+pub fn dm_name(mut db: bsqlite.Database, place_id: i64) -> str from {} needs { std.sys.Fs } fails { bsqlite.Error } {
+    text_at(db.query_params("SELECT p.name FROM meta m JOIN person p ON m.key = 'dm:' || p.discord_id WHERE m.value = ? LIMIT 1", [txt("$place_id")])?, 0, 0)
 }
 
 /// A channel or thread by its name, in this server first.

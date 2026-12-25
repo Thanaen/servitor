@@ -65,6 +65,8 @@ pub fn delete_job(mut db: bsqlite.Database, id: i64) needs { std.sys.Fs } fails 
 /// Claims one due date and moves the job forward, in one transaction. `.None` means it already ran.
 pub fn claim_run(mut db: bsqlite.Database, j: Job, next_at: Option<i64>, state: str, now: i64) -> Option<i64> needs { std.sys.Fs } fails { bsqlite.Error } {
     db.transaction_immediate { mut d =>
+        // After a long wait for the quota a job runs once, not once per missed date.
+        let _ = d.exec_params("UPDATE job_run SET state = 'manquee', detail = 'remplacée par la suivante', ended = ? WHERE job_id = ? AND state = 'attente'", [num(now), num(j.id)])?
         let n = d.exec_params("INSERT INTO job_run(job_id, due, state, started) VALUES(?, ?, ?, ?) ON CONFLICT(job_id, due) DO NOTHING", [num(j.id), num(j.next_at), txt(state), num(now)])?
         let run = d.last_insert_rowid()
         match next_at {
@@ -173,7 +175,7 @@ pub fn outbox_left(mut db: bsqlite.Database) -> i64 needs { std.sys.Fs } fails {
     int_at(db.query("SELECT count(*) FROM outbox WHERE state = 'attente'")?, 0, 0)
 }
 
-/// Puts back a run that could not start, for example because Claude is logged out.
-pub fn wait_again(mut db: bsqlite.Database, run_id: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
-    let _ = db.exec_params("UPDATE job_run SET state = 'attente' WHERE id = ? AND state = 'en_cours'", [num(run_id)])?
+/// Puts back a run that could not start, for example because Claude is logged out. It waits until `not_before`.
+pub fn wait_again(mut db: bsqlite.Database, run_id: i64, not_before: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("UPDATE job_run SET state = 'attente', not_before = ? WHERE id = ? AND state = 'en_cours'", [num(not_before), num(run_id)])?
 }

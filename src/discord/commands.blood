@@ -22,6 +22,7 @@ pub fn register_commands(c: Config, bot: Bot) -> bool needs { http.Client } {
         command("fuseau", "Règle ton fuseau horaire", [opt("nom", "Par exemple Europe/Paris", 3, true)]),
         command("mode-libre", "Me laisse intervenir sans être appelé", [opt("actif", "Oui ou non", 5, true)]),
         command("personnalite", "Règle mon caractère dans ce lieu", [opt("texte", "Vide pour revenir au caractère normal", 3, false)]),
+        command("autorisations", "Liste ou retire les accords durables", [opt("retirer", "Numéro de l'accord à retirer", 4, false)]),
         command("etat", "Montre si tout va bien", []),
         command("confidentialite", "Explique ce que je garde", []),
     ]
@@ -41,6 +42,7 @@ pub fn on_interaction(mut db: bsqlite.Database, c: Config, bot: Bot, d: std.json
     let discord_id = jtext(d, "$u.id")
     let guild = jtext(d, "guild_id")
     if !guild.is_empty() && !c.guilds.is_empty() && !c.guilds.contains(guild) { return }
+    if guild.is_empty() && !admits(mut db, c, bot, discord_id)? { respond(c, d, 4, "Je ne parle en privé qu'avec les membres des serveurs où je suis.", true); return }
     let person_id = servitor.store.upsert_person(mut db, discord_id, if jhas(d, "$u.global_name") { jtext(d, "$u.global_name") } else { jtext(d, "$u.username") }, false, wall())?
     let who = Actor { id: person_id, is_owner: discord_id == c.owner }
     let place_id = if jhas(d, "channel.id") { learn_channel(mut db, match jat(d, "channel") { .Some(x) => x.to_owned(), .None => .Null }, guild, bot.id)? } else { 0 }
@@ -144,6 +146,20 @@ priv fn run_command(mut db: bsqlite.Database, c: Config, d: std.json.Value, p: s
     if name == "etat" { return state_text(mut db, c, now)? }
     if name == "confidentialite" { return PRIVACY }
     if !who.is_owner { return "Seul le propriétaire du bot peut faire ça." }
+    if name == "autorisations" {
+        let gone = option_of(d, "retirer").as_i64() ?? 0
+        let out: str = ""
+        for x in servitor.store.permissions(mut db)? {
+            if x.0 == gone {
+                servitor.store.revoke(mut db, x.2, x.1)?
+                let _ = write_domains(mut db, c)?
+                return "Retiré : `${x.2}`"
+            }
+            let domain = x.2.starts_with("domaine:")
+            out.push("`${x.0}` ${x.2}${if domain { ", pour tous les lieux" } else { match servitor.store.place(mut db, x.1)? { .Some(q) => if q.kind is .Dm { ", dans un DM" } else { ", dans <#${q.discord_id}>" }, .None => "" } }}\n")
+        }
+        return if gone > 0 { "Je ne vois pas d'accord $gone." } else if out.is_empty() { "Aucun accord durable." } else { out }
+    }
     if name == "mode-libre" {
         let on = option_of(d, "actif").as_bool() ?? false
         servitor.store.set_free_mode(mut db, p.id, on)?
@@ -176,7 +192,6 @@ pub const VERSION: str = "0.9.0"
 /// The lasting permission a request may become. Empty when each request must be asked again.
 pub fn lasting(a: servitor.store.Approval) -> str {
     let v = jparse(a.args)
-    if a.action == "demander_domaine" { return "domaine:${jtext(v, "domaine")}" }
     if a.action == "navigateur" && jhas(v, "_hote") { return "formulaire:${jtext(v, "_hote")}" }
     if a.action.contains("__") { return "service:${std.text.split(a.action, "__")[0]}" }
     ""
