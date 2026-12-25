@@ -3,7 +3,7 @@
 # un retour en arrière interdit, une restauration. Remet la version de départ à la fin.
 . /opt/servitor/current/deploy/lib.sh
 start=$(basename "$(readlink -f $OPT/current)"); w=$(mktemp -d); bad=0
-trap 'rm -rf $w; [ ! -f $ETC/update.pub.avant ] || mv $ETC/update.pub.avant $ETC/update.pub; [ ! -f $ETC/update.conf.avant ] || mv $ETC/update.conf.avant $ETC/update.conf' EXIT
+trap 'rm -rf $w; [ ! -f $ETC/update.pub.avant ] || mv $ETC/update.pub.avant $ETC/update.pub; rm -f $ETC/update.conf; [ ! -f $ETC/update.conf.avant ] || mv $ETC/update.conf.avant $ETC/update.conf' EXIT
 for f in update.pub update.conf; do [ ! -f $ETC/$f ] || mv $ETC/$f $ETC/$f.avant; done
 minisign -GWfp $ETC/update.pub -s $w/cle >/dev/null; echo "URL=file://$w/depot" > $ETC/update.conf; mkdir $w/depot; cp -rL $OPT/versions/$start $w/base
 make() { # make <version> [cassee|proxy|unite]

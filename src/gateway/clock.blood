@@ -59,6 +59,7 @@ pub fn recover(mut db: bsqlite.Database, now: i64) -> i64 needs { std.sys.Fs, st
 pub fn clock_loop(mut db: bsqlite.Database, c: Config, bot: Bot) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { bsqlite.Error } {
     let last_day: i64 = 0
     let last_ping: i64 = 0
+    let last_commands = wall()
     while true {
         let now = wall()
         run_due(mut db, now)?
@@ -70,6 +71,7 @@ pub fn clock_loop(mut db: bsqlite.Database, c: Config, bot: Bot) needs { http.Cl
             // Silence is the alarm: the outside service writes an e-mail when this stops.
             if !url.is_empty() && now - seen < 180 { let _ = try call(c, .Get, url, [("user-agent", "servitor")], [], 100_000, 10) }
         }
+        if now - last_commands >= 600 { last_commands = now; let _ = register_commands(mut db, c, bot)? }
         if now - last_day >= 86400 {
             last_day = now
             servitor.store.tidy(mut db, now)?

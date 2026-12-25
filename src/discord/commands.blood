@@ -8,8 +8,8 @@ priv fn command(name: str, about: str, options: Vec<std.json.Value>) -> std.json
     jobj([("name", js(name)), ("description", js(about)), ("type", jn(1)), ("options", jlist(options)), ("contexts", jlist([jn(0), jn(1)])), ("integration_types", jlist([jn(0)]))])
 }
 
-/// Registers the slash commands. Discord replaces the whole list, so running it twice changes nothing.
-pub fn register_commands(c: Config, bot: Bot) -> bool needs { http.Client } {
+/// Registers the slash commands when they changed. Discord replaces the whole list, and limits how often it may be sent.
+pub fn register_commands(mut db: bsqlite.Database, c: Config, bot: Bot) -> bool needs { http.Client, std.sys.Fs } fails { bsqlite.Error } {
     let all: Vec<std.json.Value> = [
         command("stop", "Arrête la tâche en cours ici", []),
         command("chut", "Silence ici, sauf si on m'appelle", [opt("heures", "Durée, 4 par défaut", 4, false)]),
@@ -26,7 +26,12 @@ pub fn register_commands(c: Config, bot: Bot) -> bool needs { http.Client } {
         command("etat", "Montre si tout va bien", []),
         command("confidentialite", "Explique ce que je garde", []),
     ]
-    try { ask(c, bot.token, .Put, "/applications/${bot.id}/commands", jlist(all).encode())?.ok() } catch { _ => false }
+    let list = jlist(all).encode()
+    let mark = "${bot.id} $list"
+    if servitor.store.get_meta(mut db, "commands")? == mark { return true }
+    let sent = try { ask(c, bot.token, .Put, "/applications/${bot.id}/commands", list)?.ok() } catch { _ => false }
+    if sent { servitor.store.set_meta(mut db, "commands", mark)? }
+    sent
 }
 
 priv fn option_of(d: std.json.Value, name: str) -> std.json.Value {
@@ -187,7 +192,7 @@ pub fn state_text(mut db: bsqlite.Database, c: Config, now: i64) -> str needs { 
     out
 }
 
-pub const VERSION: str = "0.9.0"
+pub const VERSION: str = "0.9.1"
 
 /// The lasting permission a request may become. Empty when each request must be asked again.
 pub fn lasting(a: servitor.store.Approval) -> str {

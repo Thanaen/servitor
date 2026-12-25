@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Shared by the scripts of servitor. Sourced, never run.
 set -euo pipefail
 ETC=/etc/servitor; OPT=/opt/servitor; DB=/var/lib/servitor/servitor.db; SAVES=/var/backups/servitor
