@@ -15,6 +15,8 @@ pub struct Out {
     pub text: str
     /// Type and base64 data of an image to show the model.
     pub image: Option<(str, str)> = .None
+    /// Nothing ran yet: this needs an agreement first.
+    pub ask: Option<Ask> = .None
 }
 
 priv fn yes(s: str) -> Out { Out { ok: true, text: s.clone() } }
@@ -49,11 +51,18 @@ pub fn tell_owner(mut db: bsqlite.Database, c: Config, bot: Bot, text: str) need
 /// The longest request that fits in one Discord message with its title and its answer.
 priv const MAX_ASK: u64 = 1650
 
-/// Stops a call until somebody clicks. What will run is stored now, word for word, and shown whole or not at all.
-priv fn ask_first(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str, args: std.json.Value, by_owner: bool, summary: str) -> Out needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } fails { bsqlite.Error } {
+/// Stops a call until it is accepted.
+priv fn ask_first(name: str, args: std.json.Value, by_owner: bool, summary: str, may_judge: bool) -> Out {
+    Out { ok: true, text: "", ask: .Some(Ask { action: name.clone(), args: args.encode(), by_owner, summary: summary.clone(), may_judge }) }
+}
+
+/// Shows a call to the person who must accept it. What will run is stored now, word for word, and shown whole or not at all.
+priv fn ask_person(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, x: Ask, why: str) -> Out needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } fails { bsqlite.Error } {
+    let summary = if why.is_empty() { x.summary.clone() } else { "${x.summary}\n-# Vérification automatique : ${std.text.replace(why, "`", "'")}" }
+    let by_owner = x.by_owner
     let size = servitor.domain.char_count(summary)
     if size > MAX_ASK { return no("Trop long pour être montré en entier à la personne qui doit l'accepter : $size caractères, $MAX_ASK au plus. Raccourcis.") }
-    let a = servitor.store.Approval { place_id: t.place.id, person_id: t.person.id, by_owner, action: name.clone(), args: args.encode(), summary: summary.clone(), expires: wall() + 86400 }
+    let a = servitor.store.Approval { place_id: t.place.id, person_id: t.person.id, by_owner, action: x.action.clone(), args: x.args.clone(), summary: summary.clone(), expires: wall() + 86400 }
     let (id, fresh) = servitor.store.ask_approval(mut db, a, wall())?
     if fresh {
         let choices: Vec<(str, str, i64)> = [("Accepter", "a:$id:1", 3)]
@@ -67,6 +76,9 @@ priv fn ask_first(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: s
     }
     yes("Accord demandé par des boutons (demande $id). Rien n'est encore fait. Ne recommence pas l'appel : dis en une phrase ce que tu attends, puis termine. Tu seras réveillé avec le résultat.")
 }
+
+/// An address too short and too plain to carry something out.
+pub fn plain_address(u: str) -> bool { u.len() <= 120 && !u.contains("?") && !u.contains("%") }
 
 /// A public address this place may read, or why not.
 priv fn check_url(mut db: bsqlite.Database, t: Ctx, raw: str) -> (Option<servitor.domain.WebUrl>, bool) needs { std.sys.Fs } fails { bsqlite.Error } {
@@ -141,8 +153,8 @@ priv fn flat(s: str) -> str { servitor.domain.clip(std.text.trim(std.text.replac
 /// A text as it is, without the formatting that could hide a part of it.
 priv fn exact(s: str) -> str { "```\n${std.text.replace(s, "```", "'''")}\n```" }
 
-/// Runs one tool for one turn. Every right is checked here, whatever the model says.
-pub fn use_tool(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str, args: std.json.Value) -> Out needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
+/// One tool call, or the agreement it needs. Every right is checked here, whatever the model says.
+priv fn attempt(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str, args: std.json.Value) -> Out needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
     let now = wall()
     let tz = servitor.agenda.zone_or_utc(t.person.tz)
     let id = jint(args, "id")
@@ -159,7 +171,7 @@ pub fn use_tool(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str
         match u {
             .None => return no("Adresse refusée : il faut une adresse publique en http ou https, sans port ni identifiant."),
             .Some(url) => {
-                if !ok { return ask_first(mut db, c, bot, t, name, args, false, "Ouvrir une adresse que personne n'a donnée ici :\n${url.text}")? }
+                if !ok { return ask_first(name, args, false, "Ouvrir une adresse que personne n'a donnée ici :\n${url.text}", plain_address(url.text)) }
                 if name == "lire_page" { return read_page(mut db, c, t, url, jint(args, "debut"))? }
                 let got = try fetch_url(c, url, MAX_FILE)
                 match got {
@@ -181,7 +193,7 @@ pub fn use_tool(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str
         let wide = jtext(args, "portee")
         let scope = if wide == "serveur" || wide == "partout" { wide } else { "lieu" }
         if scope == "serveur" && t.place.guild_id.is_empty() { return no("Il n'y a pas de serveur en DM. Portées possibles : lieu ou partout.") }
-        if scope != "lieu" && !t.granted { return ask_first(mut db, c, bot, t, name, args, false, "Retenir ceci ${if scope == "partout" { "partout où je parle" } else { "sur tout ce serveur" }}, mot pour mot${if about.is_empty() { "" } else { ", au sujet de « $about »" }} :\n${exact(body)}")? }
+        if scope != "lieu" && !t.granted { return ask_first(name, args, false, "Retenir ceci ${if scope == "partout" { "partout où je parle" } else { "sur tout ce serveur" }}, mot pour mot${if about.is_empty() { "" } else { ", au sujet de « $about »" }} :\n${exact(body)}", true) }
         let m = servitor.store.add_memory(mut db, servitor.store.Memory { place_id: t.place.id, guild_id: t.place.guild_id.clone(), person_id: t.person.id, about, scope, body, updated: now })?
         return yes("Souvenir $m noté.")
     }
@@ -201,7 +213,7 @@ pub fn use_tool(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str
                 let body = std.text.trim(jtext(args, "texte"))
                 if body.is_empty() || body.len() > 2000 { return no("Un souvenir fait entre 1 et 2000 caractères.") }
                 // What others will read is accepted word for word, like when it was shared.
-                if m.scope != "lieu" && !t.granted { return ask_first(mut db, c, bot, t, name, args, false, "Remplacer un souvenir retenu ${if m.scope == "partout" { "partout où je parle" } else { "sur tout ce serveur" }} :\n${exact(m.body)}\npar ceci, mot pour mot :\n${exact(body)}")? }
+                if m.scope != "lieu" && !t.granted { return ask_first(name, args, false, "Remplacer un souvenir retenu ${if m.scope == "partout" { "partout où je parle" } else { "sur tout ce serveur" }} :\n${exact(m.body)}\npar ceci, mot pour mot :\n${exact(body)}", true) }
                 servitor.store.update_memory(mut db, id, body, now)?
                 return yes("Corrigé.")
             }
@@ -245,7 +257,7 @@ pub fn use_tool(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str
         let host = std.text.lower(std.text.trim(jtext(args, "domaine")))
         let good = try servitor.domain.WebUrl.parse("https://$host/")
         if good is .Err(_) || host.contains("/") || host.contains(" ") || host.contains("\"") { return no("Domaine invalide.") }
-        if !t.granted { return ask_first(mut db, c, bot, t, name, args, true, "Ouvrir **$host** à mes conteneurs, pour tous les lieux où je suis, en lecture et en écriture. `/autorisations` permet de le retirer.\nRaison : ${std.text.replace(servitor.domain.clip(jtext(args, "raison"), 300), "`", "'")}")? }
+        if !t.granted { return ask_first(name, args, true, "Ouvrir **$host** à mes conteneurs, pour tous les lieux où je suis, en lecture et en écriture. `/autorisations` permet de le retirer.\nRaison : ${std.text.replace(servitor.domain.clip(jtext(args, "raison"), 300), "`", "'")}", false) }
         servitor.store.allow(mut db, t.place.id, "domaine:$host", t.person.id, now)?
         return write_domains(mut db, c)?
     }
@@ -268,7 +280,7 @@ pub fn use_tool(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str
         if to == 0 { return no("Je ne trouve pas « ${jtext(args, "destination")} ».") }
         let text = jtext(args, "texte")
         if to == t.place.id { return no("C'est ici : réponds simplement.") }
-        if !t.granted { return ask_first(mut db, c, bot, t, name, jobj([("_lieu", jn(to)), ("texte", js(text))]), !may_send(mut db, t, to)?, "Envoyer ${place_label(mut db, to)?}, mot pour mot :\n${exact(text)}")? }
+        if !t.granted { return ask_first(name, jobj([("_lieu", jn(to)), ("texte", js(text))]), !may_send(mut db, t, to)?, "Envoyer ${place_label(mut db, to)?}, mot pour mot :\n${exact(text)}", may_send(mut db, t, to)?) }
         for part in servitor.domain.split_message(text, 1900) { servitor.store.enqueue(mut db, servitor.store.Outgoing { place_id: to, body: part.clone(), nonce: nonce("m") }, now)? }
         return yes("Envoyé.")
     }

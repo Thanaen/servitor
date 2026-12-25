@@ -108,7 +108,7 @@ priv fn publish_post(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, args
         if ids.len() > 5 { return no("Cinq étiquettes au plus.") }
         if f.must_tag && ids.is_empty() { return no("Ce forum demande une étiquette : ${tag_names(f)}.") }
         let about = "Publier dans <#${f.id}>, mot pour mot :\n${exact("$title\n\n$text")}${if names.is_empty() { "" } else { "\nÉtiquettes : ${std.text.join(names, ", ")}" }}"
-        return ask_first(mut db, c, bot, t, "publier_forum", jobj([("_forum", js(f.id)), ("_serveur", js(f.guild)), ("_etiquettes", jlist(ids)), ("titre", js(title)), ("texte", js(text))]), f.closed, about)?
+        return ask_first("publier_forum", jobj([("_forum", js(f.id)), ("_serveur", js(f.guild)), ("_etiquettes", jlist(ids)), ("titre", js(title)), ("texte", js(text))]), f.closed, about, !f.closed)
     }
     let parts = servitor.domain.split_message(text, 1900)
     let first = jobj([("content", js(parts[0])), ("allowed_mentions", jparse(r#"{"parse":["users"]}"#)), ("flags", jn(preview_flags(mut db, t.place.id, text)?))])
@@ -148,7 +148,8 @@ priv fn rewrite_message(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, a
     if !jitems(old, "components").is_empty() || jtext(old, "content").starts_with("**Accord demandé**") { return no("Une demande d'accord ne se modifie pas.") }
     if channel != t.place.discord_id && !t.granted {
         let to = match servitor.store.place_by_discord(mut db, channel)? { .Some(p) => p.id, .None => 0 }
-        return ask_first(mut db, c, bot, t, "modifier_message", args, to == 0 || !may_send(mut db, t, to)?, "Remplacer mon message https://discord.com/channels/${std.text.split(link, "/")[4]}/$channel/$id par, mot pour mot :\n${exact(text)}")?
+        let theirs = to != 0 && may_send(mut db, t, to)?
+        return ask_first("modifier_message", args, !theirs, "Remplacer mon message https://discord.com/channels/${std.text.split(link, "/")[4]}/$channel/$id par, mot pour mot :\n${exact(text)}", theirs)
     }
     let sent = try ask(c, bot.token, .Patch, path, jobj([("content", js(text)), ("allowed_mentions", jparse(r#"{"parse":[]}"#)), ("flags", jn(preview_flags(mut db, t.place.id, text)?))]).encode())
     match sent {

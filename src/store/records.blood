@@ -28,6 +28,11 @@ pub fn turn(mut db: bsqlite.Database, id: i64) -> Option<Turn> needs { std.sys.F
     turn_of(db.query_params("SELECT id, place_id, person_id, job_run_id, token, state FROM turn WHERE id = ?", [num(id)])?)
 }
 
+/// The instruction of the automation a turn runs, empty for a conversation.
+pub fn payload_of_turn(mut db: bsqlite.Database, id: i64) -> str from {} needs { std.sys.Fs } fails { bsqlite.Error } {
+    text_at(db.query_params("SELECT j.title || char(10) || j.payload FROM turn t JOIN job_run r ON r.id = t.job_run_id JOIN job j ON j.id = r.job_id WHERE t.id = ?", [num(id)])?, 0, 0)
+}
+
 /// The running turn a tool call belongs to. A finished turn has no rights left.
 pub fn turn_by_token(mut db: bsqlite.Database, token: str) -> Option<Turn> needs { std.sys.Fs } fails { bsqlite.Error } {
     turn_of(db.query_params("SELECT id, place_id, person_id, job_run_id, token, state FROM turn WHERE token = ? AND state = 'actif'", [txt(token)])?)

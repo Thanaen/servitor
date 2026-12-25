@@ -41,6 +41,9 @@ priv fn rpc(c: Config, s: McpServer, method: str, params: std.json.Value) -> std
 
 priv fn permits(s: McpServer, tool_name: str) -> bool { s.tools.contains("*") || s.tools.contains(tool_name) }
 
+/// Tools that only read, by the names the services of the owner give them.
+pub fn only_reads(tool_name: str) -> bool { tool_name.starts_with("list_") || tool_name.starts_with("get_") || tool_name.starts_with("lire_") }
+
 /// Tools of the external servers, limited to those the owner listed, and kept for one hour.
 pub fn external_tools(mut db: bsqlite.Database, c: Config) -> Vec<std.json.Value> needs { http.Client, std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
     let out: Vec<std.json.Value> = []
@@ -70,8 +73,8 @@ priv fn external(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: st
     for s in c.mcp {
         if s.name != server { continue }
         if !permits(s, tool_name) { return no("Cet outil n'est pas permis.") }
-        if !t.granted && !servitor.store.is_allowed(mut db, t.place.id, "service:$server")? {
-            return ask_first(mut db, c, bot, t, name, args, true, "Utiliser le service **$server** ici : `$tool_name`\n${exact(args.encode())}")?
+        if !t.granted && !(c.auto_consent && only_reads(tool_name)) && !servitor.store.is_allowed(mut db, t.place.id, "service:$server")? {
+            return ask_first(name, args, true, "Utiliser le service **$server** ici : `$tool_name`\n${exact(args.encode())}", true)
         }
         let r = try rpc(c, s, "tools/call", jobj([("name", js(tool_name)), ("arguments", args.clone())]))
         return match r {

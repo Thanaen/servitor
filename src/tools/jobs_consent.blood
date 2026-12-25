@@ -33,7 +33,7 @@ priv fn ask_job(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str
     let whither = if j.place_id == t.place.id { "" } else { ", ${place_label(mut db, j.place_id)?}" }
     let when = if j.cron.is_empty() { servitor.agenda.say_date(tz, j.next_at) } else { "au rythme `${j.cron}`, à partir de ${servitor.agenda.say_date(tz, j.next_at)}" }
     let check = if j.script.is_empty() { "" } else { "\nCommande de contrôle, lancée d'abord :\n${exact(j.script)}" }
-    ask_first(mut db, c, bot, t, name, jobj([("id", jn(j.id)), ("_tache", job_json(j)), ("_avant", job_json(before))]), by_owner, "${if j.id == 0 { "Créer" } else { "Changer la tâche ${j.id} :" }} « ${j.title} »$whither, $when${if j.urgent { ", même quand le quota est presque épuisé" } else { "" }}.\n$kind :\n${exact(j.payload)}$check")?
+    ask_first(name, jobj([("id", jn(j.id)), ("_tache", job_json(j)), ("_avant", job_json(before))]), by_owner, "${if j.id == 0 { "Créer" } else { "Changer la tâche ${j.id} :" }} « ${j.title} »$whither, $when${if j.urgent { ", même quand le quota est presque épuisé" } else { "" }}.\n$kind :\n${exact(j.payload)}$check", !by_owner && j.script.is_empty() && j.kind != "script" && !j.urgent)
 }
 
 /// The automation somebody accepted, or why it can no longer run.

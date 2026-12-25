@@ -56,6 +56,8 @@ Le bot répond en message privé aux membres des serveurs qu'il sert, quand on l
 
 **Mises à jour.** Écris `REPO=<owner>/<repo>` dans `/etc/servitor/update.conf`. Pour un dépôt privé, mets un jeton GitHub en lecture seule dans `/etc/servitor/update_token` (droits 600). Chaque nuit, la machine vérifie la signature, attend que le bot soit libre, sauvegarde, bascule, puis teste Discord, Claude et les conteneurs. Une version qui échoue est annulée et n'est plus retentée.
 
+**Moins de demandes d'accord.** Avec `approvals = auto` dans `/etc/servitor/servitor.conf`, un modèle relit chaque action sensible et accepte celles qui suivent une demande normale. Les autres passent par les boutons, avec la raison. Un modèle peut se tromper : garde `demander` si une erreur coûterait cher.
+
 **Alerte externe.** Range l'adresse d'un contrôle de type healthchecks.io avec `sudo servitor-secret alert_url`. Le bot la contacte chaque minute tant que tout va bien ; le silence déclenche l'alerte.
 
 **Services MCP.** Une ligne par service dans `servitor.conf`, avec la liste des outils permis. Chaque lieu demande ton accord au premier usage.

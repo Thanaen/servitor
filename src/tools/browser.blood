@@ -21,7 +21,7 @@ priv fn browse(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, args: std.
         match u {
             .None => return no("Adresse refusée."),
             .Some(url) => {
-                if !ok { return ask_first(mut db, c, bot, t, "navigateur", jobj([("commande", jlist(jitems(args, "commande")))]), false, "Ouvrir dans le navigateur une adresse que personne n'a donnée ici :\n${url.text}")? }
+                if !ok { return ask_first("navigateur", jobj([("commande", jlist(jitems(args, "commande")))]), false, "Ouvrir dans le navigateur une adresse que personne n'a donnée ici :\n${url.text}", plain_address(url.text)) }
                 return said_by_page(nav(mut db, c, t, ["open", url.text])?)
             }
         }
@@ -36,7 +36,7 @@ priv fn browse(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, args: std.
         let consented = t.granted && jtext(args, "_hote") == host || servitor.store.is_allowed(mut db, t.place.id, "formulaire:$host")?
         if !consented {
             let full = jobj([("commande", jlist(jitems(args, "commande"))), ("_hote", js(host))])
-            return ask_first(mut db, c, bot, t, "navigateur", full, false, "Écrire sur le site **$host** :\n${exact(std.text.join(cmd, " "))}")?
+            return ask_first("navigateur", full, false, "Écrire sur le site **$host** :\n${exact(std.text.join(cmd, " "))}", false)
         }
         return said_by_page(nav(mut db, c, t, cmd)?)
     }

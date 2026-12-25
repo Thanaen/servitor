@@ -59,3 +59,12 @@ test "a channel is found without its emoji, unless two would fit" {
         assert servitor.store.channel_named(mut db, "bar", "h")? is .None
     }
 }
+
+test "only a clear yes lets an action go" {
+    assert verdict("OUI\nDemandé.").0
+    assert verdict("**OUI**").0
+    assert !verdict("NON\nTrop large.").0 && verdict("NON\nTrop large.").1 == "Trop large."
+    assert !verdict("").0 && !verdict("OUI mais il faudrait vérifier").0 && !verdict("Je dirais OUI").0
+    assert plain_address("https://fr.wikipedia.org/wiki/Gojira") && !plain_address("https://a.fr/?q=secret")
+    assert only_reads("get_concert") && !only_reads("delete_concert") && !only_reads("routine")
+}

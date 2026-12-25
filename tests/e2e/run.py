@@ -349,6 +349,19 @@ async def message_modifie(w):
     await w.click(m, 0); await w.until(lambda: len(w.patched) == 2, "modification"); assert w.patched[1][:2] == ("701", "701")
 
 @scenario
+async def accords_automatiques(w):
+    w.kill(); open(w.dir + "/conf", "a").write("\napprovals = auto\n"); w.up(); await w.until(lambda: w.ws is not None, "retour")
+    asked = lambda: [x for x in w.sent if x.get("components")]
+    await w.ask('outil concerts__lister {}', who="2"); assert not asked() and "Accord demandé" not in w.sent[-1]["content"], w.sent[-1]
+    assert w.sql("select ok, args from tool_call where tool = 'verification'") == [(1, "concerts__lister")]
+    for word in ("RISQUE", "FLOU"):
+        n = len(w.sent); await w.ask(f'outil concerts__lister {{"q":"{word}"}}', who="2"); m = await w.asked(n)
+        assert word in m["content"] and "propriétaire" in m["content"], m
+        assert word != "RISQUE" or "ne ressemble à aucune demande" in m["content"], m
+    n = len(w.sent); await w.ask('outil demander_domaine {"domaine":"api.exemple.fr","raison":"essai"}'); await w.asked(n)
+    n = len(w.sent); await w.ask(hidden('outil lire_page {"url":"https://site.test/a?secret=1"}')); await w.asked(n)
+
+@scenario
 async def jeton_de_tour_perime(w):
     await w.ask("dis x"); tok = w.sql("select token from turn")[0][0]
     r, wr = await asyncio.open_unix_connection(w.dir + "/tools.sock"); wr.write((tok + '\n{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n').encode()); await wr.drain()
