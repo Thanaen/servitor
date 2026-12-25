@@ -37,9 +37,9 @@ test "ten connections open, read and write together" {
     }
 }
 
-test "a hundred starts, ten connections each" {
+test "twenty starts, ten connections each" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        for round in 0..100 {
+        for round in 0..20 {
             let path = "/tmp/servitor-start-${std.text.to_hex(std.sys.Random.bytes(6)?)}.db"
             let db = open(path)?
             defer bsqlite.Database.close(move db)

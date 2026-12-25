@@ -166,7 +166,7 @@ pub fn state_text(mut db: bsqlite.Database, c: Config, now: i64) -> str needs { 
     }
     let down = servitor.store.get_meta(mut db, "brain_down")?
     out.push(if down.is_empty() { "✅ Claude\n" } else { "❌ Claude : $down\n" })
-    for q in servitor.store.quotas(mut db, now)? { out.push("- Abonnement ${q.0} : ${q.1} % utilisés, remise à zéro ${servitor.agenda.say_date(tz, q.2)}\n") }
+    for q in servitor.store.quotas(mut db, now)? { out.push("- Abonnement, ${if q.0 == "five_hour" { "fenêtre de 5 heures" } else if q.0 == "seven_day" { "fenêtre de 7 jours" } else { q.0 }} : ${q.1} % utilisés, remise à zéro ${servitor.agenda.say_date(tz, q.2)}\n") }
     out.push("- Tours en cours : ${servitor.store.active_turns(mut db)?}, messages à envoyer : ${servitor.store.outbox_left(mut db)?}\n")
     out
 }
