@@ -1,6 +1,6 @@
 Package {
     name: "servitor"
-    version: "0.9.4"
+    version: "0.9.5"
     entry: "servitor.main"
     toolchain: "0.0.23"
     ffi: .Some { value: Ffi { symbols: [] } }

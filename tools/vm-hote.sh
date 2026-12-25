@@ -2,9 +2,10 @@
 # Crée sur un serveur existant une machine virtuelle réservée à servitor. Peut être relancé sans risque.
 #   sudo bash vm-hote.sh "<clé SSH publique>"
 # La machine virtuelle n'atteint ni les services locaux du serveur, ni ses réseaux privés. SSH : 127.0.0.5:2222.
+# PRISE=<prise Unix du serveur> rend ce seul service joignable depuis la machine virtuelle, en 10.0.2.100:8790.
 # Pour tout enlever : systemctl disable --now servitor-vm; rm -r /var/lib/servitor-vm /etc/systemd/system/servitor-vm.service; userdel servitor-vm
 set -euo pipefail
-cle=${1:?clé SSH publique attendue}; d=/var/lib/servitor-vm; img=noble-server-cloudimg-amd64.img; src=https://cloud-images.ubuntu.com/noble/current
+cle=${1:?clé SSH publique attendue}; pont=${PRISE:+,guestfwd=tcp:10.0.2.100:8790-cmd:nc -U $PRISE}; d=/var/lib/servitor-vm; img=noble-server-cloudimg-amd64.img; src=https://cloud-images.ubuntu.com/noble/current
 [ -c /dev/kvm ] || { echo "Pas de virtualisation ici."; exit 1; }
 export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l
 if ! command -v qemu-system-x86_64 >/dev/null || ! command -v cloud-localds >/dev/null; then apt-get update -qq; apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils ovmf >/dev/null; fi
@@ -28,7 +29,7 @@ After=network-online.target
 Wants=network-online.target
 [Service]
 User=servitor-vm
-ExecStart=/usr/bin/qemu-system-x86_64 -name servitor -enable-kvm -cpu host -smp 2 -m 3072 -display none -serial none -monitor none -qmp unix:$d/qmp,server,nowait -drive file=$d/disque.qcow2,if=virtio,discard=unmap,detect-zeroes=unmap -drive file=$d/graine.img,if=virtio,format=raw,readonly=on -netdev user,id=n,ipv6=off,hostfwd=tcp:127.0.0.5:2222-:22 -device virtio-net-pci,netdev=n -device virtio-rng-pci
+ExecStart=/usr/bin/qemu-system-x86_64 -name servitor -enable-kvm -cpu host -smp 2 -m 3072 -display none -serial none -monitor none -qmp unix:$d/qmp,server,nowait -drive file=$d/disque.qcow2,if=virtio,discard=unmap,detect-zeroes=unmap -drive file=$d/graine.img,if=virtio,format=raw,readonly=on -netdev "user,id=n,ipv6=off,hostfwd=tcp:127.0.0.5:2222-:22$pont" -device virtio-net-pci,netdev=n -device virtio-rng-pci
 ExecStop=/bin/bash -c 'printf "%%s\\n" "{\\"execute\\":\\"qmp_capabilities\\"}" "{\\"execute\\":\\"system_powerdown\\"}" | /usr/bin/python3 -c "import socket,sys,time; s=socket.socket(socket.AF_UNIX); s.connect(\\"$d/qmp\\"); s.sendall(sys.stdin.buffer.read()); time.sleep(2)"; while kill -0 \$MAINPID 2>/dev/null; do sleep 1; done'
 TimeoutStopSec=120
 Restart=always

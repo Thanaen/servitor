@@ -34,10 +34,11 @@ priv fn host_and_path(url: str) -> (str, str) {
 }
 
 /// One HTTPS request through the local HAProxy, which alone opens and verifies TLS. Never follows redirects.
-pub fn call(c: Config, method: http.Method, url: str, headers: Vec<(str, str)>, body: Vec<u8>, max: u64 = 8_000_000, secs: u64 = 60) -> Reply needs { http.Client } fails { WebFail } {
+/// `local` talks to a service of this machine instead: only for an address of the configuration, never for one the model gave.
+pub fn call(c: Config, method: http.Method, url: str, headers: Vec<(str, str)>, body: Vec<u8>, max: u64 = 8_000_000, secs: u64 = 60, local: bool = false) -> Reply needs { http.Client } fails { WebFail } {
     let (host, path) = host_and_path(url)
     try {
-        let r = http.ClientRequest.new(method, "http://${c.proxy}$path").with_header("x-upstream", host)?
+        let r = http.ClientRequest.new(method, "http://${if local { host.clone() } else { c.proxy.clone() }}$path").with_header("x-upstream", if local { "local" } else { host.clone() })?
         for h in headers { r = http.ClientRequest.with_header(move r, h.0, h.1)? }
         if !body.is_empty() { r = http.ClientRequest.with_bytes_body(move r, body.clone()) }
         r = r.with_max_response_bytes(max).with_timeout(http.ClientTimeout { headers_ms: secs * 1000, total_ms: secs * 1000, idle_ms: secs * 1000 })

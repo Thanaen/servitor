@@ -45,7 +45,8 @@ mcp.concerts = https://concerts.test/mcp x-api-key:concerts lister
     async def http(s, q):
         host = q.headers.get("x-upstream", ""); body = await q.read(); p = "/" + q.match_info["p"]
         if host == "gateway.test" or host == "gateway.discord.gg": return await s.socket(q)
-        if host == "concerts.test": return s.mcp(q, body)
+        if host == "local" and p == "/mcp": s.hits.append(("local", json.loads(body)["method"], None))
+        if host == "concerts.test" or host == "local" and p == "/mcp": return s.mcp(q, body)
         if host == "api.github.com":
             if q.method == "GET": return web.json_response({"private": s.repo_private})
             s.hits.append((host, p, json.loads(body))); return web.json_response({"html_url": "https://github.com/moi/servitor/issues/1"}, status=201)
@@ -272,6 +273,13 @@ async def service_externe(w):
     await w.until(lambda: [x for x in w.sent if "Continue ce que" in x["content"]], "réveil")
     r = await w.ask("outil concerts__lister {}"); assert "Concert le 3" in r["content"], (r, w.sql("select action,state from approval"), w.sql("select * from allowed"))
     assert "pas permis" in (await w.ask('outil concerts__effacer {}'))["content"]
+
+@scenario
+async def service_local(w):
+    w.kill(); open(w.dir + "/conf", "a").write(f"\nmcp.ici = http://127.0.0.1:{w.port}/mcp x-api-key:concerts lister\n"); w.up(); await w.until(lambda: w.ws is not None, "retour")
+    await w.ask('outil ici__lister {}'); m = (await w.until(lambda: [x for x in w.sent if x.get("components")], "accord"))[0]
+    await w.click(m, 1); await w.until(lambda: [h for h in w.hits if h[0] == "local" and h[1] == "tools/call"], "appel local")
+    n = len([h for h in w.hits if h[0] == "local"]); await w.ask(f'outil lire_page {{"adresse":"http://127.0.0.1:{w.port}/mcp"}}'); assert len([h for h in w.hits if h[0] == "local"]) == n, w.hits
 
 @scenario
 async def signalement(w):
