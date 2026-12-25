@@ -1,0 +1,54 @@
+namespace servitor.store
+
+test "a due date runs once and three failures suspend the job" {
+    provide { std.sys.Host } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        prepare(mut db)?
+        let id = add_job(mut db, Job { place_id: 1, person_id: 1, kind: "agent", title: "météo", payload: "dis la météo", cron: "0 8 * * *", next_at: 100 }, 1)?
+        for k in 1i64..=3 {
+            let j = due_jobs(mut db, 1000)?[0].clone()
+            let run = claim_run(mut db, j, .Some(100 + k), "en_cours", 100)? ?? 0
+            assert run > 0
+            assert claim_run(mut db, j, .Some(100 + k), "en_cours", 100)? is .None
+            assert end_run(mut db, run, "echec", "x", 101)? == (k == 3)
+        }
+        assert due_jobs(mut db, 1000)?.len() == 0
+        assert (job(mut db, id)? ?? Job { place_id: 0, person_id: 0, kind: "", title: "", payload: "", next_at: 0 }).state == "suspendue"
+    }
+}
+
+test "a run cut by a stop is a failure" {
+    provide { std.sys.Host } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        prepare(mut db)?
+        let _ = add_job(mut db, Job { place_id: 1, person_id: 1, kind: "rappel", title: "t", payload: "p", next_at: 100 }, 1)?
+        let j = due_jobs(mut db, 100)?[0].clone()
+        let _ = claim_run(mut db, j, .None, "en_cours", 100)?
+        assert due_jobs(mut db, 9999)?.len() == 0
+        assert fail_orphan_runs(mut db, 200)?.len() == 1
+        assert fail_orphan_runs(mut db, 200)?.len() == 0
+    }
+}
+
+test "the outbox keeps order inside a place and never sends twice" {
+    provide { std.sys.Host } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        prepare(mut db)?
+        enqueue(mut db, Outgoing { place_id: 1, body: "a", nonce: "1" }, 1)?
+        enqueue(mut db, Outgoing { place_id: 1, body: "a bis", nonce: "1" }, 1)?
+        enqueue(mut db, Outgoing { place_id: 1, body: "b", nonce: "2", file_name: "f.txt", file: b"xyz" }, 1)?
+        enqueue(mut db, Outgoing { place_id: 2, body: "c", nonce: "3" }, 1)?
+        let first = next_outgoing(mut db, 10)? ?? Outgoing { place_id: 0, body: "", nonce: "" }
+        assert first.body == "a"
+        retry_outgoing(mut db, first.id, 50)?
+        assert (next_outgoing(mut db, 10)? ?? first.clone()).body == "c"
+        assert (next_outgoing(mut db, 50)? ?? first.clone()).body == "a"
+        sent_outgoing(mut db, first, "d1", "Servitor", 51)?
+        let b = next_outgoing(mut db, 50)? ?? first.clone()
+        assert b.body == "b" && b.file.len() == 3
+        assert recent(mut db, 1, 0, 10)?.len() == 1
+    }
+}

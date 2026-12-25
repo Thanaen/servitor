@@ -1,0 +1,117 @@
+namespace servitor.store
+
+@derive(Eq, Show)
+pub struct Memory {
+    pub id: i64 = 0
+    pub place_id: i64
+    pub guild_id: str = ""
+    /// Who said it.
+    pub person_id: i64
+    /// Who or what it is about.
+    pub about: str = ""
+    /// `lieu`: only where it was born. `serveur`: every channel of that server. `partout`: everywhere.
+    pub scope: str = "lieu"
+    pub body: str
+    pub trust: i64 = 50
+    /// `membre`, `agent`, `web` or `import`.
+    pub source: str = "membre"
+    pub state: str = "actif"
+    pub updated: i64
+}
+
+priv const MEM_COLS: str = "m.id, m.place_id, m.guild_id, m.person_id, m.about, m.scope, m.body, m.trust, m.source, m.state, m.updated"
+
+/// The one rule of visibility. `?1` is the place, `?2` its parent for a thread, `?3` its server.
+/// Nothing else may read `memory` for a conversation.
+priv const VISIBLE: str = "m.state = 'actif' AND (m.scope = 'partout' OR m.place_id = ?1 OR (m.scope = 'lieu' AND m.place_id = ?2) OR (m.scope = 'serveur' AND ?3 <> '' AND m.guild_id = ?3))"
+
+priv fn seen_from(p: servitor.domain.Place) -> Vec<bsqlite.OwnedVal> {
+    [num(p.id), num(if p.kind is .Thread { p.parent_id } else { p.id }), txt(p.guild_id)]
+}
+
+priv fn memories_of(r: bsqlite.RowSet) -> Vec<Memory> {
+    let out: Vec<Memory> = []
+    for i in 0..r.len() {
+        out.push(Memory {
+            id: int_at(r, i, 0), place_id: int_at(r, i, 1), guild_id: text_at(r, i, 2), person_id: int_at(r, i, 3), about: text_at(r, i, 4), scope: text_at(r, i, 5),
+            body: text_at(r, i, 6), trust: int_at(r, i, 7), source: text_at(r, i, 8), state: text_at(r, i, 9), updated: int_at(r, i, 10),
+        })
+    }
+    out
+}
+
+pub fn add_memory(mut db: bsqlite.Database, m: Memory) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let same = db.query_params("SELECT id FROM memory WHERE place_id = ? AND scope = ? AND about = ? AND body = ?", [num(m.place_id), txt(m.scope), txt(m.about), txt(m.body)])?
+    if !same.is_empty() { return int_at(same, 0, 0) }
+    let _ = db.exec_params("INSERT INTO memory(place_id, guild_id, person_id, about, scope, body, trust, source, state, created, updated) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [num(m.place_id), txt(m.guild_id), num(m.person_id), txt(m.about), txt(m.scope), txt(m.body), num(m.trust), txt(m.source), txt(m.state), num(m.updated), num(m.updated)])?
+    db.last_insert_rowid()
+}
+
+/// Everything a conversation may know, most trusted and most recent first.
+pub fn visible_memories(mut db: bsqlite.Database, p: servitor.domain.Place, limit: i64) -> Vec<Memory> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let args = seen_from(p)
+    args.push(num(limit))
+    memories_of(db.query_params("SELECT $MEM_COLS FROM memory m WHERE $VISIBLE ORDER BY m.trust DESC, m.updated DESC LIMIT ?4", args)?)
+}
+
+/// Memories holding any of the words. Those holding the most words come first.
+pub fn search_memories(mut db: bsqlite.Database, p: servitor.domain.Place, words: str, limit: u64) -> Vec<Memory> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let found: Vec<Memory> = []
+    let hits: Vec<u64> = []
+    let tried: u64 = 0
+    for word in fts_words(words) {
+        if tried == 12 { break }
+        tried = tried + 1
+        // bsqlite has neither `OR` in a query nor a numbered parameter after MATCH. A word holds no quote.
+        let r = memories_of(db.query_params("SELECT $MEM_COLS FROM memory_fts JOIN memory m ON m.id = memory_fts.rowid WHERE memory_fts MATCH '\"$word\"' AND $VISIBLE ORDER BY m.trust DESC, m.updated DESC LIMIT 100", seen_from(p))?)
+        for m in r {
+            let known = false
+            for i in 0..found.len() {
+                if found[i].id == m.id { hits[i] = hits[i] + 1; known = true }
+            }
+            if !known { found.push(m.clone()); hits.push(1) }
+        }
+    }
+    let out: Vec<Memory> = []
+    let level = tried
+    while level > 0 && out.len() < limit {
+        for i in 0..found.len() { if hits[i] == level && out.len() < limit { out.push(found[i].clone()) } }
+        level = level - 1
+    }
+    out
+}
+
+/// One memory, only if this place may see it.
+pub fn visible_memory(mut db: bsqlite.Database, p: servitor.domain.Place, id: i64) -> Option<Memory> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let args = seen_from(p)
+    args.push(num(id))
+    let v = memories_of(db.query_params("SELECT $MEM_COLS FROM memory m WHERE m.id = ?4 AND $VISIBLE", args)?)
+    v.get_cloned(0)
+}
+
+pub fn update_memory(mut db: bsqlite.Database, id: i64, body: str, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("UPDATE memory SET body = ?, updated = ? WHERE id = ?", [txt(body), num(now), num(id)])?
+}
+
+/// Moves trust up or down, between 0 and 100.
+pub fn rate_memory(mut db: bsqlite.Database, id: i64, delta: i64, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("UPDATE memory SET trust = max(0, min(100, trust + ?)), updated = ? WHERE id = ?", [num(delta), num(now), num(id)])?
+}
+
+pub fn share_memory(mut db: bsqlite.Database, id: i64, scope: str, guild_id: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("UPDATE memory SET scope = ?, guild_id = ? WHERE id = ?", [txt(scope), txt(guild_id), num(id)])?
+}
+
+pub fn forget_memory(mut db: bsqlite.Database, id: i64, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("DELETE FROM memory WHERE id = ?", [num(id)])?
+    let _ = db.exec_params("INSERT INTO tombstone(kind, ref, at) VALUES('memory', ?, ?)", [txt("$id"), num(now)])?
+}
+
+/// Deletes again what was erased after the restored copy was made.
+pub fn replay_tombstones(mut db: bsqlite.Database, kinds_refs: Vec<(str, str)>) needs { std.sys.Fs } fails { bsqlite.Error } {
+    for kr in kinds_refs {
+        if kr.0 == "message" { let _ = db.exec_params("DELETE FROM message WHERE discord_id = ?", [txt(kr.1)])? }
+        if kr.0 == "memory" { let _ = db.exec_params("DELETE FROM memory WHERE id = ?", [num(std.num.parse_i64(kr.1) ?? 0)])? }
+    }
+}

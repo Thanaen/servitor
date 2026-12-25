@@ -1,0 +1,90 @@
+namespace servitor.store
+
+priv const PLACE_COLS: str = "id, kind, discord_id, guild_id, parent_id, name, mine, free_mode, muted_until"
+
+priv fn place_at(r: bsqlite.RowSet, row: u64) -> servitor.domain.Place {
+    servitor.domain.Place {
+        id: int_at(r, row, 0),
+        kind: servitor.domain.PlaceKind.of_tag(text_at(r, row, 1)),
+        discord_id: text_at(r, row, 2),
+        guild_id: text_at(r, row, 3),
+        parent_id: int_at(r, row, 4),
+        name: text_at(r, row, 5),
+        mine: int_at(r, row, 6) == 1,
+        free_mode: int_at(r, row, 7) == 1,
+        muted_until: int_at(r, row, 8),
+    }
+}
+
+pub fn place(mut db: bsqlite.Database, id: i64) -> Option<servitor.domain.Place> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let r = db.query_params("SELECT $PLACE_COLS FROM place WHERE id = ?", [num(id)])?
+    if r.is_empty() { .None } else { .Some(place_at(r, 0)) }
+}
+
+pub fn place_by_discord(mut db: bsqlite.Database, discord_id: str) -> Option<servitor.domain.Place> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let r = db.query_params("SELECT $PLACE_COLS FROM place WHERE discord_id = ?", [txt(discord_id)])?
+    if r.is_empty() { .None } else { .Some(place_at(r, 0)) }
+}
+
+/// Creates or refreshes a place and returns its id. An empty name or guild keeps the known one.
+pub fn upsert_place(mut db: bsqlite.Database, p: servitor.domain.Place) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("INSERT INTO place(kind, discord_id, guild_id, parent_id, name, mine) VALUES(?, ?, ?, ?, ?, ?) ON CONFLICT(discord_id) DO UPDATE SET kind = excluded.kind, guild_id = CASE WHEN excluded.guild_id = '' THEN guild_id ELSE excluded.guild_id END, parent_id = CASE WHEN excluded.parent_id = 0 THEN parent_id ELSE excluded.parent_id END, name = CASE WHEN excluded.name = '' THEN name ELSE excluded.name END, mine = max(mine, excluded.mine)",
+        [txt(p.kind.tag()), txt(p.discord_id), txt(p.guild_id), num(p.parent_id), txt(p.name), flag(p.mine)])?
+    int_at(db.query_params("SELECT id FROM place WHERE discord_id = ?", [txt(p.discord_id)])?, 0, 0)
+}
+
+pub fn set_muted(mut db: bsqlite.Database, place_id: i64, until: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("UPDATE place SET muted_until = ? WHERE id = ?", [num(until), num(place_id)])?
+}
+
+pub fn set_free_mode(mut db: bsqlite.Database, place_id: i64, on: bool) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("UPDATE place SET free_mode = ? WHERE id = ?", [flag(on), num(place_id)])?
+}
+
+pub fn persona(mut db: bsqlite.Database, place_id: i64) -> str from {} needs { std.sys.Fs } fails { bsqlite.Error } {
+    text_at(db.query_params("SELECT persona FROM place WHERE id = ?", [num(place_id)])?, 0, 0)
+}
+
+pub fn set_persona(mut db: bsqlite.Database, place_id: i64, text: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("UPDATE place SET persona = ? WHERE id = ?", [txt(text), num(place_id)])?
+}
+
+priv fn person_at(r: bsqlite.RowSet, row: u64) -> servitor.domain.Person {
+    servitor.domain.Person { id: int_at(r, row, 0), discord_id: text_at(r, row, 1), name: text_at(r, row, 2), tz: text_at(r, row, 3), is_bot: int_at(r, row, 4) == 1 }
+}
+
+pub fn person(mut db: bsqlite.Database, id: i64) -> Option<servitor.domain.Person> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let r = db.query_params("SELECT id, discord_id, name, tz, is_bot FROM person WHERE id = ?", [num(id)])?
+    if r.is_empty() { .None } else { .Some(person_at(r, 0)) }
+}
+
+pub fn person_by_discord(mut db: bsqlite.Database, discord_id: str) -> Option<servitor.domain.Person> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let r = db.query_params("SELECT id, discord_id, name, tz, is_bot FROM person WHERE discord_id = ?", [txt(discord_id)])?
+    if r.is_empty() { .None } else { .Some(person_at(r, 0)) }
+}
+
+pub fn upsert_person(mut db: bsqlite.Database, discord_id: str, name: str, is_bot: bool, now: i64) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("INSERT INTO person(discord_id, name, is_bot, last_seen) VALUES(?, ?, ?, ?) ON CONFLICT(discord_id) DO UPDATE SET name = CASE WHEN excluded.name = '' THEN name ELSE excluded.name END, last_seen = max(last_seen, excluded.last_seen)",
+        [txt(discord_id), txt(name), flag(is_bot), num(now)])?
+    int_at(db.query_params("SELECT id FROM person WHERE discord_id = ?", [txt(discord_id)])?, 0, 0)
+}
+
+pub fn set_tz(mut db: bsqlite.Database, person_id: i64, tz: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("UPDATE person SET tz = ? WHERE id = ?", [txt(tz), num(person_id)])?
+}
+
+pub fn touch_member(mut db: bsqlite.Database, place_id: i64, person_id: i64, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("INSERT INTO member(place_id, person_id, last_seen) VALUES(?, ?, ?) ON CONFLICT(place_id, person_id) DO UPDATE SET last_seen = excluded.last_seen", [num(place_id), num(person_id), num(now)])?
+}
+
+/// Whether this person already wrote in an admitted server.
+pub fn is_member(mut db: bsqlite.Database, person_id: i64) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    !db.query_params("SELECT 1 FROM member JOIN place ON place.id = member.place_id WHERE member.person_id = ? AND place.guild_id <> '' LIMIT 1", [num(person_id)])?.is_empty()
+}
+
+pub fn members(mut db: bsqlite.Database, place_id: i64) -> Vec<servitor.domain.Person> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let r = db.query_params("SELECT p.id, p.discord_id, p.name, p.tz, p.is_bot FROM member m JOIN person p ON p.id = m.person_id WHERE m.place_id = ? ORDER BY m.last_seen DESC LIMIT 40", [num(place_id)])?
+    let out: Vec<servitor.domain.Person> = []
+    for i in 0..r.len() { out.push(person_at(r, i)) }
+    out
+}

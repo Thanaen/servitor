@@ -1,0 +1,173 @@
+namespace servitor.store
+
+@derive(Eq, Show)
+pub struct Job {
+    pub id: i64 = 0
+    pub place_id: i64
+    pub person_id: i64
+    /// `rappel`: fixed text. `agent`: a prompt for the model. `script`: a command, its output is posted.
+    pub kind: str
+    pub title: str
+    pub payload: str
+    /// For `agent`: a command whose output is given to the model. Empty output skips the model.
+    pub script: str = ""
+    /// Empty for a one-shot.
+    pub cron: str = ""
+    pub tz: str = "Europe/Paris"
+    pub next_at: i64
+    pub grace: i64 = 3600
+    pub urgent: bool = false
+    pub state: str = "active"
+    pub fails: i64 = 0
+}
+
+priv const JOB_COLS: str = "id, place_id, person_id, kind, title, payload, script, cron, tz, next_at, grace, urgent, state, fails"
+
+priv fn jobs_of(r: bsqlite.RowSet) -> Vec<Job> {
+    let out: Vec<Job> = []
+    for i in 0..r.len() {
+        out.push(Job {
+            id: int_at(r, i, 0), place_id: int_at(r, i, 1), person_id: int_at(r, i, 2), kind: text_at(r, i, 3), title: text_at(r, i, 4), payload: text_at(r, i, 5), script: text_at(r, i, 6),
+            cron: text_at(r, i, 7), tz: text_at(r, i, 8), next_at: int_at(r, i, 9), grace: int_at(r, i, 10), urgent: int_at(r, i, 11) == 1, state: text_at(r, i, 12), fails: int_at(r, i, 13),
+        })
+    }
+    out
+}
+
+pub fn add_job(mut db: bsqlite.Database, j: Job, now: i64) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("INSERT INTO job(place_id, person_id, kind, title, payload, script, cron, tz, next_at, grace, urgent, state, created) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [num(j.place_id), num(j.person_id), txt(j.kind), txt(j.title), txt(j.payload), txt(j.script), txt(j.cron), txt(j.tz), num(j.next_at), num(j.grace), flag(j.urgent), txt(j.state), num(now)])?
+    db.last_insert_rowid()
+}
+
+pub fn job(mut db: bsqlite.Database, id: i64) -> Option<Job> needs { std.sys.Fs } fails { bsqlite.Error } {
+    jobs_of(db.query_params("SELECT $JOB_COLS FROM job WHERE id = ?", [num(id)])?).get_cloned(0)
+}
+
+pub fn due_jobs(mut db: bsqlite.Database, now: i64) -> Vec<Job> needs { std.sys.Fs } fails { bsqlite.Error } {
+    jobs_of(db.query_params("SELECT $JOB_COLS FROM job WHERE state = 'active' AND next_at <= ? ORDER BY urgent DESC, next_at LIMIT 20", [num(now)])?)
+}
+
+/// Jobs of one place, or every job for `place_id` 0.
+pub fn jobs_in(mut db: bsqlite.Database, place_id: i64) -> Vec<Job> needs { std.sys.Fs } fails { bsqlite.Error } {
+    jobs_of(db.query_params("SELECT $JOB_COLS FROM job WHERE state <> 'finie' AND (?1 = 0 OR place_id = ?1) ORDER BY next_at", [num(place_id)])?)
+}
+
+pub fn save_job(mut db: bsqlite.Database, j: Job) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("UPDATE job SET title = ?, payload = ?, script = ?, cron = ?, tz = ?, next_at = ?, urgent = ?, state = ?, fails = ? WHERE id = ?",
+        [txt(j.title), txt(j.payload), txt(j.script), txt(j.cron), txt(j.tz), num(j.next_at), flag(j.urgent), txt(j.state), num(j.fails), num(j.id)])?
+}
+
+pub fn delete_job(mut db: bsqlite.Database, id: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("DELETE FROM job WHERE id = ?", [num(id)])?
+}
+
+/// Claims one due date and moves the job forward, in one transaction. `.None` means it already ran.
+pub fn claim_run(mut db: bsqlite.Database, j: Job, next_at: Option<i64>, state: str, now: i64) -> Option<i64> needs { std.sys.Fs } fails { bsqlite.Error } {
+    db.transaction_immediate { mut d =>
+        let n = d.exec_params("INSERT INTO job_run(job_id, due, state, started) VALUES(?, ?, ?, ?) ON CONFLICT(job_id, due) DO NOTHING", [num(j.id), num(j.next_at), txt(state), num(now)])?
+        let run = d.last_insert_rowid()
+        match next_at {
+            .Some(t) => { let _ = d.exec_params("UPDATE job SET next_at = ? WHERE id = ?", [num(t), num(j.id)])? }
+            .None => { let _ = d.exec_params("UPDATE job SET state = 'finie' WHERE id = ?", [num(j.id)])? }
+        }
+        if n == 0 { Option<i64>.None } else { Option.Some(run) }
+    }?
+}
+
+/// Ends a run. Three failures in a row suspend the job. Returns whether it was just suspended.
+pub fn end_run(mut db: bsqlite.Database, run_id: i64, state: str, detail: str, now: i64) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    let r = db.query_params("SELECT job_id FROM job_run WHERE id = ? AND state = 'en_cours'", [num(run_id)])?
+    if r.is_empty() { return false }
+    let job_id = int_at(r, 0, 0)
+    let _ = db.exec_params("UPDATE job_run SET state = ?, detail = ?, ended = ? WHERE id = ?", [txt(state), txt(servitor.domain.clip(detail, 500)), num(now), num(run_id)])?
+    if state != "echec" {
+        let _ = db.exec_params("UPDATE job SET fails = 0 WHERE id = ?", [num(job_id)])?
+        return false
+    }
+    let _ = db.exec_params("UPDATE job SET fails = fails + 1 WHERE id = ?", [num(job_id)])?
+    db.exec_params("UPDATE job SET state = 'suspendue' WHERE id = ? AND fails >= 3 AND state = 'active'", [num(job_id)])? > 0
+}
+
+pub fn run_job(mut db: bsqlite.Database, run_id: i64) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    int_at(db.query_params("SELECT job_id FROM job_run WHERE id = ?", [num(run_id)])?, 0, 0)
+}
+
+/// Runs cut by a stop: the job cannot tell what was done, so it is a failure, never a silent success.
+pub fn fail_orphan_runs(mut db: bsqlite.Database, now: i64) -> Vec<i64> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let r = db.query("SELECT id FROM job_run WHERE state = 'en_cours'")?
+    let out: Vec<i64> = []
+    for i in 0..r.len() {
+        let id = int_at(r, i, 0)
+        let _ = end_run(mut db, id, "echec", "interrompue par un arrêt", now)?
+        out.push(id)
+    }
+    out
+}
+
+@derive(Eq, Show)
+pub struct Outgoing {
+    pub id: i64 = 0
+    pub place_id: i64
+    pub body: str
+    pub reply_to: str = ""
+    /// Discord components, as JSON.
+    pub buttons: str = ""
+    pub file_name: str = ""
+    pub file: Vec<u8> = []
+    pub job_id: i64 = 0
+    pub job_run_id: i64 = 0
+    pub approval_id: i64 = 0
+    /// Whether it enters the history of the place.
+    pub remember: bool = true
+    pub nonce: str
+    pub tries: i64 = 0
+}
+
+/// Queues a message. The same nonce is queued once.
+pub fn enqueue(mut db: bsqlite.Database, m: Outgoing, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let file: bsqlite.OwnedVal = if m.file.is_empty() { .Null } else { bsqlite.OwnedVal.blob(m.file) }
+    let _ = db.exec_params("INSERT INTO outbox(place_id, body, reply_to, buttons, file_name, file, job_id, job_run_id, approval_id, remember, nonce, state, at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'attente', ?) ON CONFLICT(nonce) DO NOTHING",
+        [num(m.place_id), txt(m.body), txt(m.reply_to), txt(m.buttons), txt(m.file_name), move file, num(m.job_id), num(m.job_run_id), num(m.approval_id), flag(m.remember), txt(m.nonce), num(now)])?
+}
+
+/// The oldest message to send. A place whose first message waits for a retry blocks its later ones, to keep order.
+pub fn next_outgoing(mut db: bsqlite.Database, now: i64) -> Option<Outgoing> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let heads = db.query("SELECT min(id) FROM outbox WHERE state = 'attente' GROUP BY place_id ORDER BY 1")?
+    for i in 0..heads.len() {
+        let r = db.query_params("SELECT id, place_id, body, reply_to, buttons, file_name, file, job_id, job_run_id, approval_id, remember, nonce, tries FROM outbox WHERE id = ? AND next_try <= ?", [num(int_at(heads, i, 0)), num(now)])?
+        if r.is_empty() { continue }
+        let file: Vec<u8> = match r.cell(0, 6) {
+            .Some(v) => match v { .Blob(b) => b.clone(), _ => [] },
+            .None => [],
+        }
+        return .Some(Outgoing {
+            id: int_at(r, 0, 0), place_id: int_at(r, 0, 1), body: text_at(r, 0, 2), reply_to: text_at(r, 0, 3), buttons: text_at(r, 0, 4), file_name: text_at(r, 0, 5), file,
+            job_id: int_at(r, 0, 7), job_run_id: int_at(r, 0, 8), approval_id: int_at(r, 0, 9), remember: int_at(r, 0, 10) == 1, nonce: text_at(r, 0, 11), tries: int_at(r, 0, 12),
+        })
+    }
+    .None
+}
+
+pub fn retry_outgoing(mut db: bsqlite.Database, id: i64, next_try: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("UPDATE outbox SET tries = tries + 1, next_try = ? WHERE id = ?", [num(next_try), num(id)])?
+}
+
+pub fn drop_outgoing(mut db: bsqlite.Database, id: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("UPDATE outbox SET state = 'echec', file = NULL WHERE id = ?", [num(id)])?
+}
+
+/// Marks a message sent and writes it in the history of its place, in one transaction.
+pub fn sent_outgoing(mut db: bsqlite.Database, m: Outgoing, discord_id: str, bot_name: str, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    db.transaction_immediate { mut d =>
+        let _ = d.exec_params("UPDATE outbox SET state = 'envoye', discord_id = ?, file = NULL WHERE id = ?", [txt(discord_id), num(m.id)])?
+        if m.remember {
+            let body = if m.file_name.is_empty() { m.body.clone() } else { "${m.body}\n[fichier envoyé : ${m.file_name}]" }
+            let _ = add_message(mut d, Message { place_id: m.place_id, discord_id: discord_id.clone(), author: bot_name.clone(), body, reply_to: m.reply_to.clone(), job_id: m.job_id, at: now })?
+        }
+    }?
+}
+
+pub fn outbox_left(mut db: bsqlite.Database) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    int_at(db.query("SELECT count(*) FROM outbox WHERE state = 'attente'")?, 0, 0)
+}

@@ -1,0 +1,52 @@
+namespace servitor.store
+
+priv fn seed_place(mut db: bsqlite.Database, kind: servitor.domain.PlaceKind, did: str, guild: str, parent: i64) -> servitor.domain.Place needs { std.sys.Fs } fails { bsqlite.Error } {
+    let id = upsert_place(mut db, servitor.domain.Place { id: 0, kind, discord_id: did.clone(), guild_id: guild.clone(), parent_id: parent, name: did.clone() })?
+    place(mut db, id)? ?? servitor.domain.Place { id: 0, kind, discord_id: "" }
+}
+
+test "a DM secret is invisible everywhere else, in lists and in search" {
+    provide { std.sys.Host } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        prepare(mut db)?
+        let dm = seed_place(mut db, .Dm, "1", "", 0)?
+        let dm2 = seed_place(mut db, .Dm, "2", "", 0)?
+        let salon = seed_place(mut db, .Channel, "3", "g", 0)?
+        let fil = seed_place(mut db, .Thread, "4", "g", salon.id)?
+        let autre = seed_place(mut db, .Channel, "5", "g", 0)?
+        let secret = add_memory(mut db, Memory { place_id: dm.id, person_id: 1, about: "Paul", body: "Paul prépare une surprise", updated: 1 })?
+        let _ = add_memory(mut db, Memory { place_id: salon.id, guild_id: "g", person_id: 1, body: "Le salon aime la surprise du vendredi", updated: 1 })?
+        let _ = add_memory(mut db, Memory { place_id: autre.id, guild_id: "g", scope: "serveur", person_id: 1, body: "Surprise partagée au serveur", updated: 1 })?
+        assert visible_memories(mut db, dm, 50)?.len() == 1
+        assert visible_memories(mut db, dm2, 50)?.len() == 0
+        assert visible_memories(mut db, salon, 50)?.len() == 2
+        assert visible_memories(mut db, fil, 50)?.len() == 2
+        assert visible_memories(mut db, autre, 50)?.len() == 1
+        assert search_memories(mut db, salon, "SURPRISE paul", 50)?.len() == 2
+        assert visible_memory(mut db, salon, secret)? is .None
+        assert visible_memory(mut db, dm, secret)? is .Some(_)
+        forget_memory(mut db, secret, 2)?
+        assert search_memories(mut db, dm, "paul", 50)?.len() == 0
+    }
+}
+
+test "history search stays in its place and ignores accents" {
+    provide { std.sys.Host } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        prepare(mut db)?
+        let dm = seed_place(mut db, .Dm, "1", "", 0)?
+        let salon = seed_place(mut db, .Channel, "3", "g", 0)?
+        assert add_message(mut db, Message { place_id: dm.id, person_id: 1, discord_id: "m1", author: "a", body: "un café secret", at: 1 })? is .Some(_)
+        assert add_message(mut db, Message { place_id: dm.id, person_id: 1, discord_id: "m1", author: "a", body: "doublon", at: 1 })? is .None
+        assert add_message(mut db, Message { place_id: salon.id, person_id: 1, discord_id: "m2", author: "a", body: "le cafe du coin", at: 2 })? is .Some(_)
+        let hits = search_messages(mut db, salon, "CAFÉ \"(", 10)?
+        assert hits.len() == 1 && hits[0].discord_id == "m2"
+        edit_message(mut db, "m2", "le thé du coin")?
+        assert search_messages(mut db, salon, "cafe", 10)?.len() == 0
+        assert search_messages(mut db, salon, "the", 10)?.len() == 1
+        delete_message(mut db, "m2", 3)?
+        assert search_messages(mut db, salon, "the", 10)?.len() == 0
+    }
+}
