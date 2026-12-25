@@ -269,8 +269,8 @@ async def service_externe(w):
 
 @scenario
 async def signalement(w):
-    await w.ask('outil signaler_probleme {"titre":"Le web casse","detail":"voir https://prive.fr et 122025949154902016","grave":true}', who="2")
-    m = (await w.until(lambda: [x for x in w.sent if "GitHub" in x["content"]], "proposition"))[0]; assert m["channel_id"] == "dm1" and "prive.fr" not in m["content"] and "122025" not in m["content"]
+    await w.ask('outil signaler_probleme {"titre":"Le web casse","detail":"voir https://prive.fr et 123456789012345678","grave":true}', who="2")
+    m = (await w.until(lambda: [x for x in w.sent if "GitHub" in x["content"]], "proposition"))[0]; assert m["channel_id"] == "dm1" and "prive.fr" not in m["content"] and "123456" not in m["content"]
     await w.click(m, 0); h = (await w.until(lambda: [h for h in w.hits if h[0] == "api.github.com"], "issue"))[0]; assert h[2]["title"] == "Le web casse"
 
 @scenario
