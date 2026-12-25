@@ -1,12 +1,14 @@
 namespace servitor.store
 
 /// Returns what went wrong, or `""`.
-priv fn hammer(path: str, i: u64) -> str needs { std.sys.Fs } {
+priv fn hammer(path: str, i: u64) -> str needs { std.sys.Fs, std.sys.Clock } {
     let step: str = "ouverture"
     try {
-        let db = join(path)?
-        defer bsqlite.Database.close(move db)
         for n in 0..60 {
+            // A new connection each time: opening among writers is the hard part.
+            step = "ouverture $n"
+            let db = join(path)?
+            defer bsqlite.Database.close(move db)
             step = "lecture $n"
             let seen = get_meta(mut db, "k$i")?
             if n > 0 && seen != "${n - 1}" { return "fil $i : lu $seen au tour $n" }
@@ -33,4 +35,38 @@ test "ten connections open, read and write together" {
         })
         assert get_meta(mut db, "total")? == "600"
     }
+}
+
+test "a hundred starts, ten connections each" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for round in 0..100 {
+            let path = "/tmp/servitor-start-${std.text.to_hex(std.sys.Random.bytes(6)?)}.db"
+            let db = open(path)?
+            defer bsqlite.Database.close(move db)
+            std.tasks.for_n_unordered(11, 11, { i =>
+                if i == 10 { let bad = start_writing(path); if !bad.is_empty() { std.sys.Stdio.eprintln("tour $round : $bad") } }
+                else { let bad = start(path, i); if !bad.is_empty() { std.sys.Stdio.eprintln("tour $round : $bad") } }
+            })
+            assert get_meta(mut db, "ok")? == "10"
+            for end in ["", "-wal", "-shm"] { try { std.sys.Fs.remove("$path$end")? } catch { _ => {} } }
+        }
+    }
+}
+
+priv fn start(path: str, i: u64) -> str needs { std.sys.Fs, std.sys.Clock } {
+    try {
+        let db = join(path)?
+        defer bsqlite.Database.close(move db)
+        db.transaction_immediate { mut d => set_meta(mut d, "ok", "${(std.num.parse_i64(get_meta(mut d, "ok")?) ?? 0) + 1}")? }?
+        ""
+    } catch { e => "fil $i : $e" }
+}
+
+priv fn start_writing(path: str) -> str needs { std.sys.Fs, std.sys.Clock } {
+    try {
+        let db = join(path)?
+        defer bsqlite.Database.close(move db)
+        for n in 0..20 { set_meta(mut db, "bruit", "$n")? }
+        ""
+    } catch { e => "écrivain : $e" }
 }

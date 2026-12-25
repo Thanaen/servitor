@@ -39,7 +39,7 @@ systemd-tmpfiles --create /etc/tmpfiles.d/servitor.conf
 
 # Units are links into the current version, so an update or a return changes them too.
 for f in $OPT/current/deploy/units/*; do ln -sfn "$f" /etc/systemd/system/$(basename "$f"); done
-for s in secret doctor backup restore update; do ln -sfn $OPT/current/deploy/servitor-$s /usr/local/sbin/servitor-$s; done
+for s in secret doctor backup restore update import; do ln -sfn $OPT/current/deploy/servitor-$s /usr/local/sbin/servitor-$s; done
 systemctl daemon-reload; systemctl reset-failed "servitor-*" 2>/dev/null || true
 systemctl enable -q --now servitor-front servitor-egress servitor-egress-paquets.socket servitor-egress-web.socket servitor-brain.socket servitor-hands.socket servitor-domains.path servitor-backup.timer servitor-update.timer servitor-images.timer
 systemctl restart servitor-front servitor-egress

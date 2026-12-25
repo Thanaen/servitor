@@ -48,10 +48,18 @@ pub fn open(path: str) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.
 
 /// One more connection to a database that `open` prepared. Preparing takes the whole file for a moment, and
 /// connections that try it together refuse each other, so only the start of the service does it.
-pub fn join(path: str) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.Error } {
-    let db = bsqlite.Database.open_rw(path)?
-    db.set_busy_timeout(std.time.seconds(20))
-    db
+pub fn join(path: str) -> bsqlite.Database needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    // The wait for a lock is a setting of an open connection, so opening itself never waits.
+    let tries: u64 = 0
+    loop {
+        let got = try bsqlite.Database.open_rw(path)
+        match move got {
+            .Ok(d) => { let db = d; db.set_busy_timeout(std.time.seconds(20)); return move db }
+            .Err(e) => if tries >= 400 || !(e is .Busy) { fail e },
+        }
+        tries += 1
+        std.sys.Clock.sleep(std.time.millis(25))
+    }
 }
 
 pub fn prepare(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {

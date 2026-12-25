@@ -17,9 +17,12 @@ priv fn rpc_answer(r: Reply) -> std.json.Value {
 priv fn rpc(c: Config, s: McpServer, method: str, params: std.json.Value) -> std.json.Value needs { http.Client, std.sys.Fs } fails { WebFail } {
     let head: Vec<(str, str)> = [("content-type", "application/json"), ("accept", "application/json, text/event-stream"), ("user-agent", "servitor")]
     if s.secret != "-" {
-        let key = secret(c, s.secret)
-        if key.is_empty() { fail WebFail { why: "il manque le secret ${s.secret}" } }
-        head.push(("authorization", "Bearer $key"))
+        // `x-api-key:concerts` sends the secret `concerts` in that header; `concerts` alone is a bearer token.
+        let colon = std.text.find(s.secret, ":") ?? 0
+        let name = if colon == 0 { s.secret.clone() } else { servitor.domain.cut(s.secret, colon + 1, s.secret.len()) }
+        let key = secret(c, name)
+        if key.is_empty() { fail WebFail { why: "il manque le secret $name" } }
+        if colon == 0 { head.push(("authorization", "Bearer $key")) } else { head.push((servitor.domain.cut(s.secret, 0, colon), key)) }
     }
     let hello = jobj([("jsonrpc", js("2.0")), ("id", jn(1)), ("method", js("initialize")), ("params", jobj([("protocolVersion", js("2025-06-18")), ("capabilities", jobj([])), ("clientInfo", jobj([("name", js("servitor")), ("version", js(VERSION))]))]))])
     let r = call(c, .Post, s.url, head, std.bytes.of_str(hello.encode()), 2_000_000, 30)?

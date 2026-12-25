@@ -1,6 +1,6 @@
 namespace servitor.app
 
-/// One external MCP server: `mcp.<name> = <https url> <secret file or -> <tool,tool or *>`.
+/// One external MCP server: `mcp.<name> = <https url> <secret, header:secret or -> <tool,tool or *>`.
 @derive(Eq, Show)
 pub struct McpServer {
     pub name: str

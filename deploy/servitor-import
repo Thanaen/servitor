@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""Reprend un profil Hermes dans un lieu de servitor.
+
+  servitor-import <profil Hermes> --lieu <id Discord du salon ou du DM> --personne <ton id Discord> [options]
+
+Sans --pour-de-vrai, rien n'est écrit : le rapport dit ce qui serait repris. Relancer ne crée pas de doublon.
+Les automatisations arrivent suspendues, pour qu'elles ne tournent pas aux deux endroits à la fois.
+Les secrets, sessions et historiques de Hermes ne sont jamais lus."""
+import argparse, glob, json, os, re, sqlite3, sys, time
+from datetime import datetime
+a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+a.add_argument("profil"); a.add_argument("--lieu", required=True); a.add_argument("--personne", required=True)
+a.add_argument("--serveur", default="", help="id du serveur Discord ; vide pour un DM")
+a.add_argument("--tz", default="Europe/Paris"); a.add_argument("--db", default="/var/lib/servitor/servitor.db")
+a.add_argument("--pour-de-vrai", action="store_true"); a.add_argument("--resume", action="store_true", help="seulement des nombres, aucun contenu")
+o = a.parse_args(); h = o.profil.rstrip("/"); now = int(time.time())
+if not os.path.isdir(h): sys.exit("Profil introuvable : " + h)
+SECRET = re.compile(r"(sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[a-z]-\S{10,}|AKIA[0-9A-Z]{16}|-----BEGIN|eyJ[\w-]{20,}\.[\w-]{10,}|(?i:password|passwd|api[_-]?key|token|secret)\s*[=:]\s*['\"]?[^\s'\"$<{]{12,})")
+notes = []; rows = {"souvenirs": [], "automatisations": [], "savoir-faire": []}
+def text(p): return open(p, encoding="utf8", errors="replace").read() if os.path.exists(p) else ""
+def clean(kind, name, s):
+    if SECRET.search(s): notes.append((kind, name, "contient ce qui ressemble à un secret : non repris")); return False
+    return True
+for f, about in (("MEMORY", ""), ("USER", "personne")):
+    for i, s in enumerate(x.strip() for x in text(f"{h}/memories/{f}.md").split("§")):
+        if s and clean("souvenir", f"{f} n°{i + 1}", s): rows["souvenirs"].append((about, s[:2000], 80, "hermes:" + f))
+p = h + "/memory_store.db"
+if os.path.exists(p):
+    d = sqlite3.connect(f"file:{p}?mode=ro", uri=True)
+    for i, s, tags, trust in d.execute("SELECT fact_id, content, coalesce(tags,''), coalesce(trust_score,0.5) FROM facts ORDER BY fact_id"):
+        if trust < 0.3: notes.append(("souvenir", f"fait {i}", "confiance trop basse : non repris")); continue
+        if clean("souvenir", f"fait {i}", s): rows["souvenirs"].append((tags[:100], s[:2000], round(trust * 100), "hermes:fait"))
+bundled = {l.split(":")[0].strip() for l in text(h + "/skills/.bundled_manifest").splitlines()}
+skills = {}
+for f in sorted(glob.glob(h + "/skills/**/SKILL.md", recursive=True)):
+    n = os.path.basename(os.path.dirname(f)); s = text(f)
+    if n in bundled: continue
+    m = re.match(r"---\n(.*?)\n---\n?", s, re.S); about = re.search(r"^description:\s*[\"']?(.*?)[\"']?\s*$", m[1], re.M) if m else None
+    body = s[m.end():] if m else s; skills[n] = body
+    if not clean("savoir-faire", n, s): continue
+    if len(body) > 20000: notes.append(("savoir-faire", n, "trop long : coupé à 20 000 caractères"))
+    extra = sum(len(x[2]) for x in os.walk(os.path.dirname(f))) - 1
+    if extra: notes.append(("savoir-faire", n, f"{extra} fichier(s) joint(s) non repris : à remettre dans le conteneur si besoin"))
+    rows["savoir-faire"].append((n[:60], (about[1] if about else n)[:300], body[:20000]))
+jobs = json.loads(text(h + "/cron/jobs.json") or "[]"); jobs = jobs["jobs"] if isinstance(jobs, dict) else jobs
+for j in jobs:
+    n = j.get("name") or j.get("id"); s = j.get("schedule") or {}
+    if not j.get("enabled", True): notes.append(("automatisation", n, "désactivée dans Hermes : non reprise")); continue
+    cron, at = "", 0
+    if s.get("kind") == "cron": cron = s["expr"]
+    elif s.get("kind") == "once":
+        at = int(datetime.fromisoformat(s["run_at"].replace("Z", "+00:00")).timestamp())
+        if at <= now: notes.append(("automatisation", n, "date passée : non reprise")); continue
+    elif s.get("kind") == "interval" and s.get("minutes"):
+        k = int(s["minutes"]); cron = f"*/{k} * * * *" if k < 60 and 60 % k == 0 else f"0 */{k // 60} * * *" if k % 60 == 0 and k < 1440 else ""
+        if not cron: notes.append(("automatisation", n, f"toutes les {k} minutes : pas de rythme équivalent, à recréer")); continue
+    else: notes.append(("automatisation", n, "rythme inconnu : à recréer")); continue
+    script = text(h + "/scripts/" + os.path.basename(j["script"])) if j.get("script") else ""
+    if j.get("no_agent"):
+        kind, payload, check = "script", script, ""
+        if not script: notes.append(("automatisation", n, "script introuvable : à recréer")); continue
+        if j["script"].endswith(".py"): payload = "python3 - <<'FIN_DU_SCRIPT'\n" + script.rstrip() + "\nFIN_DU_SCRIPT"
+        notes.append(("automatisation", n, "script écrit pour l'ancienne machine : à relire avant de l'activer"))
+    else:
+        kind, check = "agent", script and (("python3 - <<'FIN_DU_SCRIPT'\n" + script.rstrip() + "\nFIN_DU_SCRIPT") if j["script"].endswith(".py") else script)
+        used = j.get("skills") or ([j["skill"]] if j.get("skill") else [])
+        payload = (f"Suis le savoir-faire {', '.join(used)}.\n" if used else "") + (j.get("prompt") or "")
+        for u in used:
+            if u not in skills: notes.append(("automatisation", n, f"utilise « {u} », un savoir-faire de Hermes non repris"))
+    d = str(j.get("deliver") or "")
+    to = d.split(":")[1] if d.startswith("discord:") else o.lieu
+    if to != o.lieu: notes.append(("automatisation", n, f"livre dans « {to} » si servitor connaît ce lieu, sinon ici"))
+    elif d == "local": notes.append(("automatisation", n, "ne livrait nulle part : livrera ici"))
+    if clean("automatisation", n, payload + check): rows["automatisations"].append((kind, n[:100], payload[:20000], check[:20000], cron, at or now, to))
+soul = text(h + "/SOUL.md").strip()[:6000]
+print("Rapport d'import" + ("" if o.pour_de_vrai else " (à blanc)")); [print(f"- {k} : {len(v)}") for k, v in rows.items()]; print(f"- caractère : {'oui' if soul else 'non'} ({len(soul)} caractères, à relire : il peut citer des outils de Hermes)")
+if o.resume:
+    c = {}; [c.__setitem__((k, re.sub(r"«.*?»|\d+", "…", w)), c.get((k, re.sub(r"«.*?»|\d+", "…", w)), 0) + 1) for k, _, w in notes]; [print(f"  {n} × {k} : {w}") for (k, w), n in c.items()]
+else: [print(f"  {k} « {n} » : {w}") for k, n, w in notes]
+if not o.pour_de_vrai: sys.exit(0)
+db = sqlite3.connect(o.db, timeout=30, isolation_level=None); db.execute("BEGIN IMMEDIATE")
+db.execute("INSERT OR IGNORE INTO person(discord_id, name, tz) VALUES(?, ?, ?)", (o.personne, o.personne, o.tz)); who = db.execute("SELECT id FROM person WHERE discord_id=?", (o.personne,)).fetchone()[0]
+db.execute("INSERT OR IGNORE INTO place(kind, discord_id, guild_id) VALUES(?, ?, ?)", ("channel" if o.serveur else "dm", o.lieu, o.serveur)); place = db.execute("SELECT id FROM place WHERE discord_id=?", (o.lieu,)).fetchone()[0]
+new = 0
+for about, s, trust, src in rows["souvenirs"]:
+    new += db.execute("INSERT INTO memory(place_id, guild_id, person_id, about, scope, body, trust, source, created, updated) SELECT ?,?,?,?,'lieu',?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM memory WHERE place_id=? AND body=?)", (place, o.serveur, who, about, s, trust, src, now, now, place, s)).rowcount
+for n, about, body in rows["savoir-faire"]: new += db.execute("INSERT OR IGNORE INTO skill(place_id, name, about, body, updated) VALUES(?,?,?,?,?)", (place, n, about, body, now)).rowcount
+for kind, n, payload, check, cron, at, to in rows["automatisations"]:
+    there = (db.execute("SELECT id FROM place WHERE discord_id=?", (to,)).fetchone() or (place,))[0]
+    new += db.execute("INSERT INTO job(place_id, person_id, kind, title, payload, script, cron, tz, next_at, state, created) SELECT ?,?,?,?,?,?,?,?,?,'suspendue',? WHERE NOT EXISTS (SELECT 1 FROM job WHERE place_id=? AND title=?)", (there, who, kind, n, payload, check, cron, o.tz, at, now, there, n)).rowcount
+if soul: new += db.execute("UPDATE place SET persona=? WHERE id=? AND persona=''", (soul, place)).rowcount
+db.execute("COMMIT"); print(f"{new} élément(s) ajouté(s). Les automatisations sont suspendues : demande au bot de les réactiver une par une après la bascule.")

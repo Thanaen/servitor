@@ -27,7 +27,7 @@ hands = {s.dir}/hands.sock
 tools = {s.dir}/tools.sock
 domains = {s.dir}/domains.txt
 repo = moi/servitor
-mcp.concerts = https://concerts.test/mcp concerts lister
+mcp.concerts = https://concerts.test/mcp x-api-key:concerts lister
 """)
         env = {**os.environ, "PATH": HERE + ":" + os.environ["PATH"], "SERVITOR_CONF": s.dir + "/conf"}; s.env = env
         for part in ("brain", "hands"):
@@ -78,7 +78,7 @@ mcp.concerts = https://concerts.test/mcp concerts lister
         if re.match(r"/channels/[^/]+$", p): return web.json_response({"id": p.split("/")[2], "type": 0, "name": "salon"})
         return web.json_response({"message": "inconnu " + p}, status=404)
     def mcp(s, q, body):
-        d = json.loads(body); s.hits.append(("mcp", d["method"], d.get("params"))); assert q.headers["authorization"] == "Bearer mcp-secret"
+        d = json.loads(body); s.hits.append(("mcp", d["method"], d.get("params"))); assert q.headers["x-api-key"] == "mcp-secret" and "authorization" not in q.headers
         if d["method"] == "initialize": return web.json_response({"jsonrpc": "2.0", "id": d["id"], "result": {"protocolVersion": "2025-06-18", "capabilities": {}}}, headers={"mcp-session-id": "abc"})
         assert q.headers["mcp-session-id"] == "abc"
         if "id" not in d: return web.Response(status=202)
@@ -288,6 +288,20 @@ async def deux_lieux_en_meme_temps(w):
 async def effacement(w):
     d = await w.say("dis motsecret"); await w.until(lambda: w.sent, "réponse"); await w.event("MESSAGE_DELETE", {"id": d["id"], "channel_id": "dm1"}); await asyncio.sleep(0.5)
     assert w.sql("select count(*) from message where body='dis motsecret'")[0][0] == 0; await w.command("effacer-historique"); assert w.sql("select count(*) from message")[0][0] == 0
+
+@scenario
+async def import_de_hermes(w):
+    h = w.dir + "/hermes"; [os.makedirs(h + d) for d in ("/memories", "/cron", "/scripts", "/skills/perso/vins")]
+    open(h + "/memories/MEMORY.md", "w").write("Ana aime le thé\n§\nclé api_key=abcdefghijklmnop1234\n"); open(h + "/SOUL.md", "w").write("Tu parles en alexandrins.")
+    open(h + "/skills/perso/vins/SKILL.md", "w").write("---\nname: vins\ndescription: Choisir un vin\n---\nGoûter."); open(h + "/scripts/a.py", "w").write("print('depuis python')")
+    json.dump({"jobs": [{"id": "1", "name": "veille", "prompt": "dis veille faite", "skill": "vins", "schedule": {"kind": "cron", "expr": "0 9 * * *"}, "deliver": "discord:c1"}, {"id": "2", "name": "py", "script": "a.py", "no_agent": True, "schedule": {"kind": "interval", "minutes": 15}}, {"id": "3", "name": "vieux", "enabled": False, "schedule": {}}]}, open(h + "/cron/jobs.json", "w"))
+    run = lambda *x: subprocess.run([sys.executable, HERE + "/../../deploy/servitor-import", h, "--lieu", "dm1", "--personne", "1", "--db", w.dir + "/db", *x], capture_output=True, text=True)
+    r = run(); assert r.returncode == 0 and "secret" in r.stdout and w.sql("select count(*) from memory")[0][0] == 0, r
+    r = run("--pour-de-vrai"); assert "5 élément" in r.stdout, r; r = run("--pour-de-vrai"); assert "\n0 élément" in r.stdout, r
+    assert w.sql("select title, state, cron from job order by id") == [("veille", "suspendue", "0 9 * * *"), ("py", "suspendue", "*/15 * * * *")] and "c1" == w.sql("select p.discord_id from job j join place p on p.id = j.place_id where title='veille'")[0][0]
+    c = (await w.ask("systeme"))["content"]; assert "alexandrins" in c and "thé" in c and "api_key" not in c, c
+    db = sqlite3.connect(w.dir + "/db", timeout=10); db.execute("update job set state='active', next_at=strftime('%s','now') where title='py'"); db.commit(); db.close()
+    await w.until(lambda: [x for x in w.sent if x["content"] == "depuis python"], "script repris")
 
 async def main():
     bad = 0; want = sys.argv[2:]
