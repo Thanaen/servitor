@@ -47,7 +47,7 @@ while True:
         if w.startswith("@"): w, _, rest = rest.partition(" ")
         if w == "cache": w, _, rest = base64.b64decode(rest).decode().partition(" ")  # an order whose addresses nobody saw
         if w == "dis": said = rest
-        elif w == "systeme": said = system[:1800]
+        elif w == "systeme": said = system[:600] + " … " + system[-1190:]
         elif w == "contexte": said = text[-1800:]
         elif w == "lent":
             end = time.time() + float(rest)

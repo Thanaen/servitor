@@ -16,6 +16,8 @@ pub struct Config {
     pub name: str = "Servitor"
     /// Servers the bot serves. Empty means every server it was added to.
     pub guilds: Vec<str> = []
+    /// Discord roles whose mention calls the bot.
+    pub roles: Vec<str> = []
     pub model: str = "sonnet"
     pub job_model: str = "sonnet"
     pub small_model: str = "haiku"
@@ -32,6 +34,8 @@ pub struct Config {
     pub domains: str = "/var/lib/servitor/domains.txt"
     /// `owner/repo` for feedback issues. Empty keeps reports in Discord only.
     pub repo: str = ""
+    /// Publishes every report at once, without asking. Works only when the repository is private.
+    pub auto_reports: bool = false
     pub github: str = "https://api.github.com"
     pub workers: u64 = 3
     pub quota_stop: i64 = 85
@@ -57,6 +61,7 @@ pub fn read_config(text: str) -> (Config, Vec<str>) {
         if k == "owner" { c.owner = v }
         else if k == "name" { c.name = v }
         else if k == "guilds" { c.guilds = words(v) }
+        else if k == "roles" { c.roles = words(v) }
         else if k == "model" { c.model = v }
         else if k == "job_model" { c.job_model = v }
         else if k == "small_model" { c.small_model = v }
@@ -71,6 +76,7 @@ pub fn read_config(text: str) -> (Config, Vec<str>) {
         else if k == "tools" { c.tools = v }
         else if k == "domains" { c.domains = v }
         else if k == "repo" { c.repo = v }
+        else if k == "reports" { c.auto_reports = v == "auto" }
         else if k == "github" { c.github = v }
         else if k == "workers" { c.workers = std.num.clamp(std.num.parse_u64(v) ?? 3, 1, 16) }
         else if k == "quota_stop" { c.quota_stop = std.num.parse_i64(v) ?? 85 }

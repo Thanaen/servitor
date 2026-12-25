@@ -190,7 +190,7 @@ priv fn catch_up(mut db: bsqlite.Database, c: Config, bot: Bot) needs { http.Cli
         for m in batch {
             // The REST form of a message has no server id.
             let o = std.json.object()
-            for k in ["id", "type", "content", "author", "mentions", "attachments", "channel_id", "message_reference", "referenced_message", "timestamp"] {
+            for k in ["id", "type", "content", "author", "mentions", "mention_roles", "attachments", "channel_id", "message_reference", "referenced_message", "timestamp"] {
                 match jat(m, k) { .Some(x) => o.push(k, x.to_owned()), .None => {} }
             }
             if !p.2.is_empty() { o.push("guild_id", js(p.2)) }

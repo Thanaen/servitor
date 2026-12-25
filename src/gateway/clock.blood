@@ -60,6 +60,7 @@ pub fn clock_loop(mut db: bsqlite.Database, c: Config, bot: Bot) needs { http.Cl
     let last_day: i64 = 0
     let last_ping: i64 = 0
     let last_commands = wall()
+    let next_reports: i64 = 0
     while true {
         let now = wall()
         run_due(mut db, now)?
@@ -72,6 +73,11 @@ pub fn clock_loop(mut db: bsqlite.Database, c: Config, bot: Bot) needs { http.Cl
             if !url.is_empty() && now - seen < 180 { let _ = try call(c, .Get, url, [("user-agent", "servitor")], [], 100_000, 10) }
         }
         if now - last_commands >= 600 { last_commands = now; let _ = register_commands(mut db, c, bot)? }
+        if c.auto_reports && now >= next_reports {
+            let why = publish_reports(mut db, c, bot)?
+            if !why.is_empty() { log("signalements : $why") }
+            next_reports = now + if why.is_empty() { 20 } else { 600 }
+        }
         if now - last_day >= 86400 {
             last_day = now
             servitor.store.tidy(mut db, now)?
@@ -87,7 +93,7 @@ priv fn daily(mut db: bsqlite.Database, c: Config, bot: Bot, now: i64) needs { h
     if last == 0 { servitor.store.set_meta(mut db, "digest_at", "$now")? }
     if last > 0 && now - last >= 7 * 86400 - 3600 {
         servitor.store.set_meta(mut db, "digest_at", "$now")?
-        for f in servitor.store.feedbacks(mut db, "nouveau")? { offer_issue(mut db, c, bot, f.id)? }
+        if !c.auto_reports { for f in servitor.store.feedbacks(mut db, "nouveau")? { offer_issue(mut db, c, bot, f.id)? } }
     }
     let made = std.num.parse_i64(std.text.trim(secret(c, "claude_token_date"))) ?? 0
     if made > 0 {

@@ -12,13 +12,19 @@ a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDes
 a.add_argument("profil"); a.add_argument("--lieu", required=True); a.add_argument("--personne", required=True)
 a.add_argument("--serveur", default="", help="id du serveur Discord ; vide pour un DM")
 a.add_argument("--tz", default="Europe/Paris"); a.add_argument("--db", default="/var/lib/servitor/servitor.db")
+a.add_argument("--partage", action="store_true", help="souvenirs, savoir-faire et caractère valent partout ; ce qui évoque le privé n'est pas repris")
+a.add_argument("--sauf", default="", help="noms d'automatisations à laisser, séparés par « ; »")
+a.add_argument("--caractere", default="", help="fichier à prendre à la place de SOUL.md")
 a.add_argument("--pour-de-vrai", action="store_true"); a.add_argument("--resume", action="store_true", help="seulement des nombres, aucun contenu")
 o = a.parse_args(); h = o.profil.rstrip("/"); now = int(time.time())
 if not os.path.isdir(h): sys.exit("Profil introuvable : " + h)
 SECRET = re.compile(r"(sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[a-z]-\S{10,}|AKIA[0-9A-Z]{16}|-----BEGIN|eyJ[\w-]{20,}\.[\w-]{10,}|(?i:password|passwd|api[_-]?key|token|secret)\s*[=:]\s*['\"]?[^\s'\"$<{]{12,})")
+PRIVE = re.compile(r"priv[ée]|confiden|secret|\bMP\b|\bDM\b|ne (?:pas|jamais) (?:dire|répéter|citer)", re.I)
+sauf = {x.strip() for x in o.sauf.split(";") if x.strip()}
 notes = []; rows = {"souvenirs": [], "automatisations": [], "savoir-faire": []}
 def text(p): return open(p, encoding="utf8", errors="replace").read() if os.path.exists(p) else ""
 def clean(kind, name, s):
+    if o.partage and kind == "souvenir" and PRIVE.search(s): notes.append((kind, name, "évoque le privé : non repris dans la mémoire commune")); return False
     if SECRET.search(s): notes.append((kind, name, "contient ce qui ressemble à un secret : non repris")); return False
     return True
 for f, about in (("MEMORY", ""), ("USER", "personne")):
@@ -45,6 +51,7 @@ for f in sorted(glob.glob(h + "/skills/**/SKILL.md", recursive=True)):
 jobs = json.loads(text(h + "/cron/jobs.json") or "[]"); jobs = jobs["jobs"] if isinstance(jobs, dict) else jobs
 for j in jobs:
     n = j.get("name") or j.get("id"); s = j.get("schedule") or {}
+    if n in sauf: continue
     if not j.get("enabled", True): notes.append(("automatisation", n, "désactivée dans Hermes : non reprise")); continue
     cron, at = "", 0
     if s.get("kind") == "cron": cron = s["expr"]
@@ -72,7 +79,7 @@ for j in jobs:
     if to != o.lieu: notes.append(("automatisation", n, f"livre dans « {to} » si servitor connaît ce lieu, sinon ici"))
     elif d == "local": notes.append(("automatisation", n, "ne livrait nulle part : livrera ici"))
     if clean("automatisation", n, payload + check): rows["automatisations"].append((kind, n[:100], payload[:20000], check[:20000], cron, at or now, to))
-soul = text(h + "/SOUL.md").strip()[:6000]
+soul = text(o.caractere or h + "/SOUL.md").strip()[:6000]
 print("Rapport d'import" + ("" if o.pour_de_vrai else " (à blanc)")); [print(f"- {k} : {len(v)}") for k, v in rows.items()]; print(f"- caractère : {'oui' if soul else 'non'} ({len(soul)} caractères, à relire : il peut citer des outils de Hermes)")
 if o.resume:
     c = {}; [c.__setitem__((k, re.sub(r"«.*?»|\d+", "…", w)), c.get((k, re.sub(r"«.*?»|\d+", "…", w)), 0) + 1) for k, _, w in notes]; [print(f"  {n} × {k} : {w}") for (k, w), n in c.items()]
@@ -83,10 +90,11 @@ db.execute("INSERT OR IGNORE INTO person(discord_id, name, tz) VALUES(?, ?, ?)",
 db.execute("INSERT OR IGNORE INTO place(kind, discord_id, guild_id) VALUES(?, ?, ?)", ("channel" if o.serveur else "dm", o.lieu, o.serveur)); place = db.execute("SELECT id FROM place WHERE discord_id=?", (o.lieu,)).fetchone()[0]
 new = 0
 for about, s, trust, src in rows["souvenirs"]:
-    new += db.execute("INSERT INTO memory(place_id, guild_id, person_id, about, scope, body, trust, source, created, updated) SELECT ?,?,?,?,'lieu',?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM memory WHERE place_id=? AND body=?)", (place, o.serveur, who, about, s, trust, src, now, now, place, s)).rowcount
-for n, about, body in rows["savoir-faire"]: new += db.execute("INSERT OR IGNORE INTO skill(place_id, name, about, body, updated) VALUES(?,?,?,?,?)", (place, n, about, body, now)).rowcount
+    new += db.execute("INSERT INTO memory(place_id, guild_id, person_id, about, scope, body, trust, source, created, updated) SELECT ?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM memory WHERE place_id=? AND body=?)", (place, o.serveur, who, about, "partout" if o.partage and src != "hermes:USER" else "lieu", s, trust, src, now, now, place, s)).rowcount
+for n, about, body in rows["savoir-faire"]: new += db.execute("INSERT OR IGNORE INTO skill(place_id, name, about, body, updated) VALUES(?,?,?,?,?)", (0 if o.partage else place, n, about, body, now)).rowcount
 for kind, n, payload, check, cron, at, to in rows["automatisations"]:
     there = (db.execute("SELECT id FROM place WHERE discord_id=?", (to,)).fetchone() or (place,))[0]
     new += db.execute("INSERT INTO job(place_id, person_id, kind, title, payload, script, cron, tz, next_at, state, created) SELECT ?,?,?,?,?,?,?,?,?,'suspendue',? WHERE NOT EXISTS (SELECT 1 FROM job WHERE place_id=? AND title=?)", (there, who, kind, n, payload, check, cron, o.tz, at, now, there, n)).rowcount
-if soul: new += db.execute("UPDATE place SET persona=? WHERE id=? AND persona=''", (soul, place)).rowcount
+if soul and o.partage: new += db.execute("INSERT OR IGNORE INTO meta(key, value) VALUES('persona', ?)", (soul,)).rowcount
+elif soul: new += db.execute("UPDATE place SET persona=? WHERE id=? AND persona=''", (soul, place)).rowcount
 db.execute("COMMIT"); print(f"{new} élément(s) ajouté(s). Les automatisations sont suspendues : demande au bot de les réactiver une par une après la bascule.")

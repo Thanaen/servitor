@@ -315,7 +315,7 @@ pub fn write_domains(mut db: bsqlite.Database, c: Config) -> Out needs { std.sys
 /// Files a report, and warns the owner at once when it is serious and new.
 pub fn report(mut db: bsqlite.Database, c: Config, bot: Bot, title: str, detail: str, grave: bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } fails { bsqlite.Error } {
     let (id, fresh) = servitor.store.add_feedback(mut db, servitor.domain.clip(clean(title), 150), servitor.domain.clip(clean(detail), 1400), grave, wall())?
-    if fresh && grave { offer_issue(mut db, c, bot, id)? }
+    if fresh && grave && !c.auto_reports { offer_issue(mut db, c, bot, id)? }
 }
 
 /// Removes what could identify someone: addresses, mentions and long numbers.
@@ -344,13 +344,40 @@ pub fn offer_issue(mut db: bsqlite.Database, c: Config, bot: Bot, id: i64) needs
     }
 }
 
-/// Creates the issue the owner accepted.
-pub fn publish_issue(mut db: bsqlite.Database, c: Config, args: std.json.Value) -> Out needs { std.sys.Fs, http.Client } fails { bsqlite.Error } {
+/// Creates an issue and gives its address.
+priv fn create_issue(c: Config, title: str, body: str) -> Out needs { std.sys.Fs, http.Client } {
     let key = secret(c, "github_token")
     if key.is_empty() { return no("Il manque le secret github_token.") }
-    let sent = try { call(c, .Post, "${c.github}/repos/${c.repo}/issues", [("authorization", "Bearer $key"), ("accept", "application/vnd.github+json"), ("user-agent", "servitor"), ("content-type", "application/json")], std.bytes.of_str(jobj([("title", js(jtext(args, "titre"))), ("body", js(jtext(args, "texte")))]).encode()), 1_000_000, 30)? } catch { e => return no("GitHub : ${e.why}") }
+    let sent = try { call(c, .Post, "${c.github}/repos/${c.repo}/issues", github_headers(key), std.bytes.of_str(jobj([("title", js(title)), ("body", js(body))]).encode()), 1_000_000, 30)? } catch { e => return no("GitHub : ${e.why}") }
     if !sent.ok() { return no("GitHub refuse (${sent.status}).") }
-    let url = jtext(sent.json(), "html_url")
-    servitor.store.set_feedback(mut db, jint(args, "id"), "publie", url)?
-    yes("Publié : $url")
+    yes(jtext(sent.json(), "html_url"))
+}
+
+priv fn github_headers(key: str) -> Vec<(str, str)> {
+    [("authorization", "Bearer $key"), ("accept", "application/vnd.github+json"), ("user-agent", "servitor"), ("content-type", "application/json")]
+}
+
+/// Creates the issue the owner accepted.
+pub fn publish_issue(mut db: bsqlite.Database, c: Config, args: std.json.Value) -> Out needs { std.sys.Fs, http.Client } fails { bsqlite.Error } {
+    let made = create_issue(c, jtext(args, "titre"), jtext(args, "texte"))
+    if !made.ok { return made }
+    servitor.store.set_feedback(mut db, jint(args, "id"), "publie", made.text)?
+    yes("Publié : ${made.text}")
+}
+
+/// Publishes the waiting reports without asking. Says why when it cannot; they stay waiting then.
+pub fn publish_reports(mut db: bsqlite.Database, c: Config, bot: Bot) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } fails { bsqlite.Error } {
+    let waiting = servitor.store.feedbacks(mut db, "nouveau")?
+    if waiting.is_empty() { return "" }
+    // A report may quote private life: a repository that became public must not receive it.
+    let about = try { call(c, .Get, "${c.github}/repos/${c.repo}", github_headers(secret(c, "github_token")), [], 1_000_000, 30)? } catch { e => return e.why.clone() }
+    if !about.ok() { return "GitHub refuse (${about.status})" }
+    if !jbool(about.json(), "private") { return "le dépôt ${c.repo} n'est pas privé" }
+    for f in waiting {
+        let made = create_issue(c, f.title, "${f.body}\n\nVu ${f.seen} fois. Version $VERSION.")
+        if !made.ok { return made.text }
+        servitor.store.set_feedback(mut db, f.id, "publie", made.text)?
+        if f.grave { tell_owner(mut db, c, bot, "Problème signalé : ${f.title}\n${made.text}")? }
+    }
+    ""
 }

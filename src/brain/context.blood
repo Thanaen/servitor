@@ -15,7 +15,7 @@ pub fn system_prompt(mut db: bsqlite.Database, c: Config, t: Ctx) -> str needs {
     out.push("- Ce que tu sais d'ailleurs reste ailleurs. Si un sujet te rappelle une confidence que tu ne peux pas citer, n'y fais aucune allusion.\n")
     out.push("- Tu n'as accès à aucun mot de passe ni clé, et tu n'en demandes jamais dans le chat.\n")
     out.push("- Note avec memoriser ce qui servira plus tard, sans l'annoncer. Écris un savoir_faire quand tu as mis du temps à trouver comment faire.\n")
-    out.push("- Si quelque chose fonctionne mal chez toi, appelle signaler_probleme.\n")
+    out.push("- Appelle signaler_probleme dès que quelque chose te gêne : outil qui échoue ou manque, règle qui bloque à tort, demande que tu ne peux pas satisfaire, reproche sur ton fonctionnement. Un petit irritant compte aussi. Un seul signalement par sujet, puis continue ta réponse.\n")
     if p.free_mode { out.push("- Ici tu lis tout, sans être appelé. Le silence est ton état normal : appelle rien_a_dire, sauf si tu apportes vraiment quelque chose. Une blague entre amis ne t'attend pas.\n") }
     out.push("\n# Lieu\n${if p.kind is .Dm { "Message privé avec ${t.person.name}." } else { "${if p.kind is .Thread { "Fil" } else { "Salon" }} « ${p.name} »." }}\n")
     if !(p.kind is .Dm) {

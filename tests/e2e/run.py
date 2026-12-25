@@ -10,7 +10,7 @@ def hidden(order): return "cache " + base64.b64encode(order.encode()).decode()
 class World:
     def __init__(s):
         s.dir = tempfile.mkdtemp(prefix="servitor-e2e-"); s.ws = None; s.seq = 0; s.sent = []; s.hits = []; s.commands = None
-        s.next_id = 1000; s.history = {}; s.fail = []; s.identified = 0; s.resumed = 0; s.replies = []; s.procs = []; s.gw = None; s.nonces = {}; s.beats = True; s.pages = {}; s.refused = None
+        s.next_id = 1000; s.history = {}; s.fail = []; s.identified = 0; s.resumed = 0; s.replies = []; s.procs = []; s.gw = None; s.nonces = {}; s.beats = True; s.pages = {}; s.refused = None; s.repo_private = True
     async def start(s):
         app = web.Application(client_max_size=50_000_000); app.router.add_route("*", "/{p:.*}", s.http)
         s.runner = web.AppRunner(app); await s.runner.setup(); site = web.TCPSite(s.runner, "127.0.0.1", 0); await site.start()
@@ -47,6 +47,7 @@ mcp.concerts = https://concerts.test/mcp x-api-key:concerts lister
         if host == "gateway.test" or host == "gateway.discord.gg": return await s.socket(q)
         if host == "concerts.test": return s.mcp(q, body)
         if host == "api.github.com":
+            if q.method == "GET": return web.json_response({"private": s.repo_private})
             s.hits.append((host, p, json.loads(body))); return web.json_response({"html_url": "https://github.com/moi/servitor/issues/1"}, status=201)
         if host != "discord.com":
             s.hits.append((host, str(q.rel_url), None))
@@ -279,6 +280,16 @@ async def signalement(w):
     await w.click(m, 0); h = (await w.until(lambda: [h for h in w.hits if h[0] == "api.github.com"], "issue"))[0]; assert h[2]["title"] == "Le web casse"
 
 @scenario
+async def signalement_automatique(w):
+    issues = lambda: [h for h in w.hits if h[0] == "api.github.com"]
+    w.kill(); open(w.dir + "/conf", "a").write("\nreports = auto\n"); w.repo_private = False; w.up(); await w.until(lambda: w.ws is not None, "retour")
+    await w.ask('outil signaler_probleme {"titre":"Pas de vocal","detail":"je ne lis pas les messages vocaux","grave":true}', who="2")
+    await asyncio.sleep(4); assert not issues() and not [x for x in w.sent if x.get("components")]
+    w.kill(); w.repo_private = True; w.up(); await w.until(issues, "issue", 15); assert issues()[0][2]["title"] == "Pas de vocal"
+    await w.until(lambda: [x for x in w.sent if "issues/1" in x["content"] and x["channel_id"] == "dm1"], "avis au propriétaire")
+    await asyncio.sleep(3); assert len(issues()) == 1
+
+@scenario
 async def jeton_de_tour_perime(w):
     await w.ask("dis x"); tok = w.sql("select token from turn")[0][0]
     r, wr = await asyncio.open_unix_connection(w.dir + "/tools.sock"); wr.write((tok + '\n{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n').encode()); await wr.drain()
@@ -307,6 +318,21 @@ async def import_de_hermes(w):
     c = (await w.ask("systeme"))["content"]; assert "alexandrins" in c and "thé" in c and "api_key" not in c, c
     db = sqlite3.connect(w.dir + "/db", timeout=10); db.execute("update job set state='active', next_at=strftime('%s','now') where title='py'"); db.commit(); db.close()
     await w.until(lambda: [x for x in w.sent if x["content"] == "depuis python"], "script repris")
+
+@scenario
+async def import_partage(w):
+    h = w.dir + "/hermes"; [os.makedirs(h + d) for d in ("/memories", "/skills/vins")]
+    open(h + "/memories/MEMORY.md", "w").write("Le salon des vins est ouvert\n§\nLeo déménage (dit en privé)\n"); open(h + "/memories/USER.md", "w").write("Ana se lève tard")
+    open(h + "/SOUL.md", "w").write("Tu cites Hermes."); open(h + "/moi", "w").write("Tu parles en alexandrins."); open(h + "/skills/vins/SKILL.md", "w").write("Goûter.")
+    r = subprocess.run([sys.executable, HERE + "/../../deploy/servitor-import", h, "--lieu", "dm1", "--personne", "1", "--db", w.dir + "/db", "--partage", "--caractere", h + "/moi", "--pour-de-vrai"], capture_output=True, text=True); assert r.returncode == 0, r
+    c = (await w.ask("systeme", who="2"))["content"]; assert "alexandrins" in c and "salon des vins" in c and "déménage" not in c and "se lève tard" not in c, c
+    assert "se lève tard" in (await w.ask("systeme"))["content"]
+
+@scenario
+async def role_mentionne(w):
+    w.kill(); open(w.dir + "/conf", "a").write("\nroles = 77\n"); w.up(); await w.until(lambda: w.ws is not None, "retour")
+    n = len(w.sent); await w.say("<@&78> dis non", channel="c1", guild="g", mention_roles=["78"]); await asyncio.sleep(1.5); assert len(w.sent) == n
+    r = await w.ask("<@&77> dis oui", channel="c1", guild="g", mention_roles=["77"]); assert r["content"] == "oui", r
 
 @scenario
 async def inconnu_en_dm(w):

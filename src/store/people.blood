@@ -41,8 +41,9 @@ pub fn set_free_mode(mut db: bsqlite.Database, place_id: i64, on: bool) needs { 
     let _ = db.exec_params("UPDATE place SET free_mode = ? WHERE id = ?", [flag(on), num(place_id)])?
 }
 
+/// The character of a place, or the one of every place that has none.
 pub fn persona(mut db: bsqlite.Database, place_id: i64) -> str from {} needs { std.sys.Fs } fails { bsqlite.Error } {
-    text_at(db.query_params("SELECT persona FROM place WHERE id = ?", [num(place_id)])?, 0, 0)
+    text_at(db.query_params("SELECT coalesce(nullif((SELECT persona FROM place WHERE id = ?), ''), (SELECT value FROM meta WHERE key = 'persona'), '')", [num(place_id)])?, 0, 0)
 }
 
 pub fn set_persona(mut db: bsqlite.Database, place_id: i64, text: str) needs { std.sys.Fs } fails { bsqlite.Error } {
