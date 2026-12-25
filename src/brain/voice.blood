@@ -1,0 +1,40 @@
+namespace servitor.app
+
+priv const HEARD: str = "[message vocal transcrit]"
+priv const MAX_AUDIO: i64 = 20_000_000
+
+/// The same message with its voice written down. The text is kept, so a recording is sent out once.
+/// Without the secret `openai_key`, a recording stays a plain attachment.
+pub fn written_voice(mut db: bsqlite.Database, c: Config, m: servitor.store.Message) -> servitor.store.Message needs { std.sys.Fs, http.Client } fails { bsqlite.Error } {
+    let out = m.clone()
+    if m.body.contains(HEARD) { return out }
+    let key = secret(c, "openai_key")
+    if key.is_empty() { return out }
+    let said: str = ""
+    let missed = false
+    for f in jelems(jparse(m.files)) {
+        if !jtext(f, "type").starts_with("audio/") { continue }
+        if jint(f, "size") > MAX_AUDIO { missed = true; continue }
+        let got = try transcribe(c, key, jtext(f, "url"), jtext(f, "name"))
+        match got { .Ok(s) => said.push("\n$HEARD « $s »"), .Err(_) => { missed = true } }
+    }
+    if !said.is_empty() {
+        out.body = std.text.trim("${m.body}$said")
+        servitor.store.set_body(mut db, m.id, out.body)?
+    }
+    if missed { out.body.push("\n[un enregistrement n'a pas pu être transcrit]") }
+    out
+}
+
+priv fn transcribe(c: Config, key: str, url: str, name: str) -> str needs { http.Client } fails { WebFail } {
+    let audio = call(c, .Get, url, [], [], 21_000_000, 60)?
+    if !audio.ok() { fail WebFail { why: "enregistrement introuvable" } }
+    let edge = "servitor-voix-7f3a91c2"
+    let file = std.text.replace(std.text.replace(std.text.replace(name, "\"", "_"), "\n", "_"), "\r", "_")
+    let b = std.bytes.of_str("--$edge\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n${c.voice_model}\r\n--$edge\r\nContent-Disposition: form-data; name=\"file\"; filename=\"$file\"\r\nContent-Type: application/octet-stream\r\n\r\n")
+    for x in audio.body { b.push(x) }
+    for x in std.bytes.of_str("\r\n--$edge--\r\n") { b.push(x) }
+    let r = call(c, .Post, c.voice, [("authorization", "Bearer $key"), ("content-type", "multipart/form-data; boundary=$edge")], b, 2_000_000, 120)?
+    if !r.ok() { fail WebFail { why: "transcription refusée (${r.status})" } }
+    servitor.domain.clip(std.text.trim(jtext(r.json(), "text")), 8000)
+}

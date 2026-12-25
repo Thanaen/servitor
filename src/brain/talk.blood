@@ -127,7 +127,7 @@ priv fn follow(mut db: bsqlite.Database, c: Config, bot: Bot, q: Question, searc
                         for m in servitor.store.waiting(mut db, q.place_id)? {
                             if m.person_id != q.person_id { break }
                             servitor.store.set_message_state(mut db, m.id, servitor.store.TAKEN)?
-                            try { link.send(user_line([text_block("Nouveau message pendant ton travail, tiens-en compte sans repartir de zéro :\n${m.author} : ${m.body}")]))? } catch { _ => return broken("le cerveau a coupé") }
+                            try { link.send(user_line([text_block("Nouveau message pendant ton travail, tiens-en compte sans repartir de zéro :\n${m.author} : ${written_voice(mut db, c, m)?.body}")]))? } catch { _ => return broken("le cerveau a coupé") }
                             sent += 1
                             since = servitor.store.last_call(mut db)?
                         }

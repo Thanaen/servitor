@@ -10,7 +10,7 @@ def hidden(order): return "cache " + base64.b64encode(order.encode()).decode()
 class World:
     def __init__(s):
         s.dir = tempfile.mkdtemp(prefix="servitor-e2e-"); s.ws = None; s.seq = 0; s.sent = []; s.hits = []; s.commands = None
-        s.next_id = 1000; s.history = {}; s.fail = []; s.identified = 0; s.resumed = 0; s.replies = []; s.procs = []; s.gw = None; s.nonces = {}; s.beats = True; s.pages = {}; s.refused = None; s.repo_private = True
+        s.next_id = 1000; s.history = {}; s.fail = []; s.identified = 0; s.resumed = 0; s.replies = []; s.procs = []; s.gw = None; s.nonces = {}; s.beats = True; s.pages = {}; s.refused = None; s.forum = []; s.patched = []; s.repo_private = True
     async def start(s):
         app = web.Application(client_max_size=50_000_000); app.router.add_route("*", "/{p:.*}", s.http)
         s.runner = web.AppRunner(app); await s.runner.setup(); site = web.TCPSite(s.runner, "127.0.0.1", 0); await site.start()
@@ -50,6 +50,9 @@ mcp.concerts = https://concerts.test/mcp x-api-key:concerts lister
         if host == "api.github.com":
             if q.method == "GET": return web.json_response({"private": s.repo_private})
             s.hits.append((host, p, json.loads(body))); return web.json_response({"html_url": "https://github.com/moi/servitor/issues/1"}, status=201)
+        if host == "api.openai.com":
+            assert q.headers["authorization"] == "Bearer oa-test" and b"OGGDATA" in body and b"whisper-1" in body, body
+            s.hits.append((host, p, None)); return web.json_response({"text": "dis bonjour vocal"})
         if host != "discord.com":
             s.hits.append((host, str(q.rel_url), None))
             r = s.pages.get(host + str(q.rel_url)); return r() if r else web.Response(status=404)
@@ -58,6 +61,20 @@ mcp.concerts = https://concerts.test/mcp x-api-key:concerts lister
         if not p.startswith("/interactions"): assert q.headers["authorization"] == "Bot jeton-test"
         if p == "/users/@me": return web.json_response({"id": ME, "username": "moka"})
         if p == "/users/@me/guilds": return web.json_response([{"id": "g"}])
+        if p == "/guilds/g/channels":
+            return web.json_response([{"id": "700", "type": 15, "name": "concerts", "flags": 16, "available_tags": [{"id": "71", "name": "Metal"}], "permission_overwrites": []},
+                {"id": "800", "type": 15, "name": "prive", "available_tags": [], "permission_overwrites": [{"id": "g", "allow": "0", "deny": "1024"}]}])
+        if p == "/guilds/g/threads/active": return web.json_response({"threads": [{"id": "701", "parent_id": "700", "name": "Gojira", "applied_tags": ["71"], "message_count": 2}, {"id": "801", "parent_id": "800", "name": "Secret"}]})
+        if p.endswith("/archived/public"): return web.json_response({"threads": []})
+        if p == "/channels/701": return web.json_response({"id": "701", "type": 11, "parent_id": "700", "name": "Gojira"})
+        if p == "/channels/801": return web.json_response({"id": "801", "type": 11, "parent_id": "800", "name": "Secret"})
+        if p == "/channels/700/threads": s.forum.append(json.loads(body)); return web.json_response({"id": "702", "type": 11, "name": "x", "parent_id": "700", "owner_id": ME}, status=201)
+        m = re.match(r"/channels/([^/]+)/messages/([^/]+)$", p)
+        if m and q.method == "GET":
+            o = next((x for x in s.sent if x["id"] == m[2]), None)
+            if m[2] == "555": return web.json_response({"id": "555", "author": {"id": "2"}, "content": "pas à moi"})
+            return web.json_response({"id": m[2], "author": {"id": ME}, "content": o["content"] if o else "ancien", "components": (o or {}).get("components", [])})
+        if m and q.method == "PATCH": s.patched.append((m[1], m[2], json.loads(body))); return web.json_response({"id": m[2]})
         if p.startswith("/guilds/"): s.hits.append(("membre", p, None)); return web.json_response({"message": "Unknown Member"}, status=404) if p.endswith("/9") else web.json_response({"user": {}})
         if p == "/users/@me/channels": return web.json_response({"id": "dm" + json.loads(body)["recipient_id"], "type": 1})
         if p.endswith("/commands"): s.commands = json.loads(body); return web.json_response([])
@@ -296,6 +313,40 @@ async def signalement_automatique(w):
     w.kill(); w.repo_private = True; w.up(); await w.until(issues, "issue", 15); assert issues()[0][2]["title"] == "Pas de vocal"
     await w.until(lambda: [x for x in w.sent if "issues/1" in x["content"] and x["channel_id"] == "dm1"], "avis au propriétaire")
     await asyncio.sleep(3); assert len(issues()) == 1
+
+@scenario
+async def message_vocal(w):
+    audio = [{"filename": "voice-message.ogg", "content_type": "audio/ogg", "size": 7, "url": "https://cdn.test/v.ogg"}]
+    w.pages["cdn.test/v.ogg"] = lambda: web.Response(body=b"OGGDATA")
+    calls = lambda: len([h for h in w.hits if h[0] == "api.openai.com"])
+    await w.ask("dis reçu", attachments=audio); assert calls() == 0 and "voice-message.ogg" in w.sql("select files from message where files <> '[]'")[0][0]
+    open(w.dir + "/secrets/openai_key", "w").write("oa-test\n")
+    await w.ask("", attachments=audio); assert calls() == 1
+    await w.ask("contexte"); assert calls() == 1 and "[message vocal transcrit] « dis bonjour vocal »" in w.sent[-1]["content"], w.sent[-1]
+
+@scenario
+async def forums(w):
+    chan = dict(channel="c1", guild="g", mentions=[{"id": ME, "username": "moka"}])
+    async def tell(o, **k): await w.ask(f"<@{ME}> {o}", **{**chan, **k}); return w.sent[-1]["content"]
+    r = await tell('outil voir_forum {"forum":"concerts"}', who="2"); assert "701 : Gojira [Metal]" in r and "Secret" not in r, r
+    for o in ('{"forum":"prive"}', '{"forum":"concerts","post":"801"}'):
+        r = await tell("outil voir_forum " + o, who="2"); assert "Secret" not in r and ("ne vois pas" in r or "pas dans ce forum" in r), r
+    r = await tell('outil publier_forum {"forum":"concerts","titre":"T","texte":"x"}', who="2"); assert "demande une étiquette" in r, r
+    n = len(w.sent); await w.ask(f'<@{ME}> outil publier_forum {{"forum":"concerts","titre":"Mastodon","texte":"Le 3 mars","etiquettes":["metal"]}}', who="2", **chan)
+    m = await w.asked(n); assert "Mastodon" in m["content"] and "Le 3 mars" in m["content"] and not w.forum
+    await w.click(m, 0, who="2"); await w.until(lambda: w.forum, "post"); f = w.forum[0]
+    assert f["name"] == "Mastodon" and f["applied_tags"] == ["71"] and f["message"]["content"] == "Le 3 mars", f
+
+@scenario
+async def message_modifie(w):
+    await w.ask("dis brouillon"); own = w.sent[-1]["id"]
+    await w.ask('outil modifier_message {"texte":"propre"}'); assert w.patched[0][1] == own and w.patched[0][2]["content"] == "propre", w.patched
+    assert w.sql(f"select body from message where discord_id = '{own}'")[0][0] == "propre"
+    await w.ask('outil modifier_message {"texte":"x","lien":"https://discord.com/channels/g/42/555"}'); assert "pas de moi" in w.sent[-1]["content"]
+    n = len(w.sent); await w.ask('outil modifier_message {"texte":"nouveau","lien":"https://discord.com/channels/5/701"}'); m = await w.asked(n)
+    assert len(w.patched) == 1 and "nouveau" in m["content"]
+    await w.ask(f'outil modifier_message {{"texte":"piège","lien":"https://discord.com/channels/5/77/{m["id"]}"}}'); assert "ne se modifie pas" in w.sent[-1]["content"], w.sent[-1]
+    await w.click(m, 0); await w.until(lambda: len(w.patched) == 2, "modification"); assert w.patched[1][:2] == ("701", "701")
 
 @scenario
 async def jeton_de_tour_perime(w):

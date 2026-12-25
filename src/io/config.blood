@@ -37,6 +37,9 @@ pub struct Config {
     /// Publishes every report at once, without asking. Works only when the repository is private.
     pub auto_reports: bool = false
     pub github: str = "https://api.github.com"
+    /// Where recordings are written down, with the secret `openai_key`.
+    pub voice: str = "https://api.openai.com/v1/audio/transcriptions"
+    pub voice_model: str = "whisper-1"
     pub workers: u64 = 3
     pub quota_stop: i64 = 85
     pub mcp: Vec<McpServer> = []
@@ -77,6 +80,8 @@ pub fn read_config(text: str) -> (Config, Vec<str>) {
         else if k == "domains" { c.domains = v }
         else if k == "repo" { c.repo = v }
         else if k == "reports" { c.auto_reports = v == "auto" }
+        else if k == "voice" { c.voice = v }
+        else if k == "voice_model" { c.voice_model = v }
         else if k == "github" { c.github = v }
         else if k == "workers" { c.workers = std.num.clamp(std.num.parse_u64(v) ?? 3, 1, 16) }
         else if k == "quota_stop" { c.quota_stop = std.num.parse_i64(v) ?? 85 }

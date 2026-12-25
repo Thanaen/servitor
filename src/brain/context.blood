@@ -50,12 +50,13 @@ pub fn talk_content(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, now: 
     let past: str = ""
     let fresh: str = ""
     let images: Vec<std.json.Value> = []
-    for m in servitor.store.recent(mut db, t.place.id, upto, 90)? {
-        if m.state != servitor.store.TAKEN { past.push(line_of(tz, m, c.name, "")); continue }
+    for raw in servitor.store.recent(mut db, t.place.id, upto, 90)? {
+        if raw.state != servitor.store.TAKEN { past.push(line_of(tz, raw, c.name, "")); continue }
+        let m = written_voice(mut db, c, raw)?
         let quoted: str = ""
         if !m.reply_to.is_empty() {
             match servitor.store.message_by_discord(mut db, m.reply_to)? {
-                .Some(o) => { quoted = " (répond à ${o.author}${if o.job_id == 0 { "" } else { ", livraison de la tâche ${o.job_id}" }} : « ${servitor.domain.clip(o.body, 300)} »)" }
+                .Some(first) => { let o = written_voice(mut db, c, first)?; quoted = " (répond à ${o.author}${if o.job_id == 0 { "" } else { ", livraison de la tâche ${o.job_id}" }} : « ${servitor.domain.clip(o.body, 300)} »)" }
                 .None => {}
             }
         }

@@ -52,6 +52,15 @@ pub fn edit_message(mut db: bsqlite.Database, discord_id: str, body: str) needs 
     let _ = db.exec_params("UPDATE message SET body = ? WHERE discord_id = ? AND person_id <> 0", [txt(body), txt(discord_id)])?
 }
 
+pub fn set_body(mut db: bsqlite.Database, id: i64, body: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("UPDATE message SET body = ? WHERE id = ?", [txt(body), num(id)])?
+}
+
+/// The Discord number of the last message the bot wrote in a place.
+pub fn last_own_message(mut db: bsqlite.Database, place_id: i64) -> str from {} needs { std.sys.Fs } fails { bsqlite.Error } {
+    text_at(db.query_params("SELECT discord_id FROM message WHERE place_id = ? AND discord_id IS NOT NULL AND person_id = 0 ORDER BY id DESC LIMIT 1", [num(place_id)])?, 0, 0)
+}
+
 /// Forgets a message deleted on Discord, and remembers to forget it again after a restore.
 pub fn delete_message(mut db: bsqlite.Database, discord_id: str, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
     let _ = db.exec_params("DELETE FROM message WHERE discord_id = ?", [txt(discord_id)])?

@@ -272,6 +272,9 @@ pub fn use_tool(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str
         for part in servitor.domain.split_message(text, 1900) { servitor.store.enqueue(mut db, servitor.store.Outgoing { place_id: to, body: part.clone(), nonce: nonce("m") }, now)? }
         return yes("Envoyé.")
     }
+    if name == "voir_forum" { return see_forum(mut db, c, bot, t, args)? }
+    if name == "publier_forum" { return publish_post(mut db, c, bot, t, args)? }
+    if name == "modifier_message" { return rewrite_message(mut db, c, bot, t, args)? }
     if name == "ouvrir_fil" {
         let last = servitor.store.last_message_of(mut db, t.place.id, 0)?
         if !(t.place.kind is .Channel) || last.is_empty() { return no("Un fil s'ouvre seulement dans un salon.") }
