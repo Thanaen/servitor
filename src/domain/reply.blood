@@ -1,0 +1,36 @@
+namespace servitor.domain
+
+/// What the bot knows about a message before any model is called.
+@derive(Copy, Eq, Show)
+pub struct Incoming {
+    pub kind: PlaceKind
+    pub admitted: bool = true
+    pub from_self: bool = false
+    pub from_bot: bool = false
+    pub mentions_me: bool = false
+    pub replies_to_me: bool = false
+    pub addresses_other: bool = false
+    pub thread_is_mine: bool = false
+    pub muted: bool = false
+    pub free_mode: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub enum Decision {
+    /// Not even stored.
+    Ignore
+    /// Kept as context, no answer.
+    Record
+    Reply
+    /// The model may answer or stay silent.
+    MayReply
+}
+
+pub fn decide(m: Incoming) -> Decision {
+    if m.from_self || !m.admitted { return .Ignore }
+    if m.from_bot || m.muted { return .Record }
+    if m.kind is .Dm || m.mentions_me || m.replies_to_me { return .Reply }
+    if m.addresses_other { return .Record }
+    if m.kind is .Thread && m.thread_is_mine { return .Reply }
+    if m.free_mode { .MayReply } else { .Record }
+}

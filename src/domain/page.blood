@@ -1,0 +1,145 @@
+namespace servitor.domain
+
+/// A web page reduced to what a model can read.
+@derive(Eq, Show)
+pub struct Page {
+    pub title: str = ""
+    pub text: str = ""
+    pub links: Vec<WebUrl> = []
+}
+
+priv fn is_block(tag: str) -> bool {
+    for b in ["p", "div", "br", "li", "ul", "ol", "tr", "table", "h1", "h2", "h3", "h4", "h5", "h6", "section", "article", "header", "footer", "blockquote", "pre", "hr", "dt", "dd", "option", "figure", "main", "nav", "form"] {
+        if tag == b { return true }
+    }
+    false
+}
+
+priv fn is_hidden(tag: str) -> bool {
+    tag == "script" || tag == "style" || tag == "noscript" || tag == "svg" || tag == "template" || tag == "iframe" || tag == "head"
+}
+
+priv fn name_end(b: u8) -> bool { b <= ' ' || b == '>' || b == '/' }
+
+/// The end of a tag that starts at `at`, skipping `>` inside quotes.
+priv fn tag_end(s: str, at: u64) -> u64 {
+    let quote: u8 = 0
+    let i = at
+    while i < s.len() {
+        let b = s.byte(i)
+        if quote != 0 {
+            if b == quote { quote = 0 }
+        } else if b == '"' || b == '\'' {
+            quote = b
+        } else if b == '>' {
+            return i
+        }
+        i += 1
+    }
+    s.len()
+}
+
+priv fn attribute(tag: str, name: str) -> Option<str> {
+    let from: u64 = 0
+    loop {
+        let at = std.text.find_fold_from(tag, name, from) catch { NotFound { .. } => { return .None } }
+        from = at + name.len()
+        if at == 0 || !std.text.is_ascii_space(tag.byte(at - 1)) { continue }
+        let i = std.text.skip_bytes(tag, from, { b => std.text.is_ascii_space(b) })
+        if i >= tag.len() || tag.byte(i) != '=' { continue }
+        i = std.text.skip_bytes(tag, i + 1, { b => std.text.is_ascii_space(b) })
+        if i >= tag.len() { return .None }
+        let q = tag.byte(i)
+        if q == '"' || q == '\'' {
+            let end = std.text.skip_bytes(tag, i + 1, { b => b != q })
+            let raw = cut(tag, i + 1, end)
+            return .Some(html.decode_entities(raw))
+        }
+        let end = std.text.skip_bytes(tag, i, { b => b > ' ' })
+        let raw = cut(tag, i, end)
+        return .Some(html.decode_entities(raw))
+    }
+}
+
+priv fn squeeze(line: str) -> str from {} {
+    let words = std.text.Builder.new()
+    for w in line.split(" ") {
+        let t = w.trim()
+        if t.is_empty() { continue }
+        if words.len() > 0 { words.push_str(" ") }
+        words.push_str(t)
+    }
+    std.text.Builder.finish(move words)
+}
+
+/// Collapses runs of blanks, and keeps at most one empty line between blocks.
+priv fn tidy(raw: str) -> str {
+    let out = std.text.Builder.new()
+    let blank = true
+    for line in raw.lines() {
+        let words = squeeze(line)
+        if words.is_empty() {
+            if !blank { out.push_str("\n") }
+            blank = true
+        } else {
+            out.push_str(words)
+            out.push_str("\n")
+            blank = false
+        }
+    }
+    std.text.Builder.finish(move out).trim()
+}
+
+pub fn read_html(src: str, base: WebUrl) -> Page {
+    let out = std.text.Builder.new()
+    let links: Vec<WebUrl> = []
+    let title: str = ""
+    let i: u64 = 0
+    while i < src.len() {
+        let lt = src.find_from("<", i) catch { NotFound { .. } => src.len() }
+        if lt > i { out.push_str(html.decode_entities(cut(src, i, lt).replace("\n", " "))) }
+        if lt >= src.len() { break }
+        if std.text.matches_at(src, lt, "<!--") {
+            let close = src.find_from("-->", lt + 4) catch { NotFound { .. } => src.len() }
+            i = std.num.min(close + 3, src.len())
+            continue
+        }
+        let end = tag_end(src, lt)
+        let closing = lt + 1 < src.len() && src.byte(lt + 1) == '/'
+        let start = if closing { lt + 2 } else { lt + 1 }
+        let stop = std.text.skip_bytes(src, std.num.min(start, src.len()), { b => !name_end(b) })
+        let tag = std.text.ascii_lower_str(cut(src, std.num.min(start, stop), stop))
+        i = std.num.min(end + 1, src.len())
+        if tag == "title" && !closing {
+            let close = std.text.find_fold_from(src, "</title", i) catch { NotFound { .. } => i }
+            title = squeeze(html.decode_entities(cut(src, i, close)).replace("\n", " "))
+            i = close
+            continue
+        }
+        if is_hidden(tag) && !closing && tag != "head" && !(end > 0 && src.byte(end - 1) == '/') {
+            i = std.text.find_fold_from(src, "</$tag", i) catch { NotFound { .. } => src.len() }
+            continue
+        }
+        if is_block(tag) { out.push_str("\n") }
+        if closing { continue }
+        if tag == "li" { out.push_str("- ") }
+        if tag == "td" || tag == "th" { out.push_str(" | ") }
+        if tag == "h1" || tag == "h2" || tag == "h3" { out.push_str("# ") }
+        if tag == "a" {
+            if attribute(src[lt..end], "href") is .Some(href) {
+                let u = try base.join(href)
+                if u is .Ok(good) {
+                    if good.key != base.key && links.len() < 400 {
+                        let known = links.find_index({ l => l.key == good.key })
+                        let n = if known is .Some(k) { k } else {
+                            links.push(good.clone())
+                            links.len() - 1
+                        }
+                        out.push_str("[${n + 1}] ")
+                    }
+                }
+            }
+        }
+    }
+    Page { title, text: tidy(std.text.Builder.finish(move out)), links }
+}

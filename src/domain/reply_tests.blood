@@ -1,0 +1,25 @@
+namespace servitor.domain
+
+test "a DM and a mention get an answer" {
+    assert decide(Incoming { kind: .Dm }) == .Reply
+    assert decide(Incoming { kind: .Channel, mentions_me: true }) == .Reply
+    assert decide(Incoming { kind: .Channel, replies_to_me: true }) == .Reply
+}
+
+test "a joke between friends stays unanswered" {
+    assert decide(Incoming { kind: .Channel }) == .Record
+    assert decide(Incoming { kind: .Thread }) == .Record
+    assert decide(Incoming { kind: .Channel, addresses_other: true, free_mode: true }) == .Record
+}
+
+test "my thread answers unless someone else is addressed" {
+    assert decide(Incoming { kind: .Thread, thread_is_mine: true }) == .Reply
+    assert decide(Incoming { kind: .Thread, thread_is_mine: true, addresses_other: true }) == .Record
+}
+
+test "bots, strangers and mute never trigger a turn" {
+    assert decide(Incoming { kind: .Dm, from_self: true }) == .Ignore
+    assert decide(Incoming { kind: .Dm, admitted: false }) == .Ignore
+    assert decide(Incoming { kind: .Channel, from_bot: true, mentions_me: true }) == .Record
+    assert decide(Incoming { kind: .Dm, muted: true }) == .Record
+}

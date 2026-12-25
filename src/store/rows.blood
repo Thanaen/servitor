@@ -1,0 +1,30 @@
+namespace servitor.store
+
+priv fn txt(s: str) -> bsqlite.OwnedVal { bsqlite.OwnedVal.text(s) }
+
+priv fn num(n: i64) -> bsqlite.OwnedVal { .Int(n) }
+
+priv fn flag(b: bool) -> bsqlite.OwnedVal { .Int(if b { 1 } else { 0 }) }
+
+/// Text of a cell, `""` for NULL or a missing row.
+priv fn text_at(r: bsqlite.RowSet, row: u64, col: u64) -> str from {} {
+    match r.cell(row, col) {
+        .Some(v) => match v { .Text(b) => std.text.from_utf8_lossy(b), .Int(n) => "$n", _ => "" },
+        .None => "",
+    }
+}
+
+priv fn int_at(r: bsqlite.RowSet, row: u64, col: u64) -> i64 {
+    match r.cell(row, col) {
+        .Some(v) => match v { .Int(n) => n, _ => 0 },
+        .None => 0,
+    }
+}
+
+pub fn get_meta(mut db: bsqlite.Database, key: str) -> str from {} needs { std.sys.Fs } fails { bsqlite.Error } {
+    text_at(db.query_params("SELECT value FROM meta WHERE key = ?", [txt(key)])?, 0, 0)
+}
+
+pub fn set_meta(mut db: bsqlite.Database, key: str, value: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", [txt(key), txt(value)])?
+}

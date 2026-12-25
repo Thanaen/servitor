@@ -1,0 +1,95 @@
+namespace servitor.domain
+
+pub const DISCORD_LIMIT: u64 = 2000
+
+pub fn char_count(s: str) -> u64 {
+    let n: u64 = 0
+    for _c in s.chars() { n += 1 }
+    n
+}
+
+/// The longest prefix of `s` with at most `max` characters, as a byte length.
+priv fn prefix_bytes(s: str, max: u64) -> u64 {
+    if s.len() <= max { return s.len() }
+    let lo: u64 = 0
+    let count: u64 = 0
+    while lo < s.len() && count < max {
+        lo += 1
+        while lo < s.len() && !s.is_char_boundary(lo) { lo += 1 }
+        count += 1
+    }
+    lo
+}
+
+pub fn clip(s: str, max: u64) -> str {
+    let end = prefix_bytes(s, max)
+    if end >= s.len() { return s.clone() }
+    let keep = prefix_bytes(s, if max > 1 { max - 1 } else { 0 })
+    "${s[0..keep]}…"
+}
+
+/// Cuts a long answer into Discord messages on line breaks, reopening code fences across cuts.
+pub fn split_message(text: str, limit: u64) -> Vec<str> requires limit >= 40 {
+    let out: Vec<str> = []
+    let body = text.trim()
+    if body.is_empty() { return out }
+    let cur: str = ""
+    let cur_n: u64 = 0
+    let fence: str = ""
+    for line in body.lines() {
+        let rest: str = line.clone()
+        loop {
+            let reserve: u64 = if fence.is_empty() { 0 } else { 4 }
+            let n = char_count(rest)
+            let sep: u64 = if cur.is_empty() { 0 } else { 1 }
+            if cur_n + sep + n + reserve <= limit - 4 {
+                if sep == 1 { cur.push("\n") }
+                cur.push(rest)
+                cur_n += sep + n
+                break
+            }
+            if !cur.trim().is_empty() && cur != fence {
+                if !fence.is_empty() { cur.push("\n```") }
+                out.push(cur.clone())
+                cur = fence.clone()
+                cur_n = char_count(fence)
+                continue
+            }
+            let room = limit - 4 - reserve - cur_n - sep
+            let cut = prefix_bytes(rest, room)
+            let head: view str = rest[0..cut]
+            let at = last_space(head)
+            let end = if at > cut / 2 { at } else { cut }
+            if sep == 1 { cur.push("\n") }
+            cur.push(rest[0..end])
+            if !fence.is_empty() { cur.push("\n```") }
+            out.push(cur.clone())
+            cur = fence.clone()
+            cur_n = char_count(fence)
+            rest = rest[end..].trim()
+            if rest.is_empty() { break }
+        }
+        let t = line.trim()
+        if t.starts_with("```") {
+            fence = if fence.is_empty() { clip(t, 20) } else { "" }
+        }
+    }
+    if !cur.trim().is_empty() && cur != fence {
+        out.push(cur.clone())
+    } else if fence.is_empty() && !cur.trim().is_empty() {
+        out.push(cur.clone())
+    }
+    out
+}
+
+priv fn last_space(s: str) -> u64 {
+    let i = s.len()
+    while i > 0 {
+        i -= 1
+        if s.byte(i) == ' ' { return i }
+    }
+    0
+}
+
+/// An owned copy of `s[from..to]`, for text that must outlive `s`.
+pub fn cut(s: str, from: u64, to: u64) -> str from {} { s[from..to].clone() }

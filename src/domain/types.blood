@@ -1,0 +1,35 @@
+namespace servitor.domain
+
+@derive(Copy, Eq, Show)
+pub enum PlaceKind { Dm, Channel, Thread }
+
+pub fn PlaceKind.tag(k: PlaceKind) -> str {
+    match k { .Dm => "dm", .Channel => "channel", .Thread => "thread" }
+}
+
+pub fn PlaceKind.of_tag(s: str) -> PlaceKind {
+    if s == "dm" { .Dm } else if s == "thread" { .Thread } else { .Channel }
+}
+
+/// A conversation: one DM, one channel or one thread. It is the unit of context, memory and rights.
+@derive(Eq, Show)
+pub struct Place {
+    pub id: i64
+    pub kind: PlaceKind
+    pub discord_id: str
+    pub guild_id: str = ""
+    pub parent_id: i64 = 0
+    pub name: str = ""
+    pub mine: bool = false
+    pub free_mode: bool = false
+    pub muted_until: i64 = 0
+}
+
+@derive(Eq, Show)
+pub struct Person {
+    pub id: i64
+    pub discord_id: str
+    pub name: str
+    pub tz: str = "Europe/Paris"
+    pub is_bot: bool = false
+}

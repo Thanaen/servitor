@@ -1,0 +1,59 @@
+namespace servitor.store
+
+
+pub const SCHEMA_VERSION: i64 = 1
+
+priv fn schema_v1() -> Vec<str> {
+    [
+        "CREATE TABLE person(id INTEGER PRIMARY KEY, discord_id TEXT NOT NULL UNIQUE, name TEXT NOT NULL, tz TEXT NOT NULL DEFAULT 'Europe/Paris', is_bot INTEGER NOT NULL DEFAULT 0, last_seen INTEGER NOT NULL DEFAULT 0) STRICT",
+        "CREATE TABLE place(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, discord_id TEXT NOT NULL UNIQUE, guild_id TEXT NOT NULL DEFAULT '', parent_id INTEGER NOT NULL DEFAULT 0, name TEXT NOT NULL DEFAULT '', mine INTEGER NOT NULL DEFAULT 0, free_mode INTEGER NOT NULL DEFAULT 0, muted_until INTEGER NOT NULL DEFAULT 0, persona TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL DEFAULT '', summary_upto INTEGER NOT NULL DEFAULT 0) STRICT",
+        "CREATE TABLE member(place_id INTEGER NOT NULL, person_id INTEGER NOT NULL, last_seen INTEGER NOT NULL, PRIMARY KEY(place_id, person_id)) STRICT",
+        "CREATE TABLE message(id INTEGER PRIMARY KEY, place_id INTEGER NOT NULL, person_id INTEGER NOT NULL, discord_id TEXT UNIQUE, author TEXT NOT NULL, body TEXT NOT NULL, files TEXT NOT NULL DEFAULT '[]', reply_to TEXT NOT NULL DEFAULT '', job_id INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL, at INTEGER NOT NULL) STRICT",
+        "CREATE INDEX message_place ON message(place_id, id)",
+        "CREATE INDEX message_state ON message(state)",
+        "CREATE VIRTUAL TABLE message_fts USING fts5(body, content='message', content_rowid='id', tokenize='unicode61 remove_diacritics 2')",
+        "CREATE TRIGGER message_ai AFTER INSERT ON message BEGIN INSERT INTO message_fts(rowid, body) VALUES (new.id, new.body); END",
+        "CREATE TRIGGER message_ad AFTER DELETE ON message BEGIN INSERT INTO message_fts(message_fts, rowid, body) VALUES ('delete', old.id, old.body); END",
+        "CREATE TRIGGER message_au AFTER UPDATE OF body ON message BEGIN INSERT INTO message_fts(message_fts, rowid, body) VALUES ('delete', old.id, old.body); INSERT INTO message_fts(rowid, body) VALUES (new.id, new.body); END",
+        "CREATE TABLE turn(id INTEGER PRIMARY KEY, place_id INTEGER NOT NULL, person_id INTEGER NOT NULL, job_run_id INTEGER NOT NULL DEFAULT 0, token TEXT NOT NULL UNIQUE, model TEXT NOT NULL, state TEXT NOT NULL, error TEXT NOT NULL DEFAULT '', tokens_in INTEGER NOT NULL DEFAULT 0, tokens_out INTEGER NOT NULL DEFAULT 0, started INTEGER NOT NULL, ended INTEGER NOT NULL DEFAULT 0) STRICT",
+        "CREATE TABLE tool_call(id INTEGER PRIMARY KEY, turn_id INTEGER NOT NULL, tool TEXT NOT NULL, args TEXT NOT NULL, ok INTEGER NOT NULL, result TEXT NOT NULL, at INTEGER NOT NULL, ms INTEGER NOT NULL) STRICT",
+        "CREATE INDEX tool_call_turn ON tool_call(turn_id)",
+        "CREATE TABLE memory(id INTEGER PRIMARY KEY, place_id INTEGER NOT NULL, guild_id TEXT NOT NULL DEFAULT '', person_id INTEGER NOT NULL, about TEXT NOT NULL DEFAULT '', scope TEXT NOT NULL, body TEXT NOT NULL, trust INTEGER NOT NULL DEFAULT 50, source TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'actif', created INTEGER NOT NULL, updated INTEGER NOT NULL) STRICT",
+        "CREATE VIRTUAL TABLE memory_fts USING fts5(about, body, content='memory', content_rowid='id', tokenize='unicode61 remove_diacritics 2')",
+        "CREATE TRIGGER memory_ai AFTER INSERT ON memory BEGIN INSERT INTO memory_fts(rowid, about, body) VALUES (new.id, new.about, new.body); END",
+        "CREATE TRIGGER memory_ad AFTER DELETE ON memory BEGIN INSERT INTO memory_fts(memory_fts, rowid, about, body) VALUES ('delete', old.id, old.about, old.body); END",
+        "CREATE TRIGGER memory_au AFTER UPDATE OF about, body ON memory BEGIN INSERT INTO memory_fts(memory_fts, rowid, about, body) VALUES ('delete', old.id, old.about, old.body); INSERT INTO memory_fts(rowid, about, body) VALUES (new.id, new.about, new.body); END",
+        "CREATE TABLE job(id INTEGER PRIMARY KEY, place_id INTEGER NOT NULL, person_id INTEGER NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, payload TEXT NOT NULL, script TEXT NOT NULL DEFAULT '', cron TEXT NOT NULL DEFAULT '', tz TEXT NOT NULL, next_at INTEGER NOT NULL, grace INTEGER NOT NULL DEFAULT 3600, urgent INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL, fails INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL) STRICT",
+        "CREATE INDEX job_next ON job(state, next_at)",
+        "CREATE TABLE job_run(id INTEGER PRIMARY KEY, job_id INTEGER NOT NULL, due INTEGER NOT NULL, state TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', started INTEGER NOT NULL, ended INTEGER NOT NULL DEFAULT 0, UNIQUE(job_id, due)) STRICT",
+        "CREATE TABLE outbox(id INTEGER PRIMARY KEY, place_id INTEGER NOT NULL, body TEXT NOT NULL, reply_to TEXT NOT NULL DEFAULT '', buttons TEXT NOT NULL DEFAULT '', file_name TEXT NOT NULL DEFAULT '', file BLOB, job_id INTEGER NOT NULL DEFAULT 0, job_run_id INTEGER NOT NULL DEFAULT 0, approval_id INTEGER NOT NULL DEFAULT 0, remember INTEGER NOT NULL DEFAULT 1, nonce TEXT NOT NULL UNIQUE, state TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 0, next_try INTEGER NOT NULL DEFAULT 0, discord_id TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL) STRICT",
+        "CREATE INDEX outbox_state ON outbox(state, id)",
+        "CREATE TABLE approval(id INTEGER PRIMARY KEY, place_id INTEGER NOT NULL, person_id INTEGER NOT NULL, by_owner INTEGER NOT NULL, action TEXT NOT NULL, args TEXT NOT NULL, summary TEXT NOT NULL, state TEXT NOT NULL, decided_by INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, expires INTEGER NOT NULL) STRICT",
+        "CREATE TABLE allowed(place_id INTEGER NOT NULL, what TEXT NOT NULL, person_id INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(place_id, what)) STRICT",
+        "CREATE TABLE seen_url(place_id INTEGER NOT NULL, key TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(place_id, key)) STRICT",
+        "CREATE TABLE tombstone(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, ref TEXT NOT NULL, at INTEGER NOT NULL) STRICT",
+        "CREATE TABLE feedback(id INTEGER PRIMARY KEY, sig TEXT NOT NULL UNIQUE, title TEXT NOT NULL, body TEXT NOT NULL, grave INTEGER NOT NULL DEFAULT 0, seen INTEGER NOT NULL DEFAULT 1, state TEXT NOT NULL DEFAULT 'nouveau', issue TEXT NOT NULL DEFAULT '', first INTEGER NOT NULL, last INTEGER NOT NULL) STRICT",
+        "CREATE TABLE skill(id INTEGER PRIMARY KEY, place_id INTEGER NOT NULL, name TEXT NOT NULL, about TEXT NOT NULL, body TEXT NOT NULL, updated INTEGER NOT NULL, UNIQUE(place_id, name)) STRICT",
+        "CREATE TABLE quota(name TEXT PRIMARY KEY, used REAL NOT NULL, resets INTEGER NOT NULL, at INTEGER NOT NULL) STRICT",
+    ]
+}
+
+/// Opens the database, creating or upgrading it.
+pub fn open(path: str) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    errdefer bsqlite.Database.close(move db)
+    prepare(mut db)?
+    db
+}
+
+pub fn prepare(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    db.set_busy_timeout(std.time.seconds(5))
+    let _ = db.exec("PRAGMA journal_mode=WAL")?
+    let _ = db.exec("CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT")?
+    if get_meta(mut db, "schema")? == "" {
+        db.transaction_immediate { mut d =>
+            for sql in schema_v1() { let _ = d.exec(sql)? }
+            set_meta(mut d, "schema", "1")?
+        }?
+    }
+}

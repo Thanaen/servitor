@@ -1,0 +1,93 @@
+namespace servitor.domain
+
+/// A web address the bot may fetch, plus the key used to remember that it was seen.
+@derive(Eq, Show)
+pub struct WebUrl {
+    pub text: str
+    pub host: str
+    pub https: bool
+    /// Path and query as sent to the server.
+    pub target: str
+    /// Scheme and fragment do not count: `http://a/b#c` and `https://a/b` are the same page.
+    pub key: str
+}
+
+@derive(Copy, Eq, Show)
+pub struct BadUrl { pub reason: BadUrlReason }
+
+@derive(Copy, Eq, Show)
+pub enum BadUrlReason { Malformed, Scheme, Credentials, Port, Host }
+
+pub fn WebUrl.parse(raw: str) -> WebUrl fails { BadUrl } {
+    let u = std.url.parse(raw.trim()) catch { _ => fail BadUrl { reason: .Malformed } }
+    WebUrl.of(u)?
+}
+
+/// Resolves a link or a redirect target against the page it came from.
+pub fn WebUrl.join(base: WebUrl, link: str) -> WebUrl fails { BadUrl } {
+    let u = std.url.resolve(base.text, link.trim()) catch { _ => fail BadUrl { reason: .Malformed } }
+    WebUrl.of(u)?
+}
+
+priv fn WebUrl.of(u: std.url.Url) -> WebUrl fails { BadUrl } {
+    let https = u.scheme == "https"
+    if !https && u.scheme != "http" { fail BadUrl { reason: .Scheme } }
+    if !u.userinfo.is_empty() { fail BadUrl { reason: .Credentials } }
+    if u.port is .Some(_) { fail BadUrl { reason: .Port } }
+    let host = std.text.trim_bytes(u.host, { b => b == '.' })
+    if !host.contains(".") || host.starts_with("[") || is_private_name(host) || is_ipv4(host) {
+        fail BadUrl { reason: .Host }
+    }
+    let target: str = if u.path.is_empty() { "/" } else { u.path.clone() }
+    if u.query is .Some(q) { target.push("?$q") }
+    let text = "${u.scheme}://$host$target"
+    WebUrl { key: "$host$target", text, host, https, target }
+}
+
+priv fn is_private_name(h: str) -> bool {
+    h.ends_with(".local") || h.ends_with(".internal") || h.ends_with(".lan") || h.ends_with(".home") || h.ends_with(".localhost") || h.ends_with(".arpa")
+}
+
+priv fn is_ipv4(h: str) -> bool {
+    for i in 0..h.len() {
+        let b = h.byte(i)
+        if !(b == '.' || (b >= '0' && b <= '9')) { return false }
+    }
+    true
+}
+
+priv fn ends_url(b: u8) -> bool {
+    b <= ' ' || b == '<' || b == '>' || b == '"' || b == '`' || b == '\\' || b == '|' || b == '^' || b == '{' || b == '}'
+}
+
+/// Every web address written in a text, in order, without trailing punctuation.
+pub fn find_urls(text: str) -> Vec<WebUrl> {
+    let out: Vec<WebUrl> = []
+    let from: u64 = 0
+    loop {
+        let at = text.find_from("http", from) catch { NotFound { .. } => { return out } }
+        from = at + 4
+        if !(std.text.matches_at(text, at, "http://") || std.text.matches_at(text, at, "https://")) { continue }
+        let end = std.text.skip_bytes(text, at, { b => !ends_url(b) })
+        let opens: u64 = 0
+        let closes: u64 = 0
+        for i in at..end {
+            if text.byte(i) == '(' { opens += 1 }
+            if text.byte(i) == ')' { closes += 1 }
+        }
+        while end > at {
+            let b = text.byte(end - 1)
+            if b == ')' && closes > opens {
+                closes -= 1
+                end -= 1
+            } else if b == '.' || b == ',' || b == ';' || b == ':' || b == '!' || b == '?' || b == '\'' || b == '*' || b == ']' || b == '_' {
+                end -= 1
+            } else {
+                break
+            }
+        }
+        let u = try WebUrl.parse(text[at..text.floor_char_boundary(end)])
+        if u is .Ok(good) { out.push(good.clone()) }
+        from = std.num.max(end, from)
+    }
+}

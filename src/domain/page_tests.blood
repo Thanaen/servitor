@@ -1,0 +1,38 @@
+namespace servitor.domain
+
+test "addresses are found and trimmed" {
+    let u = find_urls("voir (https://fr.wikipedia.org/wiki/Moka_(ville)), et http://Exemple.fr/a?b=1#c. Fin ftp://x.y https://localhost/ https://10.0.0.1/ httpx")
+    assert u.len() == 2
+    assert u[0].text == "https://fr.wikipedia.org/wiki/Moka_(ville)"
+    assert u[1].key == "exemple.fr/a?b=1"
+}
+
+test "dangerous addresses are refused" {
+    for bad in ["file:///etc/passwd", "https://user:pw@site.fr/", "https://site.fr:8443/", "http://[::1]/", "http://127.0.0.1/", "http://0x7f.1/", "http://srv.local/", "nimporte quoi"] {
+        assert (try WebUrl.parse(bad)).is_err()
+    }
+}
+
+test "a redirect is resolved against its page" {
+    let b = WebUrl.parse("https://site.fr/a/b?x=1")?
+    assert b.join("../c")?.text == "https://site.fr/c"
+    assert b.join("//autre.fr/z")?.host == "autre.fr"
+}
+
+test "a page becomes readable text" {
+    let b = WebUrl.parse("https://site.fr/")?
+    let p = read_html("<html><head><title>Caf&eacute;\n du coin</title><style>p{}</style></head><body><script>alert('<p>')</script><h1>Menu</h1><p>Un   <b>moka</b> &amp; un <a href=\"/carte?a=1&amp;b=2\">th&eacute;</a></p><!-- <a href='/cache'>x</a> --><ul><li>un<li>deux</ul></body></html>", b)
+    assert p.title == "Café du coin"
+    assert p.text == "# Menu\n\nUn moka & un [1] thé\n\n- un\n- deux"
+    assert p.links.len() == 1
+    assert p.links[0].text == "https://site.fr/carte?a=1&b=2"
+}
+
+test "broken html never traps" (seed: u64, mut t: std.Tape) {
+    let bits: Vec<str> = ["<", ">", "</", "<a href=", "\"", "'", "<!--", "-->", "<script>", "<title>", "é", "&am", "&#x", " ", "\n", "/", "<li>", "x"]
+    let s: str = ""
+    for _i in 0..t.pick(40) { s.push(bits[t.pick(bits.len())]) }
+    let _ = seed
+    let p = read_html(s, WebUrl.parse("https://site.fr/")?)
+    assert p.text.len() <= s.len() * 8 + 8
+}

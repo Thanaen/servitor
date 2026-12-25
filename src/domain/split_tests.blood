@@ -1,0 +1,45 @@
+namespace servitor.domain
+
+test "a short answer stays whole" {
+    assert split_message("bonjour", 2000) == ["bonjour"]
+    assert split_message("  \n ", 2000).len() == 0
+}
+
+test "every piece fits and no word is lost" {
+    let text: str = ""
+    for i in 0u64..900 { text.push("mot$i é ") }
+    let parts = split_message(text, 200)
+    let words: u64 = 0
+    for p in parts {
+        assert char_count(p) <= 200
+        for w in p.split(" ") { if w.starts_with("mot") { words += 1 } }
+    }
+    assert words == 900
+}
+
+test "a cut code block is closed and reopened" {
+    let text: str = "avant\n```py\n"
+    for i in 0u64..60 { text.push("ligne $i\n") }
+    text.push("```\naprès")
+    let parts = split_message(text, 200)
+    assert parts.len() > 2
+    for p in parts {
+        assert char_count(p) <= 200
+        let fences: u64 = 0
+        for l in p.lines() { if l.starts_with("```") { fences += 1 } }
+        assert fences % 2 == 0
+    }
+    assert parts[1].starts_with("```py")
+    assert parts[parts.len() - 1].ends_with("après")
+}
+
+test "a single huge line is cut" {
+    let text: str = ""
+    for _i in 0u64..5000 { text.push("é") }
+    let total: u64 = 0
+    for p in split_message(text, 2000) {
+        assert char_count(p) <= 2000
+        total += char_count(p)
+    }
+    assert total == 5000
+}

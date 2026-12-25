@@ -1,0 +1,13 @@
+namespace servitor.store
+
+test "the schema is created once" {
+    provide { std.sys.Host } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        prepare(mut db)?
+        set_meta(mut db, "x", "é")?
+        prepare(mut db)?
+        assert get_meta(mut db, "x")? == "é"
+        assert get_meta(mut db, "schema")? == "1"
+    }
+}
