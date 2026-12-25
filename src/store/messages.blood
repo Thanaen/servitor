@@ -120,3 +120,23 @@ pub fn search_messages(mut db: bsqlite.Database, p: servitor.domain.Place, words
     messages_of(db.query_params("SELECT m.id, m.place_id, m.person_id, coalesce(m.discord_id, ''), m.author, m.body, m.files, m.reply_to, m.job_id, m.state, m.at FROM message_fts JOIN message m ON m.id = message_fts.rowid WHERE message_fts MATCH ? AND (m.place_id = ? OR m.place_id = ?) ORDER BY m.id DESC LIMIT ?",
         [txt(q), num(p.id), num(parent), num(limit)])?)
 }
+
+/// For each place heard at least once: its Discord id, its last message and its server.
+pub fn last_heard(mut db: bsqlite.Database) -> Vec<(str, str, str)> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let r = db.query("SELECT p.discord_id, p.guild_id, max(m.id) FROM message m JOIN place p ON p.id = m.place_id WHERE m.discord_id IS NOT NULL GROUP BY p.id")?
+    let out: Vec<(str, str, str)> = []
+    for i in 0..r.len() {
+        let last = text_at(db.query_params("SELECT discord_id FROM message WHERE id = ?", [num(int_at(r, i, 2))])?, 0, 0)
+        out.push((text_at(r, i, 0), last, text_at(r, i, 1)))
+    }
+    out
+}
+
+/// Erases our copy of a conversation. The last Discord id is kept so it is not read again.
+pub fn wipe_history(mut db: bsqlite.Database, place_id: i64, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    db.transaction_immediate { mut d =>
+        let _ = d.exec_params("INSERT INTO tombstone(kind, ref, at) SELECT 'message', discord_id, ? FROM message WHERE place_id = ? AND discord_id IS NOT NULL", [num(now), num(place_id)])?
+        let _ = d.exec_params("DELETE FROM message WHERE place_id = ?", [num(place_id)])?
+        set_summary(mut d, place_id, "", 0)?
+    }?
+}

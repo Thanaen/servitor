@@ -1,0 +1,47 @@
+namespace servitor.app
+
+priv const ME: str = "900"
+
+priv fn said(id: str, channel: str, guild: str, body: str, more: str = "") -> std.json.Value {
+    let mention = if body.contains("<@900>") { r#"{"id":"900","username":"servitor"}"# } else { "" }
+    jparse("{\"id\":\"$id\",\"type\":0,\"channel_id\":\"$channel\",${if guild.is_empty() { "" } else { "\"guild_id\":\"$guild\"," }}\"content\":${js(body).encode()},\"author\":{\"id\":\"7\",\"username\":\"lea\",\"global_name\":\"Léa\"},\"mentions\":[$mention],\"attachments\":[]$more}")
+}
+
+test "messages are answered or only kept, as the rules say" {
+    provide { std.sys.Host } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        servitor.store.prepare(mut db)?
+        let c = Config { owner: "1", name: "Moka" }
+        learn_guild(mut db, jparse(r#"{"id":"g","channels":[{"id":"c1","type":0,"name":"salon"},{"id":"v","type":4}],"threads":[{"id":"t1","type":11,"name":"fil","parent_id":"c1","owner_id":"900"},{"id":"t2","type":11,"name":"autre","parent_id":"c1","owner_id":"5"}]}"#), ME)?
+        assert servitor.store.place_by_discord(mut db, "v")? is .None
+        assert hear(mut db, c, ME, said("1", "dm", "", "salut"), 10)? == .ToAnswer
+        assert hear(mut db, c, ME, said("1", "dm", "", "salut"), 10)? == .Nothing
+        assert hear(mut db, c, ME, said("2", "c1", "g", "blague entre nous"), 10)? == .Nothing
+        assert hear(mut db, c, ME, said("3", "c1", "g", "<@900> tranche : pizza ou sushi ?"), 10)? == .ToAnswer
+        assert hear(mut db, c, ME, said("4", "t1", "g", "et donc ?"), 10)? == .ToAnswer
+        assert hear(mut db, c, ME, said("5", "t2", "g", "et donc ?"), 10)? == .Nothing
+        assert hear(mut db, c, ME, said("6", "t1", "g", "<@5> tu viens ?"), 10)? == .Nothing
+        assert hear(mut db, c, ME, said("7", "c1", "g", "je réponds", r#","message_reference":{"message_id":"3"},"referenced_message":{"author":{"id":"900"}}"#), 10)? == .ToAnswer
+        // The mention is readable and the place is known.
+        let m = servitor.store.message_by_discord(mut db, "3")? ?? servitor.store.Message { place_id: 0, author: "", body: "", at: 0 }
+        assert m.body == "@Moka tranche : pizza ou sushi ?" && m.author == "Léa" && m.state == servitor.store.WAITING
+        // `chut` silences the thread, a mention wakes the bot.
+        assert hear(mut db, c, ME, said("8", "t1", "g", "chut"), 10)? is .Hush(_)
+        assert hear(mut db, c, ME, said("9", "t1", "g", "encore"), 11)? == .Nothing
+        assert hear(mut db, c, ME, said("10", "t1", "g", "<@900> reviens"), 12)? == .ToAnswer
+        assert hear(mut db, c, ME, said("11", "t1", "g", "encore"), 13)? == .ToAnswer
+        assert hear(mut db, c, ME, said("12", "t1", "g", "Stop !"), 14)? is .Stop(_)
+        // Found long after: kept, not answered.
+        assert hear(mut db, c, ME, said("13", "dm", "", "vieux", r#","timestamp":"2026-12-20T10:00:00.000000+00:00""#), 1_798_218_000)? == .Nothing
+        // A server that is not admitted does not exist.
+        assert hear(mut db, Config { guilds: ["autre"], ..c }, ME, said("14", "c1", "g", "<@900> ?"), 15)? == .Nothing
+        assert servitor.store.message_by_discord(mut db, "14")? is .None
+    }
+}
+
+test "a message can notify people but never everyone" {
+    let v = jparse(message_json(servitor.store.Outgoing { place_id: 1, body: "@everyone é\"", nonce: "n", reply_to: "5" }, true))
+    assert jtext(v, "allowed_mentions.parse.0") == "users" && !jhas(v, "allowed_mentions.parse.1")
+    assert jtext(v, "content") == "@everyone é\"" && jint(v, "flags") == 4 && jtext(v, "message_reference.message_id") == "5" && jbool(v, "enforce_nonce")
+}

@@ -1,4 +1,4 @@
-namespace servitor.io
+namespace servitor.app
 
 @derive(Eq, Show)
 pub struct Reply {
@@ -48,7 +48,6 @@ pub fn call(c: Config, method: http.Method, url: str, headers: Vec<(str, str)>, 
             body: got.body.clone(),
         }
     } catch {
-        http.InvalidHeader { .. } => fail WebFail { why: "en-tête refusé" }
         http.ClientError.Response { status, .. } => fail WebFail { why: "réponse illisible ($status)" }
         _ => fail WebFail { why: "$host ne répond pas" }
     }

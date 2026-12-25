@@ -1,0 +1,103 @@
+namespace servitor.app
+
+
+/// Records a channel or a thread as Discord describes it. Returns its place, or 0 for a kind the bot does not serve.
+pub fn learn_channel(mut db: bsqlite.Database, ch: std.json.Value, guild: str, me: str) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let t = jint(ch, "type")
+    let thread = t == 10 || t == 11 || t == 12
+    let kind: servitor.domain.PlaceKind = if t == 1 { .Dm } else if thread { .Thread } else { .Channel }
+    if t != 0 && t != 1 && t != 2 && t != 5 && !thread { return 0 }
+    let g = if jtext(ch, "guild_id").is_empty() { guild.clone() } else { jtext(ch, "guild_id") }
+    let parent: i64 = if thread && jhas(ch, "parent_id") {
+        servitor.store.upsert_place(mut db, servitor.domain.Place { id: 0, kind: .Channel, discord_id: jtext(ch, "parent_id"), guild_id: g.clone() })?
+    } else { 0 }
+    servitor.store.upsert_place(mut db, servitor.domain.Place { id: 0, kind, discord_id: jtext(ch, "id"), guild_id: g, parent_id: parent, name: jtext(ch, "name"), mine: thread && jtext(ch, "owner_id") == me })?
+}
+
+pub fn learn_guild(mut db: bsqlite.Database, g: std.json.Value, me: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    for ch in jitems(g, "channels") { let _ = learn_channel(mut db, ch, jtext(g, "id"), me)? }
+    for ch in jitems(g, "threads") { let _ = learn_channel(mut db, ch, jtext(g, "id"), me)? }
+}
+
+/// `<@123>` becomes `@Léa`, and the mention of the bot becomes its name.
+pub fn readable(body: str, d: std.json.Value, me: str, my_name: str) -> str {
+    let out = body.clone()
+    for u in jitems(d, "mentions") {
+        let id = jtext(u, "id")
+        let name = if id == me { my_name.clone() } else if jhas(u, "member.nick") { jtext(u, "member.nick") } else if jhas(u, "global_name") { jtext(u, "global_name") } else { jtext(u, "username") }
+        out = std.text.replace(std.text.replace(out, "<@$id>", "@$name"), "<@!$id>", "@$name")
+    }
+    std.text.trim(out)
+}
+
+priv fn files_json(d: std.json.Value) -> str {
+    let out: Vec<std.json.Value> = []
+    for a in jitems(d, "attachments") {
+        out.push(jobj([("name", js(jtext(a, "filename"))), ("type", js(jtext(a, "content_type"))), ("size", jn(jint(a, "size"))), ("url", js(jtext(a, "url")))]))
+    }
+    jlist(out).encode()
+}
+
+/// What a message received from Discord leads to.
+@derive(Eq, Show)
+pub enum Heard {
+    Nothing
+    /// Stored, and a worker will answer it.
+    ToAnswer
+    /// `stop`: the running turn of this place was asked to stop.
+    Stop(i64)
+    /// `chut`: silent here for a while.
+    Hush(i64)
+}
+
+/// Stores a message and decides, without any model, whether the bot answers.
+pub fn hear(mut db: bsqlite.Database, c: Config, me: str, d: std.json.Value, now: i64) -> Heard needs { std.sys.Fs } fails { bsqlite.Error } {
+    let t = jint(d, "type")
+    if t != 0 && t != 19 { return .Nothing }
+    let author = jtext(d, "author.id")
+    let guild = jtext(d, "guild_id")
+    let known = servitor.store.place_by_discord(mut db, jtext(d, "channel_id"))?
+    let place_id: i64 = match known {
+        .Some(p) => p.id,
+        // Direct messages carry no guild, and Discord does not always announce their channel.
+        .None => servitor.store.upsert_place(mut db, servitor.domain.Place { id: 0, kind: if guild.is_empty() { .Dm } else { .Channel }, discord_id: jtext(d, "channel_id"), guild_id: guild.clone() })?,
+    }
+    let p = servitor.store.place(mut db, place_id)? ?? servitor.domain.Place { id: place_id, kind: .Channel, discord_id: "" }
+    let mentions_me = false
+    for u in jitems(d, "mentions") { if jtext(u, "id") == me { mentions_me = true } }
+    let raw = jtext(d, "content")
+    let reply_author = jtext(d, "referenced_message.author.id")
+    let direct = p.kind is .Dm || raw.contains("<@$me>") || raw.contains("<@!$me>") || reply_author == me
+    if direct && p.muted_until > now && !(jbool(d, "author.bot")) { servitor.store.set_muted(mut db, p.id, 0)? }
+    let choice = servitor.domain.decide(servitor.domain.Incoming {
+        kind: p.kind,
+        admitted: guild.is_empty() || c.guilds.is_empty() || c.guilds.contains(guild),
+        from_self: author == me,
+        from_bot: jbool(d, "author.bot"),
+        mentions_me,
+        replies_to_me: reply_author == me,
+        addresses_other: !direct && (raw.starts_with("<@") || (!reply_author.is_empty() && reply_author != me)),
+        thread_is_mine: p.mine,
+        muted: p.muted_until > now && !direct,
+        free_mode: p.free_mode,
+    })
+    if choice == .Ignore { return .Nothing }
+    let name = if jhas(d, "member.nick") { jtext(d, "member.nick") } else if jhas(d, "author.global_name") { jtext(d, "author.global_name") } else { jtext(d, "author.username") }
+    let person_id = servitor.store.upsert_person(mut db, author, name, jbool(d, "author.bot"), now)?
+    servitor.store.touch_member(mut db, p.id, person_id, now)?
+    let body = readable(raw, d, me, c.name)
+    let order = std.text.lower(std.text.trim_matches(std.text.trim(std.text.replace(body, "@${c.name}", "")), ".!, "))
+    // A message found after a long absence is context, not a question still waiting.
+    let sent = try { std.time.parse_rfc3339(jtext(d, "timestamp"))?.ns / 1_000_000_000 } catch { _ => now }
+    let answer = (choice == .Reply || choice == .MayReply) && now - sent < 12 * 3600
+    let is_order = answer && (order == "stop" || order == "chut")
+    let added = servitor.store.add_message(mut db, servitor.store.Message {
+        place_id: p.id, person_id, discord_id: jtext(d, "id"), author: name, body, files: files_json(d), reply_to: jtext(d, "message_reference.message_id"),
+        state: if answer && !is_order { servitor.store.WAITING } else { servitor.store.SEEN }, at: now,
+    })?
+    if added is .None { return .Nothing }
+    for u in servitor.domain.find_urls(raw) { servitor.store.see_url(mut db, p.id, u.key, now)? }
+    if is_order && order == "stop" { let _ = servitor.store.stop_turn(mut db, p.id)?; return .Stop(p.id) }
+    if is_order { servitor.store.set_muted(mut db, p.id, now + 4 * 3600)?; let _ = servitor.store.stop_turn(mut db, p.id)?; return .Hush(p.id) }
+    if answer { .ToAnswer } else { .Nothing }
+}

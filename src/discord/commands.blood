@@ -1,0 +1,182 @@
+namespace servitor.app
+
+priv fn opt(name: str, about: str, kind: i64, needed: bool) -> std.json.Value {
+    jobj([("name", js(name)), ("description", js(about)), ("type", jn(kind)), ("required", jb(needed))])
+}
+
+priv fn command(name: str, about: str, options: Vec<std.json.Value>) -> std.json.Value {
+    jobj([("name", js(name)), ("description", js(about)), ("type", jn(1)), ("options", jlist(options)), ("contexts", jlist([jn(0), jn(1)])), ("integration_types", jlist([jn(0)]))])
+}
+
+/// Registers the slash commands. Discord replaces the whole list, so running it twice changes nothing.
+pub fn register_commands(c: Config, bot: Bot) -> bool needs { http.Client } {
+    let all: Vec<std.json.Value> = [
+        command("stop", "Arrête la tâche en cours ici", []),
+        command("chut", "Silence ici, sauf si on m'appelle", [opt("heures", "Durée, 4 par défaut", 4, false)]),
+        command("memoire", "Montre ce que je sais dans ce lieu", []),
+        command("oublier", "Efface un souvenir", [opt("numero", "Numéro donné par /memoire", 4, true)]),
+        command("partager", "Autorise un souvenir ailleurs qu'ici", [opt("numero", "Numéro donné par /memoire", 4, true), opt("partout", "Partout, et pas seulement sur ce serveur", 5, false)]),
+        command("effacer-historique", "Efface ma copie de cette conversation", []),
+        command("taches", "Liste les automatisations d'ici", []),
+        command("supprimer-tache", "Supprime une automatisation", [opt("numero", "Numéro donné par /taches", 4, true)]),
+        command("fuseau", "Règle ton fuseau horaire", [opt("nom", "Par exemple Europe/Paris", 3, true)]),
+        command("mode-libre", "Me laisse intervenir sans être appelé", [opt("actif", "Oui ou non", 5, true)]),
+        command("personnalite", "Règle mon caractère dans ce lieu", [opt("texte", "Vide pour revenir au caractère normal", 3, false)]),
+        command("etat", "Montre si tout va bien", []),
+        command("confidentialite", "Explique ce que je garde", []),
+    ]
+    try { ask(c, bot.token, .Put, "/applications/${bot.id}/commands", jlist(all).encode())?.ok() } catch { _ => false }
+}
+
+priv fn option_of(d: std.json.Value, name: str) -> std.json.Value {
+    for o in jitems(d, "data.options") { if jtext(o, "name") == name { return match jat(o, "value") { .Some(x) => x.to_owned(), .None => .Null } } }
+    .Null
+}
+
+/// Who clicked or typed.
+priv struct Actor { pub id: i64, pub is_owner: bool }
+
+pub fn on_interaction(mut db: bsqlite.Database, c: Config, bot: Bot, d: std.json.Value) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bsqlite.Error } {
+    let u = if jhas(d, "member.user.id") { "member.user" } else { "user" }
+    let discord_id = jtext(d, "$u.id")
+    let guild = jtext(d, "guild_id")
+    if !guild.is_empty() && !c.guilds.is_empty() && !c.guilds.contains(guild) { return }
+    let person_id = servitor.store.upsert_person(mut db, discord_id, if jhas(d, "$u.global_name") { jtext(d, "$u.global_name") } else { jtext(d, "$u.username") }, false, wall())?
+    let who = Actor { id: person_id, is_owner: discord_id == c.owner }
+    let place_id = if jhas(d, "channel.id") { learn_channel(mut db, match jat(d, "channel") { .Some(x) => x.to_owned(), .None => .Null }, guild, bot.id)? } else { 0 }
+    match servitor.store.place(mut db, place_id)? {
+        .None => respond(c, d, 4, "Je ne connais pas ce lieu.", true),
+        .Some(p) => {
+            if jint(d, "type") == 3 { on_click(mut db, c, d, p, who)? }
+            if jint(d, "type") == 2 {
+                let answer = run_command(mut db, c, d, p, who)?
+                respond(c, d, 4, answer, true)
+            }
+        }
+    }
+}
+
+priv fn on_click(mut db: bsqlite.Database, c: Config, d: std.json.Value, p: servitor.domain.Place, who: Actor) needs { http.Client, std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    // `a:<approval>:<0 no, 1 yes, 2 always here>`
+    let parts = std.text.split(jtext(d, "data.custom_id"), ":")
+    if parts.len() != 3 || parts[0] != "a" { respond(c, d, 4, "Ce bouton ne sert plus.", true); return }
+    let id = std.num.parse_i64(parts[1]) ?? 0
+    let yes = parts[2] != "0"
+    let no_way = servitor.store.decide_approval(mut db, id, who.id, who.is_owner, yes, wall())?
+    if !no_way.is_empty() { respond(c, d, 4, no_way, true); return }
+    if parts[2] == "2" {
+        match servitor.store.approval(mut db, id)? {
+            .Some(a) => { let what = lasting(a); if !what.is_empty() { servitor.store.allow(mut db, a.place_id, what, who.id, wall())? } }
+            .None => {}
+        }
+    }
+    let by = match servitor.store.person(mut db, who.id)? { .Some(x) => x.name, .None => "" }
+    respond(c, d, 7, "${jtext(d, "message.content")}\n${if yes { "✅ Accepté" } else { "❌ Refusé" }} par $by.", false)
+}
+
+pub const PRIVACY: str = "**Ce que je garde**\n- Les messages des lieux où je suis, sur la machine de mon propriétaire. Lui seul peut techniquement les lire, DM compris.\n- Les souvenirs que je note. Ce qui est dit en DM reste en DM.\n- Le texte utile à une réponse est envoyé à Claude, d'Anthropic.\n\n**Ce que tu peux faire**\n- `/memoire` pour voir, `/oublier` pour effacer.\n- `/effacer-historique` pour vider ma copie de la conversation.\n- Supprimer un message sur Discord le supprime aussi chez moi."
+
+priv fn run_command(mut db: bsqlite.Database, c: Config, d: std.json.Value, p: servitor.domain.Place, who: Actor) -> str needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    let name = jtext(d, "data.name")
+    let now = wall()
+    let number = option_of(d, "numero").as_i64() ?? 0
+    let tz = servitor.agenda.zone_or_utc(c.tz)
+    if name == "stop" { return if servitor.store.stop_turn(mut db, p.id)? { "J'arrête." } else { "Rien n'est en cours ici." } }
+    if name == "chut" {
+        let hours = std.num.clamp(option_of(d, "heures").as_i64() ?? 4, 1, 720)
+        servitor.store.set_muted(mut db, p.id, now + hours * 3600)?
+        return "Silence ici pendant $hours h. Une mention me réveille."
+    }
+    if name == "memoire" {
+        let all = servitor.store.visible_memories(mut db, p, 60)?
+        if all.len() == 0 { return "Je n'ai aucun souvenir ici." }
+        let out: str = ""
+        for m in all { out.push("`${m.id}` ${if m.about.is_empty() { "" } else { "**${m.about}** : " }}${servitor.domain.clip(m.body, 160)}${if m.scope == "lieu" { "" } else { " _(${m.scope})_" }}\n") }
+        return out
+    }
+    if name == "oublier" || name == "partager" {
+        match servitor.store.visible_memory(mut db, p, number)? {
+            .None => return "Je ne vois pas de souvenir $number ici.",
+            .Some(m) => {
+                let theirs = m.person_id == who.id || who.is_owner
+                if name == "oublier" {
+                    if !theirs && m.place_id != p.id { return "Ce souvenir vient d'ailleurs. Seul son auteur peut l'effacer." }
+                    servitor.store.forget_memory(mut db, m.id, now)?
+                    return "Oublié : « ${servitor.domain.clip(m.body, 200)} »"
+                }
+                if !theirs { return "Seule la personne qui a confié ce souvenir peut le partager." }
+                let wide = option_of(d, "partout").as_bool() ?? false
+                if !wide && p.guild_id.is_empty() { return "Un souvenir de DM se partage avec l'option « partout »." }
+                servitor.store.share_memory(mut db, m.id, if wide { "partout" } else { "serveur" }, p.guild_id)?
+                return "Partagé ${if wide { "partout" } else { "sur ce serveur" }}, mot pour mot : « ${servitor.domain.clip(m.body, 300)} »"
+            }
+        }
+    }
+    if name == "effacer-historique" {
+        if !(p.kind is .Dm) && !who.is_owner { return "Dans un salon, seul le propriétaire du bot peut faire ça." }
+        servitor.store.wipe_history(mut db, p.id, now)?
+        return "C'est effacé. Les messages restent visibles dans Discord."
+    }
+    if name == "taches" {
+        let all = servitor.store.jobs_in(mut db, p.id)?
+        if all.len() == 0 { return "Aucune automatisation ici." }
+        let out: str = ""
+        for j in all { out.push("`${j.id}` **${servitor.domain.clip(j.title, 80)}** : ${if j.state == "active" { servitor.agenda.say_date(tz, j.next_at) } else { j.state }}${if j.cron.is_empty() { "" } else { " (`${j.cron}`)" }}\n") }
+        return out
+    }
+    if name == "supprimer-tache" {
+        match servitor.store.job(mut db, number)? {
+            .Some(j) => {
+                if j.place_id != p.id && !who.is_owner { return "Cette tâche n'est pas d'ici." }
+                if j.person_id != who.id && !who.is_owner { return "Seule la personne qui l'a créée peut la supprimer." }
+                servitor.store.delete_job(mut db, j.id)?
+                return "Supprimée : ${j.title}"
+            }
+            .None => return "Je ne vois pas de tâche $number.",
+        }
+    }
+    if name == "fuseau" {
+        let zone_name = option_of(d, "nom").as_str() ?? ""
+        let z = servitor.agenda.zone(zone_name) catch { e => return e.why }
+        servitor.store.set_tz(mut db, who.id, zone_name)?
+        return "Fuseau réglé. Il est ${servitor.agenda.local_text(z, now, "%H:%M")} chez toi."
+    }
+    if name == "etat" { return state_text(mut db, c, now)? }
+    if name == "confidentialite" { return PRIVACY }
+    if !who.is_owner { return "Seul le propriétaire du bot peut faire ça." }
+    if name == "mode-libre" {
+        let on = option_of(d, "actif").as_bool() ?? false
+        servitor.store.set_free_mode(mut db, p.id, on)?
+        return if on { "Je peux intervenir ici sans être appelé." } else { "Je réponds seulement quand on m'appelle." }
+    }
+    if name == "personnalite" {
+        servitor.store.set_persona(mut db, p.id, option_of(d, "texte").as_str() ?? "")?
+        return "C'est noté pour ce lieu."
+    }
+    "Commande inconnue."
+}
+
+/// The state of the bot in a few lines, for `/etat` and `servitor doctor`.
+pub fn state_text(mut db: bsqlite.Database, c: Config, now: i64) -> str needs { std.sys.Fs } fails { bsqlite.Error } {
+    let out: str = "Version $VERSION\n"
+    let tz = servitor.agenda.zone_or_utc(c.tz)
+    for k in [("discord_ok", "Discord"), ("agenda_ok", "Automatisations")] {
+        let at = std.num.parse_i64(servitor.store.get_meta(mut db, k.0)?) ?? 0
+        out.push("${if now - at < 180 { "✅" } else { "❌" }} ${k.1} : ${if at == 0 { "jamais vu" } else { "il y a ${now - at} s" }}\n")
+    }
+    let down = servitor.store.get_meta(mut db, "brain_down")?
+    out.push(if down.is_empty() { "✅ Claude\n" } else { "❌ Claude : $down\n" })
+    for q in servitor.store.quotas(mut db, now)? { out.push("- Abonnement ${q.0} : ${q.1} % utilisés, remise à zéro ${servitor.agenda.say_date(tz, q.2)}\n") }
+    out.push("- Tours en cours : ${servitor.store.active_turns(mut db)?}, messages à envoyer : ${servitor.store.outbox_left(mut db)?}\n")
+    out
+}
+
+pub const VERSION: str = "1.0.0"
+
+/// The lasting permission a request may become. Empty when each request must be asked again.
+pub fn lasting(a: servitor.store.Approval) -> str {
+    let v = jparse(a.args)
+    if a.action == "demander_domaine" { return "domaine:${jtext(v, "domaine")}" }
+    if a.action == "navigateur" { return "formulaire:${jtext(v, "_hote")}" }
+    ""
+}

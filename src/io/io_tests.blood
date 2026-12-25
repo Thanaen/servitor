@@ -1,4 +1,4 @@
-namespace servitor.io
+namespace servitor.app
 
 test "a setting nobody knows is reported" {
     let (c, bad) = read_config("# commentaire\nowner = 12\nguilds = 1, 2\nmodle = x\nmcp.concerts = https://a.b/mcp concerts_token list,find\n")
@@ -7,10 +7,10 @@ test "a setting nobody knows is reported" {
 }
 
 test "json paths never fail" {
-    let v = parse(r#"{"d":{"n":"12","l":[{"a":1},{"a":"é"}],"b":true}}"#)
-    assert int(v, "d.n") == 12 && text(v, "d.l.1.a") == "é" && truthy(v, "d.b")
-    assert text(v, "d.x.y") == "" && items(v, "d.l").len() == 2 && items(v, "d.n").len() == 0
-    assert list([obj([("a", jn(1)), ("b", js("\"q\""))])]).encode() == r#"[{"a":1,"b":"\"q\""}]"#
+    let v = jparse(r#"{"d":{"n":"12","l":[{"a":1},{"a":"é"}],"b":true}}"#)
+    assert jint(v, "d.n") == 12 && jtext(v, "d.l.1.a") == "é" && jbool(v, "d.b")
+    assert jtext(v, "d.x.y") == "" && jitems(v, "d.l").len() == 2 && jitems(v, "d.n").len() == 0
+    assert jlist([jobj([("a", jn(1)), ("b", js("\"q\""))])]).encode() == r#"[{"a":1,"b":"\"q\""}]"#
 }
 
 test "lines cross a socket whole, and silence is not the end" {

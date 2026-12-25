@@ -81,3 +81,6 @@ pub fn say_date(tz: time.TimeZone, at: i64) -> str from {} {
     let day = std.num.parse_u64(local_text(tz, at, "%d")) ?? 1
     "${DAYS[dow]} $day ${MONTHS[month - 1]} ${local_text(tz, at, "%Y, %H:%M")}"
 }
+
+/// For display only: a zone that cannot be read shows universal time.
+pub fn zone_or_utc(name: str) -> time.TimeZone needs { std.sys.Fs } { try { zone(name)? } catch { _ => time.TimeZone.utc() } }

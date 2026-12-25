@@ -1,4 +1,4 @@
-namespace servitor.io
+namespace servitor.app
 
 /// One end of a Unix socket that carries lines.
 pub linear struct Link {

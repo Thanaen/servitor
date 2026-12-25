@@ -1,0 +1,102 @@
+namespace servitor.app
+
+
+/// Our own identity and key.
+@derive(Eq)
+pub struct Bot {
+    pub id: str
+    pub name: str
+    pub token: str
+}
+
+pub fn ask(c: Config, token: str, method: http.Method, path: str, body: str = "") -> Reply needs { http.Client } fails { WebFail } {
+    call(c, method, "${c.api}$path", [("authorization", "Bot $token"), ("content-type", "application/json"), ("user-agent", "DiscordBot (https://github.com/anomalyco/blood, 1)")], std.bytes.of_str(body), 8_000_000, 30)?
+}
+
+/// Like `ask`, for calls whose failure changes nothing for the user.
+pub fn try_ask(c: Config, token: str, method: http.Method, path: str, body: str = "") -> std.json.Value needs { http.Client } {
+    try { ask(c, token, method, path, body)?.json() } catch { _ => std.json.Value.Null }
+}
+
+pub fn whoami(c: Config, token: str) -> Bot needs { http.Client } fails { WebFail } {
+    let r = ask(c, token, .Get, "/users/@me")?
+    if !r.ok() { fail WebFail { why: "Discord refuse le jeton (${r.status})" } }
+    let v = r.json()
+    Bot { id: jtext(v, "id"), name: jtext(v, "username"), token: token.clone() }
+}
+
+pub fn dm_channel(c: Config, token: str, user_id: str) -> str from {} needs { http.Client } {
+    jtext(try_ask(c, token, .Post, "/users/@me/channels", jobj([("recipient_id", js(user_id))]).encode()), "id")
+}
+
+/// A row of buttons. Style 3 is green, 4 red, 2 grey.
+pub fn buttons(xs: Vec<(str, str, i64)>) -> str {
+    let row: Vec<std.json.Value> = []
+    for x in xs { row.push(jobj([("type", jn(2)), ("style", jn(x.2)), ("label", js(x.0)), ("custom_id", js(x.1))])) }
+    jlist([jobj([("type", jn(1)), ("components", jlist(row))])]).encode()
+}
+
+/// The JSON of a message. Only people can be notified, never `@everyone` nor a role.
+pub fn message_json(m: servitor.store.Outgoing, hide_previews: bool) -> str {
+    let f: Vec<(str, std.json.Value)> = [
+        ("content", js(m.body)),
+        ("nonce", js(m.nonce)),
+        ("enforce_nonce", jb(true)),
+        ("allowed_mentions", jparse(r#"{"parse":["users"],"replied_user":true}"#)),
+        ("flags", jn(if hide_previews { 4 } else { 0 })),
+    ]
+    if !m.reply_to.is_empty() { f.push(("message_reference", jobj([("message_id", js(m.reply_to)), ("fail_if_not_exists", jb(false))]))) }
+    if !m.buttons.is_empty() { f.push(("components", jparse(m.buttons))) }
+    jobj(f).encode()
+}
+
+@derive(Eq, Show)
+pub enum Sent {
+    Done(str)
+    /// Try again in this many seconds.
+    Later(i64)
+    /// Discord will never accept it.
+    Refused(str)
+}
+
+/// Sends one message. The nonce makes a second attempt harmless.
+pub fn send(c: Config, token: str, channel: str, m: servitor.store.Outgoing, hide_previews: bool) -> Sent needs { http.Client } {
+    let payload = message_json(m, hide_previews)
+    try {
+        let r = if m.file_name.is_empty() {
+            ask(c, token, .Post, "/channels/$channel/messages", payload)?
+        } else {
+            let edge = "servitor-${m.nonce}"
+            let name = std.text.replace(std.text.replace(m.file_name, "\"", "_"), "\n", "_")
+            let b = std.bytes.of_str("--$edge\r\nContent-Disposition: form-data; name=\"payload_json\"\r\nContent-Type: application/json\r\n\r\n$payload\r\n--$edge\r\nContent-Disposition: form-data; name=\"files[0]\"; filename=\"$name\"\r\nContent-Type: application/octet-stream\r\n\r\n")
+            for x in m.file { b.push(x) }
+            for x in std.bytes.of_str("\r\n--$edge--\r\n") { b.push(x) }
+            call(c, .Post, "${c.api}/channels/$channel/messages", [("authorization", "Bot $token"), ("content-type", "multipart/form-data; boundary=$edge")], b, 8_000_000, 120)?
+        }
+        if r.ok() { return .Done(jtext(r.json(), "id")) }
+        if r.status == 429 { return .Later(std.num.max(1, int_up(r.json(), r.retry_after))) }
+        if r.status >= 500 || r.status == 401 { return .Later(30) }
+        .Refused("Discord a refusé (${r.status}) : ${servitor.domain.clip(r.text(), 200)}")
+    } catch { _ => .Later(10) }
+}
+
+priv fn int_up(v: std.json.Value, fallback: i64) -> i64 {
+    match jat(v, "retry_after") { .Some(x) => (x.as_f64() ?? 5.0).to_i64() + 1, .None => fallback }
+}
+
+pub fn typing(c: Config, token: str, channel: str) needs { http.Client } {
+    let _ = try_ask(c, token, .Post, "/channels/$channel/typing")
+}
+
+/// Puts a reaction, or removes ours.
+pub fn react(c: Config, token: str, channel: str, message: str, emoji: str, on: bool = true) -> bool needs { http.Client } {
+    let enc: str = ""
+    for b in std.bytes.of_str(emoji) { enc.push("%${std.text.upper(std.text.to_hex([b]))}") }
+    try { ask(c, token, if on { .Put } else { .Delete }, "/channels/$channel/messages/$message/reactions/$enc/@me")?.ok() } catch { _ => false }
+}
+
+/// Answers a click or a command. Kind 4 posts a message, 7 replaces the one holding the button.
+pub fn respond(c: Config, d: std.json.Value, kind: i64, body: str, private_: bool) needs { http.Client } {
+    let data = jobj([("content", js(servitor.domain.clip(body, 1900))), ("flags", jn(if private_ { 64 } else { 4 })), ("components", jlist([])), ("allowed_mentions", jparse(r#"{"parse":[]}"#))])
+    let _ = try_ask(c, "", .Post, "/interactions/${jtext(d, "id")}/${jtext(d, "token")}/callback", jobj([("type", jn(kind)), ("data", data)]).encode())
+}
