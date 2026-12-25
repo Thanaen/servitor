@@ -16,7 +16,10 @@ pub fn run_due(mut db: bsqlite.Database, now: i64) needs { std.sys.Fs } fails { 
                 .None => {}
             }
         } else {
-            let _ = servitor.store.claim_run(mut db, j, next, if late > j.grace { "manquee" } else { "attente" }, now)?
+            let missed = late > j.grace
+            let run = servitor.store.claim_run(mut db, j, next, if missed { "manquee" } else { "attente" }, now)?
+            // A repeated job comes back by itself. A one-shot does not, so somebody must know.
+            if missed && j.cron.is_empty() && !(run is .None) { servitor.store.enqueue(mut db, servitor.store.Outgoing { place_id: j.place_id, body: "⚠️ La tâche ${j.id}, « ${j.title} », devait passer il y a ${late / 60} minutes, mais j'étais arrêté. Je ne l'ai pas lancée : redemande-la si elle est encore utile.", job_id: j.id, nonce: "m${j.id}-${j.next_at}" }, now)? }
         }
     }
 }

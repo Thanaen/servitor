@@ -40,14 +40,17 @@ switch() { # switch <version folder> <claude folder>. Called in conditions, wher
 }
 # From here, whatever ends this script puts the old version back.
 back() {
-  local r=$?; trap - EXIT; trap '' INT TERM HUP; echo "$v" >> $OPT/refusees
+  local r=$?; trap - EXIT; trap '' INT TERM HUP
   if switch "$OPT/versions/$now" "$oldc"; then
     tell "La version $v ne marchait pas ici. Je suis revenu à la version $now, sans rien perdre." || true; say "$v ne marche pas : retour à $now."
-  else say "$v ne marche pas, et $now ne repart pas : sudo servitor-doctor"; fi
+    # Only the new version is at fault when the old one works now. Otherwise it gets another chance.
+    if [ -z "$cut" ] && doctor >/dev/null 2>&1; then echo "$v" >> $OPT/refusees; fi
+  else systemctl start servitor-gateway || true; say "$v ne marche pas, et $now ne repart pas : sudo servitor-doctor"; fi
   rm -rf "$t"; [ $r != 0 ] || r=1; exit $r
 }
-trap back EXIT; trap 'exit 1' INT TERM HUP
-switch "$OPT/versions/$v" "$OPT/claude/$claude" && doctor >/dev/null 2>&1 || exit 1
+well() { local i; for i in 1 2 3; do ! doctor >/dev/null 2>&1 || return 0; sleep 30; done; return 1; }
+cut=; trap back EXIT; trap 'cut=1; exit 1' INT TERM HUP
+switch "$OPT/versions/$v" "$OPT/claude/$claude" && well || exit 1
 trap 'rm -rf "$t"' EXIT
 tell "Je suis passé de la version $now à la version $v." || true
 ls -1dt $OPT/versions/*/ | tail -n +4 | while read -r d; do [ "$(readlink -f $OPT/current)/" = "$d" ] || rm -rf "$d"; done

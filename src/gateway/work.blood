@@ -46,7 +46,7 @@ priv fn say(mut db: bsqlite.Database, place_id: i64, text: str, reply_to: str, k
 priv fn talk(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.store.Turn, t: Ctx) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
     let q = Question { turn: turn.id, token: turn.token.clone(), model: c.model.clone(), system: system_prompt(mut db, c, t)?, content: talk_content(mut db, c, bot, t, wall())?, place_id: t.place.id, person_id: t.person.id, channel: if t.place.free_mode { "" } else { t.place.discord_id.clone() } }
     let told = ask_model(mut db, c, bot, q, t.place.id)?
-    let silent = servitor.store.called(mut db, turn.id, "rien_a_dire")?
+    let silent = servitor.store.called(mut db, turn.id, "rien_a_dire", told.since)?
     let last = if t.place.kind is .Dm { "" } else { servitor.store.last_message_of(mut db, t.place.id, t.person.id)? }
     let (state, error) = settle_brain(mut db, c, bot, told.outcome)?
     db.transaction_immediate { mut d =>
@@ -114,7 +114,7 @@ priv fn run_task(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.s
     }
     let q = Question { turn: turn.id, token: turn.token.clone(), model: c.job_model.clone(), system: system_prompt(mut db, c, t)?, content: job_content(mut db, c, t, j, checked, wall())? }
     let told = ask_model(mut db, c, bot, q, t.place.id)?
-    let silent = servitor.store.called(mut db, turn.id, "rien_a_dire")?
+    let silent = servitor.store.called(mut db, turn.id, "rien_a_dire", told.since)?
     let (_, error) = settle_brain(mut db, c, bot, told.outcome)?
     match told.outcome {
         .Said(text) => {

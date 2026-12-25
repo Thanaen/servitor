@@ -91,7 +91,7 @@ pub fn take_work(mut db: bsqlite.Database, o: Offer) -> Option<Work> needs { std
         }
         if o.talk_only { return .None }
         let held = if o.no_brain { "AND j.kind <> 'agent'" } else if o.short_quota { "AND (j.kind <> 'agent' OR j.urgent = 1)" } else { "" }
-        let r = d.query_params("SELECT r.id, r.job_id FROM job_run r JOIN job j ON j.id = r.job_id WHERE r.state = 'attente' AND r.not_before <= ? $held AND j.place_id NOT IN ($BUSY) ORDER BY j.urgent DESC, r.id LIMIT 1", [num(o.now)])?
+        let r = d.query_params("SELECT r.id, r.job_id FROM job_run r JOIN job j ON j.id = r.job_id WHERE r.state = 'attente' AND j.state <> 'suspendue' AND r.not_before <= ? $held AND j.place_id NOT IN ($BUSY) ORDER BY j.urgent DESC, r.id LIMIT 1", [num(o.now)])?
         if !r.is_empty() {
             let run_id = int_at(r, 0, 0)
             match job(mut d, int_at(r, 0, 1))? {
@@ -115,9 +115,12 @@ pub fn log_call(mut db: bsqlite.Database, turn_id: i64, tool: str, args: str, ok
     let _ = db.exec_params("INSERT INTO tool_call(turn_id, tool, args, ok, result, at, ms) VALUES(?, ?, ?, ?, ?, ?, ?)", [num(turn_id), txt(tool), txt(servitor.domain.clip(args, 2000)), flag(ok), txt(servitor.domain.clip(result, 2000)), num(at), num(ms)])?
 }
 
-/// Whether a tool succeeded during a turn. Tells an explicit silence from a failure.
-pub fn called(mut db: bsqlite.Database, turn_id: i64, tool: str) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
-    !db.query_params("SELECT 1 FROM tool_call WHERE turn_id = ? AND tool = ? AND ok = 1 LIMIT 1", [num(turn_id), txt(tool)])?.is_empty()
+/// The number of the last call, to know later which ones came after now.
+pub fn last_call(mut db: bsqlite.Database) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } { int_at(db.query("SELECT max(id) FROM tool_call")?, 0, 0) }
+
+/// Whether a tool succeeded during a turn, after the call `since`. Tells an explicit silence from a failure.
+pub fn called(mut db: bsqlite.Database, turn_id: i64, tool: str, since: i64) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    !db.query_params("SELECT 1 FROM tool_call WHERE turn_id = ? AND tool = ? AND ok = 1 AND id > ? LIMIT 1", [num(turn_id), txt(tool), num(since)])?.is_empty()
 }
 
 /// An action waiting for a click. `args` is exactly what will run.

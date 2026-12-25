@@ -133,9 +133,10 @@ pub fn search_messages(mut db: bsqlite.Database, p: servitor.domain.Place, words
         [txt(q), num(p.id), num(parent), num(limit)])?)
 }
 
-/// For each place heard at least once: its Discord id, its last message and its server.
+/// For each place: its Discord id, where to read again from, and its server. The bot may have written since, before
+/// it read what people said, so only their messages count.
 pub fn last_heard(mut db: bsqlite.Database) -> Vec<(str, str, str)> needs { std.sys.Fs } fails { bsqlite.Error } {
-    let r = db.query("SELECT p.discord_id, p.guild_id, max(m.id) FROM message m JOIN place p ON p.id = m.place_id WHERE m.discord_id IS NOT NULL GROUP BY p.id")?
+    let r = db.query("SELECT p.discord_id, p.guild_id, coalesce(max(CASE WHEN m.person_id <> 0 THEN m.id END), min(m.id)) FROM message m JOIN place p ON p.id = m.place_id WHERE m.discord_id IS NOT NULL GROUP BY p.id")?
     let out: Vec<(str, str, str)> = []
     for i in 0..r.len() {
         let last = text_at(db.query_params("SELECT discord_id FROM message WHERE id = ?", [num(int_at(r, i, 2))])?, 0, 0)

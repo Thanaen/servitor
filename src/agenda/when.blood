@@ -21,8 +21,17 @@ priv fn from_local(tz: time.TimeZone, local: i64) -> i64 {
     }
 }
 
+/// Past this, times in nanoseconds no longer fit.
+priv const FAR: i64 = 10 * 366 * 86400
+
 /// Reads `+10m`, `+2h`, `+3j`, `18:30`, `2026-12-27 18:30` or a full RFC 3339 date.
 pub fn parse_when(text: str, tz: time.TimeZone, now: i64) -> i64 fails { BadWhen } {
+    let at = read_when(text, tz, now)?
+    if at > now + FAR { fail BadWhen { why: "date trop lointaine : dix ans au plus" } }
+    at
+}
+
+priv fn read_when(text: str, tz: time.TimeZone, now: i64) -> i64 fails { BadWhen } {
     let t = std.text.trim(text)
     let bad = BadWhen { why: "date illisible : « $t ». Formats : +10m, +2h, +3j, 18:30, 2026-12-27 18:30" }
     // The cuts below count bytes.
@@ -53,6 +62,7 @@ priv fn plain(s: str) -> bool {
 }
 
 priv fn civil_secs(iso: str) -> Option<i64> {
+    if iso.len() < 10 || iso.len() > 40 || (std.num.parse_i64(servitor.domain.cut(iso, 0, 4)) ?? 9999) > 2200 { return .None }
     try { .Some(std.time.parse_rfc3339(iso)?.ns / 1_000_000_000) } catch { _ => .None }
 }
 

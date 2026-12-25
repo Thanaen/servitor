@@ -59,6 +59,8 @@ pub fn save_job(mut db: bsqlite.Database, j: Job) needs { std.sys.Fs } fails { b
 }
 
 pub fn delete_job(mut db: bsqlite.Database, id: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    // Its number may be used again: nothing may wait under it.
+    let _ = db.exec_params("DELETE FROM job_run WHERE job_id = ? AND state <> 'en_cours'", [num(id)])?
     let _ = db.exec_params("DELETE FROM job WHERE id = ?", [num(id)])?
 }
 

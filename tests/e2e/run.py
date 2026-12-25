@@ -363,6 +363,29 @@ async def arret_puis_redemarrage(w):
     await w.say("lent 20 ;; dis fini"); await asyncio.sleep(1.5); w.set("update turn set state = 'stop'"); w.kill(); w.up(); await w.until(lambda: w.ws is not None, "reconnexion")
     assert (await w.ask("dis libre"))["content"] == "libre"
 
+@scenario
+async def silence_puis_question(w):
+    n = len(w.sent); await w.say('outil rien_a_dire {"raison":"x"} ;; lent 5'); await asyncio.sleep(2); await w.say("dis réponse")
+    r = await w.until(lambda: w.sent[n:], "réponse malgré le silence d'avant"); assert "réponse" in r[0]["content"], r
+
+@scenario
+async def rappel_avant_rattrapage(w):
+    await w.ask("dis un"); w.kill(); w.msg("dis entendu")
+    w.next_id += 1; w.set("insert into message(place_id, person_id, discord_id, author, body, state, at) select place_id, 0, ?, 'Moka', 'rappel parti trop tôt', 'vu', 1 from message limit 1", str(w.next_id)); w.set("delete from meta where key like 'ws_%'")
+    w.up(); await w.until(lambda: [x for x in w.sent if x["content"] == "entendu"], "message d'avant le rappel")
+
+@scenario
+async def evenement_mortel(w):
+    await w.ask("dis un"); s = w.seq + 1; w.kill(); w.set("insert or replace into meta values('ws_try', ?)", str(s)); w.set("insert or replace into meta values('ws_cut', ?)", str(s)); w.up()
+    await w.until(lambda: w.ws is not None, "reprise"); await w.until(lambda: "ignoré" in open(w.dir + "/gateway.log").read(), "événement ignoré"); assert (await w.ask("dis deux"))["content"] == "deux"
+
+@scenario
+async def tache_echangee(w):
+    await w.ask('outil creer_tache {"type":"rappel","titre":"a","contenu":"dis x","quand":"+2h"}', who="2", channel="dm2"); w.set("update job set place_id = (select id from place where discord_id = 'c1')")
+    n = len(w.sent); await w.say('outil modifier_tache {"id":1,"rythme":"0 9 * * *"}', who="2"); m = await w.asked(n)
+    n = len(w.sent); await w.ask('outil supprimer_tache {"id":1} ;; outil creer_tache {"type":"agent","titre":"a","contenu":"dis x","quand":"+2h"}', who="2"); await w.click(m, 0)
+    await w.until(lambda: w.sql("select 1 from message where body like '%a changé depuis%'"), "refus"); assert w.sql("select kind, cron from job") == [("agent", "")]
+
 async def main():
     bad = 0; want = sys.argv[2:]
     for f in S:

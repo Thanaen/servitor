@@ -15,6 +15,9 @@ priv fn job_of(v: std.json.Value) -> servitor.store.Job {
     }
 }
 
+/// The parts of a job that only a person changes.
+priv fn steady(j: servitor.store.Job) -> servitor.store.Job { servitor.store.Job { next_at: 0, state: "", ..j.clone() } }
+
 /// Whether an automation needs an agreement, and whether it must be the owner's. The one rule, for a new job as for a changed one.
 priv fn consent(mut db: bsqlite.Database, t: Ctx, j: servitor.store.Job) -> (bool, bool) needs { std.sys.Fs } fails { bsqlite.Error } {
     let away = j.place_id != t.place.id
@@ -24,13 +27,13 @@ priv fn consent(mut db: bsqlite.Database, t: Ctx, j: servitor.store.Job) -> (boo
     (away || commands || shared, commands && repeats || away && !may_send(mut db, t, j.place_id)?)
 }
 
-/// Asks for a job, described entirely.
-priv fn ask_job(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str, j: servitor.store.Job, by_owner: bool, tz: time.TimeZone) -> Out needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { bsqlite.Error } {
+/// Asks for a job, described entirely. `before` is what it replaces.
+priv fn ask_job(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str, before: servitor.store.Job, j: servitor.store.Job, by_owner: bool, tz: time.TimeZone) -> Out needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { bsqlite.Error } {
     let kind = if j.kind == "rappel" { "Rappel" } else if j.kind == "agent" { "Consigne que j'exécuterai" } else { "Commande dans mon conteneur, dont je publierai la sortie" }
     let whither = if j.place_id == t.place.id { "" } else { ", ${place_label(mut db, j.place_id)?}" }
     let when = if j.cron.is_empty() { servitor.agenda.say_date(tz, j.next_at) } else { "au rythme `${j.cron}`, à partir de ${servitor.agenda.say_date(tz, j.next_at)}" }
     let check = if j.script.is_empty() { "" } else { "\nCommande de contrôle, lancée d'abord :\n${exact(j.script)}" }
-    ask_first(mut db, c, bot, t, name, jobj([("id", jn(j.id)), ("_tache", job_json(j))]), by_owner, "${if j.id == 0 { "Créer" } else { "Changer la tâche ${j.id} :" }} « ${j.title} »$whither, $when${if j.urgent { ", même quand le quota est presque épuisé" } else { "" }}.\n$kind :\n${exact(j.payload)}$check")?
+    ask_first(mut db, c, bot, t, name, jobj([("id", jn(j.id)), ("_tache", job_json(j)), ("_avant", job_json(before))]), by_owner, "${if j.id == 0 { "Créer" } else { "Changer la tâche ${j.id} :" }} « ${j.title} »$whither, $when${if j.urgent { ", même quand le quota est presque épuisé" } else { "" }}.\n$kind :\n${exact(j.payload)}$check")?
 }
 
 /// The automation somebody accepted, or why it can no longer run.

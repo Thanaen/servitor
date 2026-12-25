@@ -63,7 +63,7 @@ priv fn ask_first(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: s
         let elsewhere = by_owner && t.place.kind is .Dm && !is_owner(c, t.person)
         let to = if elsewhere { owner_place(mut db, c, bot)? } else { t.place.id }
         let who = if by_owner { "Le propriétaire du bot" } else { t.person.name.clone() }
-        servitor.store.enqueue(mut db, servitor.store.Outgoing { place_id: to, body: "**Accord demandé**${if elsewhere { " pour ${t.person.name}, en DM" } else { "" }}\n${a.summary}\n-# $who peut répondre, pendant 24 h.", buttons: buttons(choices), nonce: "a$id", approval_id: id, remember: false }, wall())?
+        servitor.store.enqueue(mut db, servitor.store.Outgoing { place_id: to, body: "**Accord demandé**${if elsewhere { " pour ${flat(t.person.name)}, en DM" } else { "" }}\n${a.summary}\n-# $who peut répondre, pendant 24 h.", buttons: buttons(choices), nonce: "a$id", approval_id: id, remember: false }, wall())?
     }
     yes("Accord demandé par des boutons (demande $id). Rien n'est encore fait. Ne recommence pas l'appel : dis en une phrase ce que tu attends, puis termine. Tu seras réveillé avec le résultat.")
 }
@@ -130,10 +130,13 @@ priv fn may_send(mut db: bsqlite.Database, t: Ctx, to: i64) -> bool needs { std.
 
 priv fn place_label(mut db: bsqlite.Database, id: i64) -> str from {} needs { std.sys.Fs } fails { bsqlite.Error } {
     match servitor.store.place(mut db, id)? {
-        .Some(p) => if p.kind is .Dm { "en DM à **${servitor.store.dm_name(mut db, id)?}**" } else { "dans <#${p.discord_id}>" },
+        .Some(p) => if p.kind is .Dm { "en DM à **${flat(servitor.store.dm_name(mut db, id)?)}**" } else { "dans <#${p.discord_id}>" },
         .None => "ailleurs",
     }
 }
+
+/// A name or a title on one line, unable to open a block that would hide what follows.
+priv fn flat(s: str) -> str { servitor.domain.clip(std.text.trim(std.text.replace(std.text.replace(s, "`", "'"), "\n", " ")), 100) }
 
 /// A text as it is, without the formatting that could hide a part of it.
 priv fn exact(s: str) -> str { "```\n${std.text.replace(s, "```", "'''")}\n```" }
@@ -174,11 +177,12 @@ pub fn use_tool(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str
     if name == "memoriser" {
         let body = std.text.trim(jtext(args, "texte"))
         if body.is_empty() || body.len() > 2000 { return no("Un souvenir fait entre 1 et 2000 caractères.") }
+        let about = flat(jtext(args, "sujet"))
         let wide = jtext(args, "portee")
         let scope = if wide == "serveur" || wide == "partout" { wide } else { "lieu" }
         if scope == "serveur" && t.place.guild_id.is_empty() { return no("Il n'y a pas de serveur en DM. Portées possibles : lieu ou partout.") }
-        if scope != "lieu" && !t.granted { return ask_first(mut db, c, bot, t, name, args, false, "Retenir ceci ${if scope == "partout" { "partout où je parle" } else { "sur tout ce serveur" }}, mot pour mot :\n${exact(body)}")? }
-        let m = servitor.store.add_memory(mut db, servitor.store.Memory { place_id: t.place.id, guild_id: t.place.guild_id.clone(), person_id: t.person.id, about: jtext(args, "sujet"), scope, body, updated: now })?
+        if scope != "lieu" && !t.granted { return ask_first(mut db, c, bot, t, name, args, false, "Retenir ceci ${if scope == "partout" { "partout où je parle" } else { "sur tout ce serveur" }}, mot pour mot${if about.is_empty() { "" } else { ", au sujet de « $about »" }} :\n${exact(body)}")? }
+        let m = servitor.store.add_memory(mut db, servitor.store.Memory { place_id: t.place.id, guild_id: t.place.guild_id.clone(), person_id: t.person.id, about, scope, body, updated: now })?
         return yes("Souvenir $m noté.")
     }
     if name == "chercher_memoire" {
@@ -241,7 +245,7 @@ pub fn use_tool(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str
         let host = std.text.lower(std.text.trim(jtext(args, "domaine")))
         let good = try servitor.domain.WebUrl.parse("https://$host/")
         if good is .Err(_) || host.contains("/") || host.contains(" ") || host.contains("\"") { return no("Domaine invalide.") }
-        if !t.granted { return ask_first(mut db, c, bot, t, name, args, true, "Ouvrir **$host** à mes conteneurs, pour tous les lieux où je suis, en lecture et en écriture. `/autorisations` permet de le retirer.\nRaison : ${servitor.domain.clip(jtext(args, "raison"), 300)}")? }
+        if !t.granted { return ask_first(mut db, c, bot, t, name, args, true, "Ouvrir **$host** à mes conteneurs, pour tous les lieux où je suis, en lecture et en écriture. `/autorisations` permet de le retirer.\nRaison : ${std.text.replace(servitor.domain.clip(jtext(args, "raison"), 300), "`", "'")}")? }
         servitor.store.allow(mut db, t.place.id, "domaine:$host", t.person.id, now)?
         return write_domains(mut db, c)?
     }

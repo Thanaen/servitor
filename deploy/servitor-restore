@@ -36,6 +36,7 @@ DELETE FROM job WHERE NOT EXISTS (SELECT 1 FROM old.job o WHERE o.id=job.id AND 
 UPDATE job SET next_at=(SELECT o.next_at FROM old.job o WHERE o.id=job.id), state=(SELECT o.state FROM old.job o WHERE o.id=job.id);
 UPDATE job_run SET state=(SELECT o.state FROM old.job_run o WHERE o.id=job_run.id) WHERE EXISTS (SELECT 1 FROM old.job_run o WHERE o.id=job_run.id AND o.job_id=job_run.job_id AND o.due=job_run.due);
 $(add job_run "WHERE job_id IN (SELECT id FROM main.job)")
+$(add approval)
 UPDATE approval SET state=coalesce((SELECT o.state FROM old.approval o WHERE o.id=approval.id AND o.created=approval.created),'expire') WHERE state IN ('attente','accorde','en_cours');
 DELETE FROM allowed WHERE NOT EXISTS (SELECT 1 FROM old.allowed o WHERE o.place_id=allowed.place_id AND o.what=allowed.what);
 INSERT OR REPLACE INTO meta(key, value) SELECT key, value FROM old.meta WHERE key <> 'schema';

@@ -19,6 +19,8 @@ pub struct Told {
     pub outcome: Outcome
     pub tokens_in: i64 = 0
     pub tokens_out: i64 = 0
+    /// The last tool call before the last correction: an earlier silence no longer counts.
+    pub since: i64 = 0
 }
 
 /// A question for the model.
@@ -101,6 +103,7 @@ priv fn follow(mut db: bsqlite.Database, c: Config, bot: Bot, q: Question, searc
     try { link.send(user_line(q.content))? } catch { _ => return broken("le cerveau a coupé") }
     let began = wall()
     let sent: i64 = 1
+    let since: i64 = 0
     let taken: i64 = 0
     let last_typing: i64 = 0
     let stopping: i64 = 0
@@ -126,6 +129,7 @@ priv fn follow(mut db: bsqlite.Database, c: Config, bot: Bot, q: Question, searc
                             servitor.store.set_message_state(mut db, m.id, servitor.store.TAKEN)?
                             try { link.send(user_line([text_block("Nouveau message pendant ton travail, tiens-en compte sans repartir de zéro :\n${m.author} : ${m.body}")]))? } catch { _ => return broken("le cerveau a coupé") }
                             sent += 1
+                            since = servitor.store.last_call(mut db)?
                         }
                     }
                     if !q.channel.is_empty() && now - last_typing >= 8 { typing(c, bot.token, q.channel); last_typing = now }
@@ -151,7 +155,7 @@ priv fn follow(mut db: bsqlite.Database, c: Config, bot: Bot, q: Question, searc
                     if jbool(v, "is_error") { return Told { outcome: .Failed(fault_of(if jhas(v, "result") { jtext(v, "result") } else { jtext(v, "errors.0") })), tokens_in, tokens_out } }
                     said = std.text.trim("$said\n\n${jtext(v, "result")}")
                     // A correction sent too late for this answer gets its own.
-                    if taken >= sent { return Told { outcome: .Said(said), tokens_in, tokens_out } }
+                    if taken >= sent { return Told { outcome: .Said(said), tokens_in, tokens_out, since } }
                 }
             }
         }

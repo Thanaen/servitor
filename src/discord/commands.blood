@@ -110,7 +110,7 @@ priv fn run_command(mut db: bsqlite.Database, c: Config, d: std.json.Value, p: s
                 let wide = option_of(d, "partout").as_bool() ?? false
                 if !wide && p.guild_id.is_empty() { return "Un souvenir de DM se partage avec l'option « partout »." }
                 servitor.store.share_memory(mut db, m.id, if wide { "partout" } else { "serveur" }, p.guild_id)?
-                return "Partagé ${if wide { "partout" } else { "sur ce serveur" }}, mot pour mot : « ${servitor.domain.clip(m.body, 300)} »"
+                return "Partagé ${if wide { "partout" } else { "sur ce serveur" }}, mot pour mot : ${if m.about.is_empty() { "" } else { "[${m.about}] " }}« ${m.body} »"
             }
         }
     }
