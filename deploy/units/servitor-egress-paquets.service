@@ -1,0 +1,10 @@
+[Unit]
+Description=Servitor : porte « paquets » des conteneurs
+Requires=servitor-egress.service
+After=servitor-egress.service
+[Service]
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd 127.0.0.1:3129
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes

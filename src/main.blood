@@ -12,7 +12,10 @@ pub fn main() -> u8 {
         if mode == "hands" { return servitor.app.hands_main() }
         if mode != "gateway" && mode != "doctor" { std.sys.Stdio.eprintln(USAGE); return 2 }
         try {
-            let (c, bad) = servitor.app.load_config(path)?
+            let (loaded, bad) = servitor.app.load_config(path)?
+            let c = loaded
+            // The doctor runs in its own unit, whose secrets are elsewhere.
+            match std.sys.Env.var("CREDENTIALS_DIRECTORY") { .Some(d) => { c.secrets = "$d/secrets_" }, .None => {} }
             for b in bad { std.sys.Stdio.eprintln("réglage ignoré : $b") }
             if mode == "gateway" {
                 servitor.app.gateway(c)?
@@ -22,7 +25,8 @@ pub fn main() -> u8 {
             if mode == "doctor" { return servitor.app.doctor(c)? }
             0
         } catch {
-            _ => { std.sys.Stdio.eprintln("servitor: erreur fatale, base de données ou réglages illisibles"); 1 }
+            std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("servitor: réglages ou socket : $kind"); 1 }
+            _ => { std.sys.Stdio.eprintln("servitor: base de données illisible"); 1 }
         }
     }
 }

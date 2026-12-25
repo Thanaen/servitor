@@ -13,6 +13,8 @@ pub fn gateway(c: Config) needs { std.tasks.Tasks, http.Client, http.HostLookup,
     let _ = write_domains(mut db, c)?
     if !register_commands(c, bot) { log("discord: commandes non enregistrées") }
     // The brain user belongs to the group of this socket. Nobody else may open it.
+    // A sudden stop leaves the old socket file, which would refuse the new one.
+    try { std.sys.Fs.remove(c.tools)? } catch { _ => {} }
     let door = Door.open_door(c.tools, 0o660)?
     defer std.sys.Net.close_quiet(move door)
     // Three single threads, then the workers, then as many tool servers. The first worker is kept for

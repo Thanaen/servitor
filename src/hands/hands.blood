@@ -81,7 +81,7 @@ priv fn ensure(name: str, image: str, door: str) -> str from {} needs { std.sys.
         podman([
             "run", "-d", "--name", name.clone(), "--hostname", "servitor", "--network", "none", "--init", "--memory", "2g", "--pids-limit", "768", "--cpus", "2",
             "--security-opt", "no-new-privileges", "--cap-drop", "ALL", "--cap-add", "CHOWN,DAC_OVERRIDE,FOWNER,FSETID,SETUID,SETGID,KILL",
-            "-v", "$door:/run/sortie.sock", "-v", "$name:/home/agent", "-w", "/home/agent", image.clone(),
+            "-v", "$door:/run/sortie:ro", "-v", "$name:/home/agent", "-w", "/home/agent", image.clone(),
         ], [], 120)
     }
     if code == 0 { "" } else { "le conteneur ne démarre pas : ${servitor.domain.clip(out, 300)}" }
@@ -94,7 +94,7 @@ pub fn do_hands(q: std.json.Value) -> std.json.Value needs { std.sys.Process, st
     if place <= 0 { return result(1, "lieu invalide") }
     if op == "browse" {
         let name = "nav-$place"
-        let bad = ensure(name, "localhost/servitor-nav", "/run/servitor-egress/web.sock")
+        let bad = ensure(name, "localhost/servitor-nav", "/run/servitor-egress/web")
         if !bad.is_empty() { return result(125, bad) }
         let args: Vec<str> = ["exec", name.clone(), "agent-browser"]
         for a in jitems(q, "args") { match a.as_str() { .Some(s) => args.push(s.clone()), .None => {} } }
@@ -103,7 +103,7 @@ pub fn do_hands(q: std.json.Value) -> std.json.Value needs { std.sys.Process, st
         return fetch(name, jtext(q, "path"))
     }
     let name = "lieu-$place"
-    let bad = ensure(name, "localhost/servitor-lieu", "/run/servitor-egress/paquets.sock")
+    let bad = ensure(name, "localhost/servitor-lieu", "/run/servitor-egress/paquets")
     if !bad.is_empty() { return result(125, bad) }
     if op == "run" {
         // `timeout` ends the command inside the container; our own limit only ends the client.

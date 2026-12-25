@@ -1,0 +1,10 @@
+[Unit]
+Description=Servitor : cerveau
+[Socket]
+ListenStream=/run/servitor-brain.sock
+Accept=yes
+MaxConnections=16
+SocketUser=servitor
+SocketMode=0600
+[Install]
+WantedBy=sockets.target

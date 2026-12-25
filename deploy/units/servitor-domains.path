@@ -1,0 +1,6 @@
+[Unit]
+Description=Servitor : domaines ouverts par le propriétaire
+[Path]
+PathChanged=/var/lib/servitor/domains.txt
+[Install]
+WantedBy=multi-user.target

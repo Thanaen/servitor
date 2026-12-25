@@ -1,0 +1,7 @@
+[Unit]
+Description=Servitor : Images des conteneurs
+Wants=network-online.target
+After=network-online.target
+[Service]
+Type=oneshot
+ExecStart=/opt/servitor/current/deploy/servitor-images

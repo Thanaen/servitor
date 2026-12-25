@@ -1,0 +1,14 @@
+[Unit]
+Description=Servitor : une action dans un conteneur
+CollectMode=inactive-or-failed
+[Service]
+ExecStart=/opt/servitor/current/servitor hands
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+User=servitor-hands
+WorkingDirectory=/var/lib/servitor-hands
+EnvironmentFile=/etc/servitor/hands.env
+# The containers outlive the request that started them.
+KillMode=process
+InaccessiblePaths=-/etc/servitor -/var/lib/servitor -/var/lib/servitor-egress -/var/backups

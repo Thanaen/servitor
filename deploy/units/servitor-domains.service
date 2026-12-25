@@ -1,0 +1,6 @@
+[Unit]
+Description=Servitor : donne au proxy les domaines ouverts
+[Service]
+Type=oneshot
+# The gateway writes this file: only plain host names go through.
+ExecStart=/bin/sh -c 'grep -xE "[a-z0-9-]+(\\.[a-z0-9-]+)+" /var/lib/servitor/domains.txt > /var/lib/servitor-egress/domains.new; chmod 644 /var/lib/servitor-egress/domains.new; mv /var/lib/servitor-egress/domains.new /var/lib/servitor-egress/domains.txt; systemctl reload servitor-egress.service'

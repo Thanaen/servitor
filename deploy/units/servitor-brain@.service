@@ -1,0 +1,20 @@
+[Unit]
+Description=Servitor : un tour de Claude
+CollectMode=inactive-or-failed
+[Service]
+ExecStart=/bin/sh -c 't=$(cat "$CREDENTIALS_DIRECTORY/token"); [ -z "$t" ] || export CLAUDE_CODE_OAUTH_TOKEN="$t"; exec /opt/servitor/current/servitor brain'
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+User=servitor-brain
+SupplementaryGroups=servitor-tools
+LoadCredential=token:/etc/servitor/claude_token
+Environment=PATH=/opt/servitor/claude/current:/usr/bin:/bin HOME=/tmp DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 MCP_TIMEOUT=30000 MCP_TOOL_TIMEOUT=1900000
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+InaccessiblePaths=-/etc/servitor -/var/lib/servitor -/var/lib/servitor-egress -/var/backups
+MemoryMax=2G
+TasksMax=200

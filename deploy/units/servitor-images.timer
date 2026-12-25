@@ -1,0 +1,8 @@
+[Unit]
+Description=Servitor : Images des conteneurs
+[Timer]
+OnCalendar=Sun *-*-* 05:30:00
+Persistent=true
+RandomizedDelaySec=10m
+[Install]
+WantedBy=timers.target

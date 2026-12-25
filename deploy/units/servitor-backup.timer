@@ -1,0 +1,8 @@
+[Unit]
+Description=Servitor : Sauvegarde
+[Timer]
+OnCalendar=*-*-* 04:10:00
+Persistent=true
+RandomizedDelaySec=10m
+[Install]
+WantedBy=timers.target

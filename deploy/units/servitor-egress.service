@@ -1,0 +1,20 @@
+[Unit]
+Description=Servitor : sortie filtrée des conteneurs
+Wants=network-online.target
+After=network-online.target
+[Service]
+ExecStart=/usr/sbin/squid -N -f /opt/servitor/current/deploy/squid.conf
+ExecReload=/bin/kill -HUP $MAINPID
+User=proxy
+Group=proxy
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+InaccessiblePaths=-/etc/servitor -/var/lib/servitor
+ReadWritePaths=/var/lib/servitor-egress
+Restart=always
+RestartSec=2
+[Install]
+WantedBy=multi-user.target

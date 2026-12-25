@@ -1,0 +1,32 @@
+[Unit]
+Description=Servitor : passerelle
+Wants=servitor-front.service servitor-brain.socket servitor-hands.socket
+After=servitor-front.service network-online.target
+StartLimitIntervalSec=0
+[Service]
+ExecStart=/opt/servitor/current/servitor gateway
+User=servitor
+Group=servitor-tools
+UMask=0077
+LoadCredential=secrets:/etc/servitor/secrets
+StateDirectory=servitor
+StateDirectoryMode=0700
+RuntimeDirectory=servitor
+RuntimeDirectoryMode=0750
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+SystemCallFilter=@system-service
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost
+InaccessiblePaths=-/etc/servitor/secrets -/etc/servitor/claude_token -/var/backups
+MemoryMax=1G
+Restart=always
+RestartSec=2
+[Install]
+WantedBy=multi-user.target

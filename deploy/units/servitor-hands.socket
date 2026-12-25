@@ -1,0 +1,10 @@
+[Unit]
+Description=Servitor : mains
+[Socket]
+ListenStream=/run/servitor-hands.sock
+Accept=yes
+MaxConnections=16
+SocketUser=servitor
+SocketMode=0600
+[Install]
+WantedBy=sockets.target

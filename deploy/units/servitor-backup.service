@@ -1,0 +1,7 @@
+[Unit]
+Description=Servitor : Sauvegarde
+Wants=network-online.target
+After=network-online.target
+[Service]
+Type=oneshot
+ExecStart=/opt/servitor/current/deploy/servitor-backup

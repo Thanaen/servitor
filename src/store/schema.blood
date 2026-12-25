@@ -46,8 +46,16 @@ pub fn open(path: str) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.
     db
 }
 
+/// One more connection to a database that `open` prepared. Preparing takes the whole file for a moment, and
+/// connections that try it together refuse each other, so only the start of the service does it.
+pub fn join(path: str) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    db.set_busy_timeout(std.time.seconds(20))
+    db
+}
+
 pub fn prepare(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
-    db.set_busy_timeout(std.time.seconds(5))
+    db.set_busy_timeout(std.time.seconds(20))
     let _ = db.exec("PRAGMA journal_mode=WAL")?
     let _ = db.exec("CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT")?
     if get_meta(mut db, "schema")? == "" {
