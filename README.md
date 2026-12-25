@@ -1,0 +1,87 @@
+# servitor
+
+Un bot Discord pour un petit groupe de confiance, écrit en [Blood](https://github.com/anomalyco/blood). Il discute, se souvient, lance des automatisations, lit le web, travaille dans son propre conteneur et se met à jour seul. Son cerveau est le CLI Claude, avec un abonnement.
+
+Il lui faut une machine à lui : Ubuntu 24.04 ou Debian 13, 2 Go de mémoire au moins, 4 Go si plusieurs personnes l'utilisent en même temps.
+
+## Installer
+
+1. Crée une application sur le [portail Discord](https://discord.com/developers/applications). Active « Message Content Intent ». Invite le bot avec les droits : voir les salons, envoyer des messages, envoyer dans les fils, créer des fils publics, joindre des fichiers, intégrer des liens, lire l'historique, ajouter des réactions.
+2. Sur la machine, décompresse l'archive d'une version, puis lance :
+
+   ```sh
+   sudo deploy/install.sh
+   ```
+
+3. Mets ton identifiant Discord dans `owner`, dans `/etc/servitor/servitor.conf`.
+4. Range les deux secrets. Rien ne s'affiche quand tu les colles.
+
+   ```sh
+   claude setup-token                  # sur n'importe quelle machine où tu as un navigateur
+   sudo servitor-secret claude_token
+   sudo servitor-secret discord_token
+   sudo systemctl start servitor-gateway
+   ```
+
+5. Vérifie :
+
+   ```sh
+   sudo servitor-doctor
+   ```
+
+## S'en servir
+
+Le bot répond en message privé, quand on le mentionne, quand on lui répond, et dans les fils qu'il a ouverts. `/mode-libre` le laisse intervenir sans être appelé. Écrire pendant qu'il travaille corrige sa tâche en cours ; `stop` l'arrête.
+
+| Commande | Effet |
+|---|---|
+| `/memoire`, `/oublier`, `/partager` | Voir, effacer ou partager un souvenir. Un souvenir reste dans son lieu tant que personne ne le partage. |
+| `/taches`, `/supprimer-tache` | Voir ou supprimer les automatisations |
+| `/chut`, `/mode-libre`, `/personnalite`, `/fuseau` | Régler le bot dans ce lieu |
+| `/effacer-historique`, `/confidentialite` | Effacer sa copie de la conversation, savoir ce qu'il garde |
+| `/etat` | Voir si tout va bien et le quota restant |
+
+## Exploiter
+
+| Besoin | Commande |
+|---|---|
+| Vérifier chaque partie | `sudo servitor-doctor` |
+| Changer un secret | `sudo servitor-secret <nom>` |
+| Sauvegarder maintenant | `sudo servitor-backup` (une copie part chaque nuit, 14 jours gardés dans `/var/backups/servitor`) |
+| Revenir à une sauvegarde | `sudo servitor-restore <fichier>` : ce qui a été effacé depuis reste effacé, rien n'est renvoyé |
+| Mettre à jour maintenant | `sudo servitor-update` |
+| Reprendre un profil Hermes | `sudo servitor-import --help` |
+| Lire le journal | `journalctl -u servitor-gateway` |
+
+**Mises à jour.** Écris `REPO=<owner>/<repo>` dans `/etc/servitor/update.conf`. Pour un dépôt privé, mets un jeton GitHub en lecture seule dans `/etc/servitor/update_token` (droits 600). Chaque nuit, la machine vérifie la signature, attend que le bot soit libre, sauvegarde, bascule, puis teste Discord, Claude et les conteneurs. Une version qui échoue est annulée et n'est plus retentée.
+
+**Alerte externe.** Range l'adresse d'un contrôle de type healthchecks.io avec `sudo servitor-secret alert_url`. Le bot la contacte chaque minute tant que tout va bien ; le silence déclenche l'alerte.
+
+**Services MCP.** Une ligne par service dans `servitor.conf`, avec la liste des outils permis. Chaque lieu demande ton accord au premier usage.
+
+## Ce que l'agent ne peut pas faire
+
+| Partie | Utilisateur | Détient | Ne peut pas |
+|---|---|---|---|
+| `gateway` | `servitor` | Jeton Discord, clés des services, base | Lancer un programme, sortir sans passer par HAProxy |
+| `brain` | `servitor-brain` | Jeton Claude | Lire la base ou les autres secrets, atteindre les conteneurs |
+| `hands` | `servitor-hands` | Rien | Lire un secret, la base, ou parler au cerveau |
+| conteneurs | root dans le conteneur seulement | Les fichiers du lieu | Joindre la machine, le réseau local, un autre lieu ou un site que tu n'as pas ouvert |
+
+Une adresse que personne n'a écrite ni affichée demande un accord avant d'être ouverte. L'accord porte sur l'action exacte.
+
+**Limite connue.** Le navigateur ouvre toute adresse publique, et un clic peut envoyer des données à la page déjà ouverte.
+
+## Développer
+
+Le code est dans `src/`, l'installation dans `deploy/`. Les scripts de `tools/` compilent et testent dans une machine Linux depuis Windows.
+
+```sh
+blood check --all-errors && blood test    # le code
+tools/pack.sh                             # l'archive d'une version, dans dist/
+python3 tests/e2e/run.py dist/servitor    # scénarios avec un faux Discord et un faux Claude
+sudo tests/securite.sh                    # isolation, sur une machine installée
+sudo tests/majs.sh                        # mises à jour, retour arrière, restauration
+```
+
+Pour publier : change `VERSION` dans `src/discord/commands.blood` et `version` dans `package.blood`, puis lance `tools/release.sh`.

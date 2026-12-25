@@ -1,0 +1,26 @@
+name: ci
+on:
+  push: { branches: [main] }
+  pull_request:
+permissions: { contents: read }
+jobs:
+  tout:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - name: Blood, à la version fixée par package.blood
+        run: |
+          v=$(sed -nE 's/.*toolchain: "([^"]+)".*/\1/p' package.blood)
+          curl -fsSLO "https://github.com/anomalyco/blood/raw/v$v/tools/install/install.sh"
+          sh install.sh; echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq python3-aiohttp socat haproxy squid-openssl minisign clang lld shellcheck
+      - run: blood check --all-errors
+      - run: blood test
+      - run: tools/pack.sh
+      - run: python3 tests/e2e/run.py dist/servitor
+      - name: Scripts et réglages des proxys
+        run: |
+          shellcheck -S warning -x -e SC1090,SC1091,SC2034 deploy/*.sh deploy/servitor-{secret,doctor,backup,restore,images,update} tools/*.sh
+          haproxy -c -f deploy/haproxy.cfg
+          python3 -m py_compile deploy/servitor-import
