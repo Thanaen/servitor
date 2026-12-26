@@ -357,6 +357,7 @@ async def message_modifie(w):
     await w.ask('outil modifier_message {"texte":"x","lien":"https://discord.com/channels/g/42/555"}'); assert "pas de moi" in w.sent[-1]["content"]
     n = len(w.sent); await w.ask('outil modifier_message {"texte":"nouveau","lien":"https://discord.com/channels/5/701"}'); m = await w.asked(n)
     assert len(w.patched) == 1 and "nouveau" in m["content"]
+    await w.until(lambda: len(w.sent) >= n + 2, "attente dite")   # sinon cette phrase passe pour la réponse suivante
     await w.ask(f'outil modifier_message {{"texte":"piège","lien":"https://discord.com/channels/5/77/{m["id"]}"}}'); assert "ne se modifie pas" in w.sent[-1]["content"], w.sent[-1]
     await w.click(m, 0); await w.until(lambda: len(w.patched) == 2, "modification"); assert w.patched[1][:2] == ("701", "701")
 
