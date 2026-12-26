@@ -90,6 +90,14 @@ pub fn local_text(tz: time.TimeZone, at: i64, fmt: str) -> str from {} {
     std.time.format_civil(std.time.at_offset(std.time.Timestamp { ns: at * 1_000_000_000 }, tz.offset_at(at).offset_secs.to_i64()), fmt)
 }
 
+/// Before dawn, what people who have not slept mean by « demain ». Empty the rest of the day.
+pub fn night_note(tz: time.TimeZone, at: i64) -> str from {} {
+    let local = at + tz.offset_at(at).offset_secs.to_i64()
+    if local % 86400 >= 5 * 3600 { return "" }
+    let day = DAYS[((local / 86400 + 3) % 7).to_u64()]
+    " La nuit n'est pas finie : pour qui n'a pas dormi, « demain » veut dire ce $day et « ce soir » ou « aujourd'hui » peut encore vouloir dire la veille. Nomme le jour que tu retiens."
+}
+
 /// `vendredi 25 décembre 2026, 18:40`.
 pub fn say_date(tz: time.TimeZone, at: i64) -> str from {} {
     let local = at + tz.offset_at(at).offset_secs.to_i64()

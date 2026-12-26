@@ -201,7 +201,7 @@ pub fn talk_content(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, now: 
     if !past.is_empty() { body.push("<historique>\n$past</historique>\n") }
     body.push(done_lately(mut db, tz, t.place.id, now)?)
     if !useful.is_empty() { body.push("<souvenirs_utiles>\n$useful</souvenirs_utiles>\n") }
-    body.push("<maintenant>${servitor.agenda.say_date(tz, now)} (${t.person.tz})</maintenant>\n<nouveaux_messages>\n$fresh</nouveaux_messages>\n")
+    body.push("<maintenant>${servitor.agenda.say_date(tz, now)} (${t.person.tz}).${servitor.agenda.night_note(tz, now)}</maintenant>\n<nouveaux_messages>\n$fresh</nouveaux_messages>\n")
     if !later.is_empty() { body.push("<a_suivre>\n$later</a_suivre>\nTu répondras aux messages de <a_suivre> juste après, chacun à son tour. N'y réponds pas maintenant.\n") }
     let who = "${flat(t.person.name)}${if is_owner(c, t.person) { ", ton propriétaire" } else { "" }}"
     body.push(if servitor.store.is_called(mut db, t.place.id)? { "Réponds à $who." } else { "Personne ne t'appelle : $who vient de parler sans te mentionner. Si c'est à toi que ça s'adresse, par exemple la suite de votre échange ou une question où ton nom apparaît, réponds normalement. Sinon le silence est ton état normal : appelle rien_a_dire, sauf si tu apportes vraiment quelque chose. Une blague entre amis ne t'attend pas." })
