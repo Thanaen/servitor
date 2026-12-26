@@ -431,11 +431,11 @@ async def tache_reecrite(w):
 async def souvenir_partage(w):
     scope = lambda: w.sql("select scope, body from memory")[0]
     await w.ask('outil memoriser {"texte":"Ana adore le jazz","sujet":"Ana"}'); assert scope()[0] == "lieu"
-    assert "jazz" not in (await w.ask("consignes", who="2"))["content"]
+    n = len(w.sent); await w.ask("consignes", who="2"); await w.say("dis fini", who="2"); await w.until(lambda: [x for x in w.sent[n:] if x["content"] == "fini"], "consignes entières"); assert "jazz" not in "".join(x["content"] for x in w.sent[n:])
     r = await w.ask('outil partager_souvenir {"id":1}'); assert "pas encore dit" in r["content"] and scope()[0] == "lieu" and not r.get("components"), r
     r = await w.ask('outil partager_souvenir {"id":1}', who="2"); assert "n'existe pas" in r["content"], r
     await w.ask('dis oui, tu peux ;; outil partager_souvenir {"id":1}'); assert scope()[0] == "partout"
-    r = (await w.ask("contexte", who="2")) and (await w.ask("consignes", who="2"))["content"]; assert "jazz (partageable, dit par Ana le" in r or "jazz" in "".join(x["content"] for x in w.sent[-2:]), r
+    n = len(w.sent); await w.ask("consignes", who="2"); await w.until(lambda: "jazz (partageable, dit par Ana le" in "".join(x["content"] for x in w.sent[n:]), "souvenir partagé visible")
     await w.ask('outil corriger_souvenir {"id":1,"texte":"Ana déteste le jazz"}'); assert "adore" in scope()[1]
     await w.ask('dis oui, corrige ;; outil corriger_souvenir {"id":1,"texte":"Ana déteste le jazz"}'); assert "déteste" in scope()[1]
     assert not [x for x in w.sent if x.get("components")]
@@ -625,7 +625,7 @@ async def relecture_du_jour(w):
     await asyncio.sleep(1); w.set("update turn set started = started - 7200"); assert w.sql("select count(*) from turn where person_id = 0") == [(1,)]
     # L'issue fermée : Moka l'apprend, et un retour du problème compte de nouveau.
     w.closed = [{"html_url": "https://github.com/moi/servitor/issues/1", "state_reason": "completed"}]; w.kill(); w.up(); await w.until(lambda: w.ws is not None, "retour")
-    await w.until(lambda: w.sql("select state from feedback") == [("corrige",)], "correction apprise"); assert "Corrigé cette semaine" in (await w.ask("consignes"))["content"] or "Réponse trop longue" in "".join(x["content"] for x in w.sent)
+    await w.until(lambda: w.sql("select state from feedback") == [("corrige",)], "correction apprise"); await w.ask("consignes"); await w.until(lambda: "Corrigé cette semaine" in "".join(x["content"] for x in w.sent), "correction dite")
     n = len(issues()); await w.ask('outil signaler_probleme {"titre":"Réponse trop longue","detail":"encore"}'); await w.until(lambda: len(issues()) > n, "de retour", 40); assert "de retour" in issues()[-1][2]["body"]
 
 @scenario
