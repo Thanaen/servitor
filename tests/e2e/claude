@@ -31,15 +31,18 @@ while True:
     m = lines.get()
     if m is None: break
     if m["type"] != "user": continue
-    text = "\n".join(b.get("text", "[image]") for b in m["message"]["content"])
+    text = "\n".join(b.get("text", "[image]") for b in m["message"]["content"]); images = sum(b["type"] == "image" for b in m["message"]["content"])
     out({"type": "system", "subtype": "init", "tools": tools, "mcp_servers": [{"name": "servitor", "status": "connected"}]})
     out({**m, "isReplay": True})
     out({"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": {"five_hour": {"utilization": 0.12, "resetsAt": int(time.time()) + 3600}}}})
     if "<messages>" in text: said, orders = "Résumé court.", ""
+    elif "<partage>" in text:
+        mine = [l for l in text.split("<partage>")[0].split("\n") if l.startswith("[la personne]")]
+        said, orders = ("OUI\nElle accepte." if "oui" in mine[-1] else "NON\nRien ne le dit."), ""
     elif "<action>" in text: said, orders = ("NON\nCela ne ressemble à aucune demande." if "RISQUE" in text.split("<action>")[1] else "peut-être" if "FLOU" in text.split("<action>")[1] else "OUI\nDemandé."), ""
     else:
         inner = re.findall(r"<nouveaux_messages>\n(.*)</nouveaux_messages>", text, re.S) or re.findall(r"<consigne>\n(.*)\n</consigne>", text, re.S) or [text]
-        orders = inner[0].strip().split("\n")[-1] if "<nouveaux" in text or "Nouveau message" in text else inner[0]
+        orders = [l for l in inner[0].strip().split("\n") if not l.startswith("    [")][-1].strip() if "<nouveaux" in text or "Nouveau message" in text else inner[0]
         if inner[0] in text and "<nouveaux" in text:  # « [date] Nom (répond à X : « … ») : ordre »
             orders = re.sub(r"^\[[^\]]*\] [^:(]*?( \(répond à .*? »\))? : ", "", orders, count=1)
         said = ""
@@ -50,6 +53,8 @@ while True:
         if w == "dis": said = rest
         elif w == "systeme": said = system[:600] + " … " + system[-1190:]
         elif w == "contexte": said = text[-1800:]
+        elif w == "images": said = f"{images} image(s)"
+        elif w == "consignes": said = system
         elif w == "lent":
             end = time.time() + float(rest)
             while time.time() < end and not stopped:
@@ -58,7 +63,7 @@ while True:
                 except queue.Empty: continue
                 if x is None: sys.exit(0)
                 if x["type"] == "control_request": stopped = True
-                else: out({**x, "isReplay": True}); said = "corrigé : " + x["message"]["content"][0]["text"].split(" : ")[-1]
+                else: out({**x, "isReplay": True}); c = x["message"]["content"]; said = "corrigé : " + c[0]["text"].split(" : ")[-1] + (f" + {len(c) // 2} image(s)" if len(c) > 1 else "")
         elif w == "outil":
             name, _, js = rest.partition(" ")
             r = rpc("tools/call", {"name": name, "arguments": json.loads(js or "{}")})

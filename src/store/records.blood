@@ -82,10 +82,14 @@ pub fn take_work(mut db: bsqlite.Database, o: Offer) -> Option<Work> needs { std
         let m = d.query("SELECT place_id, max(person_id) FROM message WHERE state = '$WAITING' AND place_id NOT IN ($BUSY) GROUP BY place_id ORDER BY min(id) LIMIT 1")?
         if !m.is_empty() {
             let place_id = int_at(m, 0, 0)
-            // The person served is the author of the last message.
-            let who = int_at(d.query_params("SELECT person_id FROM message WHERE place_id = ? AND state = '$WAITING' ORDER BY id DESC LIMIT 1", [num(place_id)])?, 0, 0)
+            // A turn has the rights of one person, so it answers one person: the first who called, or the last
+            // who spoke when nobody did. The next caller gets the next turn.
+            let who = int_at(d.query_params("SELECT person_id FROM message WHERE place_id = ? AND state = '$WAITING' ORDER BY called DESC, CASE called WHEN 1 THEN id ELSE -id END LIMIT 1", [num(place_id)])?, 0, 0)
+            let next = int_at(d.query_params("SELECT min(id) FROM message WHERE place_id = ? AND state = '$WAITING' AND called = 1 AND person_id <> ?", [num(place_id), num(who)])?, 0, 0)
             let t = start_turn(mut d, place_id, who, 0, o.token, o.model, o.now)?
-            let _ = d.exec_params("UPDATE message SET state = '$TAKEN' WHERE place_id = ? AND state = '$WAITING'", [num(place_id)])?
+            let _ = d.exec_params("UPDATE message SET state = '$TAKEN' WHERE place_id = ?1 AND state = '$WAITING' AND person_id = ?2 AND (?3 = 0 OR id < ?3)", [num(place_id), num(who), num(next)])?
+            // What the others said to nobody is context.
+            let _ = d.exec_params("UPDATE message SET state = '$SEEN' WHERE place_id = ? AND state = '$WAITING' AND called = 0", [num(place_id)])?
             return .Some(Work.Talk { place_id, turn: t })
         }
         let a = approvals_of(d.query("SELECT $APPROVAL_COLS FROM approval WHERE state = 'accorde' AND place_id NOT IN ($BUSY) ORDER BY id LIMIT 1")?)
@@ -126,6 +130,12 @@ pub fn last_call(mut db: bsqlite.Database) -> i64 needs { std.sys.Fs } fails { b
 /// Whether a tool succeeded during a turn, after the call `since`. Tells an explicit silence from a failure.
 pub fn called(mut db: bsqlite.Database, turn_id: i64, tool: str, since: i64) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
     !db.query_params("SELECT 1 FROM tool_call WHERE turn_id = ? AND tool = ? AND ok = 1 AND id > ? LIMIT 1", [num(turn_id), txt(tool), num(since)])?.is_empty()
+}
+
+/// Whether a turn read something that nobody of the group wrote: a page, a file, a service. What it wants to keep
+/// afterwards may come from there.
+pub fn read_outside(mut db: bsqlite.Database, turn_id: i64) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    !db.query_params("SELECT 1 FROM tool_call WHERE turn_id = ? AND (tool IN ('WebSearch', 'lire_page', 'telecharger', 'navigateur', 'shell', 'voir_image', 'voir_forum') OR instr(tool, '__') > 0) LIMIT 1", [num(turn_id)])?.is_empty()
 }
 
 /// An action waiting for a click. `args` is exactly what will run.

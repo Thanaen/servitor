@@ -73,10 +73,10 @@ priv fn note_quota(mut db: bsqlite.Database, info: std.json.Value) needs { std.s
 }
 
 /// Addresses found by a web search become readable in this place.
-priv fn note_search(mut db: bsqlite.Database, place_id: i64, line: std.json.Value) needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+priv fn note_search(mut db: bsqlite.Database, turn: i64, place_id: i64, line: std.json.Value) needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
     for b in jitems(line, "message.content") {
         let t = jtext(b, "content")
-        if t.starts_with("Web search results") { for u in servitor.domain.find_urls(t) { servitor.store.see_url(mut db, place_id, u.key, wall())? } }
+        if t.starts_with("Web search results") { servitor.store.log_call(mut db, turn, "WebSearch", "", true, "", wall(), 0)?; for u in servitor.domain.find_urls(t) { servitor.store.see_url(mut db, place_id, u.key, wall())? } }
     }
 }
 
@@ -125,9 +125,12 @@ priv fn follow(mut db: bsqlite.Database, c: Config, bot: Bot, q: Question, searc
                     }
                     if q.place_id != 0 {
                         for m in servitor.store.waiting(mut db, q.place_id)? {
-                            if m.person_id != q.person_id { break }
+                            // Someone else who calls gets the next turn. What nobody addressed to the bot can wait.
+                            if m.person_id != q.person_id { if m.called { break } else { continue } }
+                            let t: Option<Ctx> = match servitor.store.turn(mut db, q.turn)? { .Some(x) => context_of(mut db, x)?, .None => .None }
+                            let more = match t { .Some(x) => added_content(mut db, c, bot, x, m)?, .None => break }
                             servitor.store.set_message_state(mut db, m.id, servitor.store.TAKEN)?
-                            try { link.send(user_line([text_block("Nouveau message pendant ton travail, tiens-en compte sans repartir de zéro :\n${m.author} : ${written_voice(mut db, c, m)?.body}")]))? } catch { _ => return broken("le cerveau a coupé") }
+                            try { link.send(user_line(more))? } catch { _ => return broken("le cerveau a coupé") }
                             sent += 1
                             since = servitor.store.last_call(mut db)?
                         }
@@ -146,7 +149,7 @@ priv fn follow(mut db: bsqlite.Database, c: Config, bot: Bot, q: Question, searc
                     for m in jitems(v, "mcp_servers") { if jtext(m, "status") == "failed" { return broken("Claude ne joint pas mes outils") } }
                 }
                 if kind == "user" && jbool(v, "isReplay") { taken += 1 }
-                if kind == "user" { note_search(mut db, search_place, v)? }
+                if kind == "user" { note_search(mut db, q.turn, search_place, v)? }
                 if kind == "rate_limit_event" { match jat(v, "rate_limit_info") { .Some(i) => note_quota(mut db, i)?, .None => {} } }
                 if kind == "result" {
                     let tokens_in = jint(v, "usage.input_tokens") + jint(v, "usage.cache_creation_input_tokens") + jint(v, "usage.cache_read_input_tokens")

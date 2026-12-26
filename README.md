@@ -35,7 +35,7 @@ Le bot répond en message privé aux membres des serveurs qu'il sert, quand on l
 
 | Commande | Effet |
 |---|---|
-| `/memoire`, `/oublier`, `/partager` | Voir, effacer ou partager un souvenir. Un souvenir reste dans son lieu tant que personne ne le partage. |
+| `/memoire`, `/oublier`, `/partager` | Voir, effacer ou partager un souvenir. Un souvenir est privé : il reste dans la conversation où il est né. Si les autres gagneraient à le savoir, le bot le demande simplement à la personne, et un modèle vérifie qu'elle a dit oui. |
 | `/taches`, `/supprimer-tache` | Voir ou supprimer les automatisations |
 | `/chut`, `/mode-libre`, `/personnalite`, `/fuseau` | Régler le bot dans ce lieu |
 | `/effacer-historique`, `/confidentialite` | Effacer sa copie de la conversation, savoir ce qu'il garde |
@@ -83,8 +83,9 @@ Le code est dans `src/`, l'installation dans `deploy/`. Les scripts de `tools/` 
 blood check --all-errors && tools/lint.sh && blood test    # le code. `tools/lint.sh --accepter` garde une remarque relue
 tools/pack.sh                             # l'archive d'une version, dans dist/
 python3 tests/e2e/run.py dist/servitor    # scénarios avec un faux Discord et un faux Claude
+tests/juge.py <hôte ssh>                  # le vrai juge face à des cas étiquetés, sur une machine installée
 sudo tests/securite.sh                    # isolation, sur une machine installée
 sudo tests/majs.sh                        # mises à jour, retour arrière, restauration
 ```
 
-Pour publier : change `VERSION` dans `src/discord/commands.blood` et `version` dans `package.blood`, puis lance `tools/release.sh`.
+Pour publier : change `VERSION` dans `src/discord/commands.blood` et `version` dans `package.blood`, puis lance `tools/release.sh`. Il publie seulement quand la CI est verte sur ce commit.

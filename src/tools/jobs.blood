@@ -25,7 +25,8 @@ priv fn create_job(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, args: 
     let j = servitor.store.Job { place_id: to, person_id: t.person.id, kind, title: flat(jtext(args, "titre")), payload: jtext(args, "contenu"), script: jtext(args, "controle"), cron, tz: t.person.tz.clone(), next_at: next, urgent: jbool(args, "urgent") }
     if too_long(j) { return no(TOO_LONG) }
     let (needed, by_owner) = consent(mut db, t, j)?
-    if needed { return ask_job(mut db, c, bot, t, "creer_tache", j, j, by_owner, tz)? }
+    // A page could dictate an instruction that would come back later as a wish of the person.
+    if needed || (j.kind == "agent" && servitor.store.read_outside(mut db, t.turn)?) { return ask_job(mut db, c, bot, t, "creer_tache", j, j, by_owner, tz)? }
     let id = servitor.store.add_job(mut db, j, now)?
     yes("Tâche $id créée. Prochaine fois : ${servitor.agenda.say_date(tz, next)}.")
 }
@@ -75,7 +76,7 @@ priv fn change_job(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: 
             let rewritten = jhas(args, "titre") || jhas(args, "contenu") || jhas(args, "rythme")
             let revived = j.state == "active" && found.state != "active"
             let (needed, by_owner) = consent(mut db, t, j)?
-            if needed && (rewritten || revived) { return ask_job(mut db, c, bot, t, name, found, j, by_owner, tz)? }
+            if (needed && (rewritten || revived)) || (j.kind == "agent" && jhas(args, "contenu") && servitor.store.read_outside(mut db, t.turn)?) { return ask_job(mut db, c, bot, t, name, found, j, by_owner, tz)? }
             servitor.store.save_job(mut db, j)?
             yes("Modifiée. ${if j.state == "active" { "Prochaine fois : ${servitor.agenda.say_date(tz, j.next_at)}." } else { "Elle est suspendue." }}")
         }

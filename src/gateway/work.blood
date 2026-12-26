@@ -44,7 +44,7 @@ priv fn say(mut db: bsqlite.Database, place_id: i64, text: str, reply_to: str, k
 }
 
 priv fn talk(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.store.Turn, t: Ctx) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
-    let q = Question { turn: turn.id, token: turn.token.clone(), model: c.model.clone(), system: system_prompt(mut db, c, t)?, content: talk_content(mut db, c, bot, t, wall())?, place_id: t.place.id, person_id: t.person.id, channel: if t.place.free_mode { "" } else { t.place.discord_id.clone() } }
+    let q = Question { turn: turn.id, token: turn.token.clone(), model: c.model.clone(), system: system_prompt(mut db, c, t)?, content: talk_content(mut db, c, bot, t, wall())?, place_id: t.place.id, person_id: t.person.id, channel: if servitor.store.is_called(mut db, t.place.id)? { t.place.discord_id.clone() } else { "" } }
     let told = ask_model(mut db, c, bot, q, t.place.id)?
     let silent = servitor.store.called(mut db, turn.id, "rien_a_dire", told.since)?
     let last = if t.place.kind is .Dm { "" } else { servitor.store.last_message_of(mut db, t.place.id, t.person.id)? }
@@ -53,7 +53,8 @@ priv fn talk(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.store
         match told.outcome {
             .Said(text) => { if !silent && !text.is_empty() { say(mut d, t.place.id, text, last, "t${turn.id}", 0, 0)? } }
             .Stopped => {}
-            .Failed(f) => {
+            // Nobody waits for an answer that nobody asked.
+            .Failed(f) => if servitor.store.is_called(mut d, t.place.id)? {
                 let why = match f.kind { .LoggedOut => "Je suis déconnecté de Claude. Mon propriétaire est prévenu.", .NoQuota => "Mon quota est épuisé. ${back_at(mut d, c)?}", .Broken => "Je n'ai pas réussi à répondre : ${f.why}. Renvoie ton message pour que je réessaie." }
                 servitor.store.enqueue(mut d, servitor.store.Outgoing { place_id: t.place.id, body: why, reply_to: last, nonce: "t${turn.id}-e", remember: false }, wall())?
             }

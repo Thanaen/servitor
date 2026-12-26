@@ -50,3 +50,19 @@ test "history search stays in its place and ignores accents" {
         assert search_messages(mut db, salon, "the", 10)?.len() == 0
     }
 }
+
+test "a new memory stays in mind next to many trusted ones" {
+    provide { std.sys.Host } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        prepare(mut db)?
+        let dm = seed_place(mut db, .Dm, "1", "", 0)?
+        for i in 0..200 { let _ = add_memory(mut db, Memory { place_id: dm.id, person_id: 1, body: "ancien $i", trust: 80, updated: 5 })? }
+        let fresh = add_memory(mut db, Memory { place_id: dm.id, person_id: 1, body: "appris hier", updated: 6 })?
+        let known = main_memories(mut db, dm)?
+        assert known[0].id == fresh && known.len() >= 60 && known.len() <= 70
+        // Rating a memory changes its trust, not its age.
+        rate_memory(mut db, 1, 5)?
+        assert main_memories(mut db, dm)?[0].id == fresh
+    }
+}

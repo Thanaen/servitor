@@ -22,7 +22,7 @@ test "a place has one turn at a time and conversations come first" {
         let _ = add_message(mut db, Message { place_id: 1, person_id: 7, discord_id: "a", author: "x", body: "b", state: WAITING, at: 1 })?
         let _ = add_message(mut db, Message { place_id: 1, person_id: 8, discord_id: "b", author: "x", body: "b", state: WAITING, at: 1 })?
         assert kind(take_work(mut db, offer("t1"))?) == "Talk"
-        assert (turn_by_token(mut db, "t1")? ?? Turn { id: 0, place_id: 0, person_id: 0, job_run_id: 0, token: "", state: "" }).person_id == 8
+        assert (turn_by_token(mut db, "t1")? ?? Turn { id: 0, place_id: 0, person_id: 0, job_run_id: 0, token: "", state: "" }).person_id == 7
         let _ = add_message(mut db, Message { place_id: 1, person_id: 7, discord_id: "c", author: "x", body: "b", state: WAITING, at: 2 })?
         assert take_work(mut db, offer("t2", true))? is .None
         assert take_work(mut db, offer("t2", false, true))? is .None
@@ -32,7 +32,7 @@ test "a place has one turn at a time and conversations come first" {
         assert turn_by_token(mut db, "t1")? is .None
         end_turn(mut db, 1, "fini", "", 0, 0, 11)?
         assert kind(take_work(mut db, offer("t4"))?) == "Talk"
-        assert requeue_taken(mut db)? == 3
+        assert requeue_taken(mut db)? == 2
         assert kind(take_work(mut db, offer("t5"))?) == "Talk"
     }
 }

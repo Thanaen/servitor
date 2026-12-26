@@ -154,7 +154,7 @@ priv fn on_event(mut db: bsqlite.Database, c: Config, bot: Bot, kind: str, d: st
     if kind == "GUILD_CREATE" { learn_guild(mut db, d, bot.id)? }
     if kind == "CHANNEL_CREATE" || kind == "CHANNEL_UPDATE" || kind == "THREAD_CREATE" || kind == "THREAD_UPDATE" { let _ = learn_channel(mut db, d, "", bot.id)? }
     if kind == "MESSAGE_CREATE" { on_message(mut db, c, bot, d)? }
-    if kind == "MESSAGE_UPDATE" && jhas(d, "content") { servitor.store.edit_message(mut db, jtext(d, "id"), readable(jtext(d, "content"), d, bot.id, c.name))? }
+    if kind == "MESSAGE_UPDATE" && jhas(d, "content") { servitor.store.edit_message(mut db, jtext(d, "id"), std.text.trim("${readable(jtext(d, "content"), d, bot.id, c.name)}${forwarded(d)}"))? }
     if kind == "MESSAGE_DELETE" { servitor.store.delete_message(mut db, jtext(d, "id"), wall())? }
     if kind == "MESSAGE_DELETE_BULK" { for id in jitems(d, "ids") { match id.as_str() { .Some(x) => servitor.store.delete_message(mut db, x, wall())?, .None => {} } } }
     if kind == "INTERACTION_CREATE" { on_interaction(mut db, c, bot, d)? }
@@ -190,7 +190,7 @@ priv fn catch_up(mut db: bsqlite.Database, c: Config, bot: Bot) needs { http.Cli
         for m in batch {
             // The REST form of a message has no server id.
             let o = std.json.object()
-            for k in ["id", "type", "content", "author", "mentions", "mention_roles", "attachments", "channel_id", "message_reference", "referenced_message", "timestamp"] {
+            for k in ["id", "type", "content", "author", "mentions", "mention_roles", "attachments", "channel_id", "message_reference", "message_snapshots", "referenced_message", "timestamp"] {
                 match jat(m, k) { .Some(x) => o.push(k, x.to_owned()), .None => {} }
             }
             if !p.2.is_empty() { o.push("guild_id", js(p.2)) }

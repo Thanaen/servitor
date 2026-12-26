@@ -82,7 +82,7 @@ priv fn on_click(mut db: bsqlite.Database, c: Config, d: std.json.Value, p: serv
     respond(c, d, 7, "${jtext(d, "message.content")}\n${if yes { "✅ Accepté" } else { "❌ Refusé" }} par $by.", false)
 }
 
-pub const PRIVACY: str = "**Ce que je garde**\n- Les messages des lieux où je suis, sur la machine de mon propriétaire. Lui seul peut techniquement les lire, DM compris.\n- Les souvenirs que je note. Ce qui est dit en DM reste en DM.\n- Le texte utile à une réponse est envoyé à Claude, d'Anthropic.\n\n**Ce que tu peux faire**\n- `/memoire` pour voir, `/oublier` pour effacer.\n- `/effacer-historique` pour vider ma copie de la conversation.\n- Supprimer un message sur Discord le supprime aussi chez moi."
+pub const PRIVACY: str = "**Ce que je garde**\n- Les messages des lieux où je suis, sur la machine de mon propriétaire. Lui seul peut techniquement les lire, DM compris.\n- Les souvenirs que je note. Ils sont privés : ils restent dans la conversation où ils sont nés. Je te demande avant d'en rendre un partageable avec les autres.\n- Mes conversations, résumés compris, passent par Claude, d'Anthropic. Les messages vocaux sont transcrits par OpenAI.\n- Quand quelque chose marche mal, j'envoie une description technique à mon propriétaire, sur un dépôt GitHub privé.\n\n**Ce que tu peux faire**\n- `/memoire` pour voir, `/oublier` pour effacer.\n- `/effacer-historique` pour vider ma copie de la conversation et son résumé.\n- Supprimer un message sur Discord l'efface aussi de ma copie. Il peut rester dans mon résumé, mes journaux (90 jours) et mes sauvegardes."
 
 priv fn run_command(mut db: bsqlite.Database, c: Config, d: std.json.Value, p: servitor.domain.Place, who: Actor) -> str needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
     let name = jtext(d, "data.name")
@@ -99,7 +99,7 @@ priv fn run_command(mut db: bsqlite.Database, c: Config, d: std.json.Value, p: s
         let all = servitor.store.visible_memories(mut db, p, 60)?
         if all.len() == 0 { return "Je n'ai aucun souvenir ici." }
         let out: str = ""
-        for m in all { out.push("`${m.id}` ${if m.about.is_empty() { "" } else { "**${m.about}** : " }}${servitor.domain.clip(m.body, 160)}${if m.scope == "lieu" { "" } else { " _(${m.scope})_" }}\n") }
+        for m in all { out.push("`${m.id}` ${if m.about.is_empty() { "" } else { "**${m.about}** : " }}${servitor.domain.clip(m.body, 160)}${if m.scope == "lieu" { " _(privé)_" } else { " _(partageable)_" }}\n") }
         return out
     }
     if name == "oublier" || name == "partager" {
@@ -193,7 +193,7 @@ pub fn state_text(mut db: bsqlite.Database, c: Config, now: i64) -> str needs { 
     out
 }
 
-pub const VERSION: str = "1.0.1"
+pub const VERSION: str = "1.1.0"
 
 /// The lasting permission a request may become. Empty when each request must be asked again.
 pub fn lasting(a: servitor.store.Approval) -> str {

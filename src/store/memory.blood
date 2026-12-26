@@ -9,7 +9,8 @@ pub struct Memory {
     pub person_id: i64
     /// Who or what it is about.
     pub about: str = ""
-    /// `lieu`: only where it was born. `serveur`: every channel of that server. `partout`: everywhere.
+    /// `lieu`: private, known only where it was born. `partout`: shared, its author agreed. `serveur`: shared
+    /// with one server, by the command `/partager` only.
     pub scope: str = "lieu"
     pub body: str
     pub trust: i64 = 50
@@ -17,9 +18,11 @@ pub struct Memory {
     pub source: str = "membre"
     pub state: str = "actif"
     pub updated: i64
+    /// Name of the person who said it.
+    pub author: str = ""
 }
 
-priv const MEM_COLS: str = "m.id, m.place_id, m.guild_id, m.person_id, m.about, m.scope, m.body, m.trust, m.source, m.state, m.updated"
+priv const MEM_COLS: str = "m.id, m.place_id, m.guild_id, m.person_id, m.about, m.scope, m.body, m.trust, m.source, m.state, m.updated, (SELECT p.name FROM person p WHERE p.id = m.person_id)"
 
 /// The one rule of visibility. `?1` is the place, `?2` its parent for a thread, `?3` its server.
 /// Nothing else may read `memory` for a conversation.
@@ -34,25 +37,41 @@ priv fn memories_of(r: bsqlite.RowSet) -> Vec<Memory> {
     for i in 0..r.len() {
         out.push(Memory {
             id: int_at(r, i, 0), place_id: int_at(r, i, 1), guild_id: text_at(r, i, 2), person_id: int_at(r, i, 3), about: text_at(r, i, 4), scope: text_at(r, i, 5),
-            body: text_at(r, i, 6), trust: int_at(r, i, 7), source: text_at(r, i, 8), state: text_at(r, i, 9), updated: int_at(r, i, 10),
+            body: text_at(r, i, 6), trust: int_at(r, i, 7), source: text_at(r, i, 8), state: text_at(r, i, 9), updated: int_at(r, i, 10), author: text_at(r, i, 11),
         })
     }
     out
 }
 
 pub fn add_memory(mut db: bsqlite.Database, m: Memory) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
-    let same = db.query_params("SELECT id FROM memory WHERE place_id = ? AND scope = ? AND about = ? AND body = ?", [num(m.place_id), txt(m.scope), txt(m.about), txt(m.body)])?
+    let same = db.query_params("SELECT id FROM memory WHERE place_id = ? AND about = ? AND body = ?", [num(m.place_id), txt(m.about), txt(m.body)])?
     if !same.is_empty() { return int_at(same, 0, 0) }
     let _ = db.exec_params("INSERT INTO memory(place_id, guild_id, person_id, about, scope, body, trust, source, state, created, updated) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         [num(m.place_id), txt(m.guild_id), num(m.person_id), txt(m.about), txt(m.scope), txt(m.body), num(m.trust), txt(m.source), txt(m.state), num(m.updated), num(m.updated)])?
     db.last_insert_rowid()
 }
 
-/// Everything a conversation may know, most trusted and most recent first.
-pub fn visible_memories(mut db: bsqlite.Database, p: servitor.domain.Place, limit: i64) -> Vec<Memory> needs { std.sys.Fs } fails { bsqlite.Error } {
+priv fn memories_by(mut db: bsqlite.Database, p: servitor.domain.Place, order: str, limit: i64) -> Vec<Memory> needs { std.sys.Fs } fails { bsqlite.Error } {
     let args = seen_from(p)
     args.push(num(limit))
-    memories_of(db.query_params("SELECT $MEM_COLS FROM memory m WHERE $VISIBLE ORDER BY m.trust DESC, m.updated DESC LIMIT ?4", args)?)
+    memories_of(db.query_params("SELECT $MEM_COLS FROM memory m WHERE $VISIBLE ORDER BY $order LIMIT ?4", args)?)
+}
+
+/// What a conversation may know, for a person who looks: what was born here first, then the most recent.
+pub fn visible_memories(mut db: bsqlite.Database, p: servitor.domain.Place, limit: i64) -> Vec<Memory> needs { std.sys.Fs } fails { bsqlite.Error } {
+    memories_by(mut db, p, "m.scope = 'lieu' DESC, m.updated DESC, m.id DESC", limit)?
+}
+
+/// What the model always has in mind: what it learned last, then what it trusts most. Trust alone would hide
+/// every new memory behind the old ones.
+pub fn main_memories(mut db: bsqlite.Database, p: servitor.domain.Place) -> Vec<Memory> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let out = memories_by(mut db, p, "m.updated DESC, m.id DESC", 30)?
+    for m in memories_by(mut db, p, "m.trust DESC, m.updated DESC", 40)? {
+        let known = false
+        for o in out { if o.id == m.id { known = true } }
+        if !known { out.push(m.clone()) }
+    }
+    out
 }
 
 /// Memories holding any of the words. Those holding the most words come first.
@@ -95,8 +114,8 @@ pub fn update_memory(mut db: bsqlite.Database, id: i64, body: str, now: i64) nee
 }
 
 /// Moves trust up or down, between 0 and 100.
-pub fn rate_memory(mut db: bsqlite.Database, id: i64, delta: i64, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
-    let _ = db.exec_params("UPDATE memory SET trust = max(0, min(100, trust + ?)), updated = ? WHERE id = ?", [num(delta), num(now), num(id)])?
+pub fn rate_memory(mut db: bsqlite.Database, id: i64, delta: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("UPDATE memory SET trust = max(0, min(100, trust + ?)) WHERE id = ?", [num(delta), num(id)])?
 }
 
 pub fn share_memory(mut db: bsqlite.Database, id: i64, scope: str, guild_id: str) needs { std.sys.Fs } fails { bsqlite.Error } {

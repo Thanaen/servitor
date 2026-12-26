@@ -54,11 +54,28 @@ pub fn readable(body: str, d: std.json.Value, me: str, my_name: str) -> str {
 
 priv fn files_json(d: std.json.Value) -> str {
     let out: Vec<std.json.Value> = []
-    for a in jitems(d, "attachments") {
-        out.push(jobj([("name", js(jtext(a, "filename"))), ("type", js(jtext(a, "content_type"))), ("size", jn(jint(a, "size"))), ("url", js(jtext(a, "url")))]))
+    for a in attachments(d) {
+        out.push(jobj([("name", js(jtext(a, "filename"))), ("type", js(jtext(a, "content_type"))), ("size", jn(jint(a, "size"))), ("url", js(jtext(a, "url"))), ("w", jn(jint(a, "width"))), ("h", jn(jint(a, "height")))]))
     }
     jlist(out).encode()
 }
+
+/// The files of a message, and those of the message it forwards.
+priv fn attachments(d: std.json.Value) -> Vec<std.json.Value> {
+    let out = jitems(d, "attachments")
+    for s in jitems(d, "message_snapshots") { for a in jitems(s, "message.attachments") { out.push(a.clone()) } }
+    out
+}
+
+/// The text of a forwarded message, which Discord keeps apart.
+pub fn forwarded(d: std.json.Value) -> str {
+    let out: str = ""
+    for s in jitems(d, "message_snapshots") { out.push("\n[message transféré] « ${jtext(s, "message.content")} »") }
+    out
+}
+
+/// The name shown for the author of a message.
+priv fn name_in(d: std.json.Value) -> str { if jhas(d, "member.nick") { jtext(d, "member.nick") } else if jhas(d, "author.global_name") { jtext(d, "author.global_name") } else { jtext(d, "author.username") } }
 
 /// What a message received from Discord leads to.
 @derive(Copy, Eq, Show)
@@ -105,7 +122,7 @@ pub fn hear(mut db: bsqlite.Database, c: Config, me: str, d: std.json.Value, now
         free_mode: p.free_mode,
     })
     if choice == .Ignore { return .Nothing }
-    let name = if jhas(d, "member.nick") { jtext(d, "member.nick") } else if jhas(d, "author.global_name") { jtext(d, "author.global_name") } else { jtext(d, "author.username") }
+    let name = name_in(d)
     let person_id = servitor.store.upsert_person(mut db, author, name, jbool(d, "author.bot"), now)?
     servitor.store.touch_member(mut db, p.id, person_id, now)?
     let body = readable(raw, d, me, c.name)
@@ -116,12 +133,12 @@ pub fn hear(mut db: bsqlite.Database, c: Config, me: str, d: std.json.Value, now
     let answer = (choice == .Reply || choice == .MayReply) && now - sent < 12 * 3600
     let is_order = answer && (order == "stop" || order == "chut")
     let added = servitor.store.add_message(mut db, servitor.store.Message {
-        place_id: p.id, person_id, discord_id: jtext(d, "id"), author: name, body, files: files_json(d), reply_to: jtext(d, "message_reference.message_id"),
-        state: if answer && !is_order { servitor.store.WAITING } else { servitor.store.SEEN }, at: now,
+        place_id: p.id, person_id, discord_id: jtext(d, "id"), author: name, body: std.text.trim("$body${forwarded(d)}"), files: files_json(d), reply_to: if jint(d, "message_reference.type") == 1 { "" } else { jtext(d, "message_reference.message_id") },
+        state: if answer && !is_order { servitor.store.WAITING } else { servitor.store.SEEN }, called: choice == .Reply, at: now,
     })?
     if added is .None { return .Nothing }
-    for u in servitor.domain.find_urls(raw) { servitor.store.see_url(mut db, p.id, u.key, now)? }
-    for a in jitems(d, "attachments") { for u in servitor.domain.find_urls(jtext(a, "url")) { servitor.store.see_url(mut db, p.id, u.key, now)? } }
+    for u in servitor.domain.find_urls("$raw${forwarded(d)}") { servitor.store.see_url(mut db, p.id, u.key, now)? }
+    for a in attachments(d) { for u in servitor.domain.find_urls(jtext(a, "url")) { servitor.store.see_url(mut db, p.id, u.key, now)? } }
     if is_order && order == "stop" { let _ = servitor.store.stop_turn(mut db, p.id)?; return .Stop(p.id) }
     if is_order { servitor.store.set_muted(mut db, p.id, now + 4 * 3600)?; let _ = servitor.store.stop_turn(mut db, p.id)?; return .Hush(p.id) }
     if answer { .ToAnswer } else { .Nothing }

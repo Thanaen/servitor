@@ -2,7 +2,7 @@ namespace servitor.store
 
 
 /// Later versions only add things, so an older program still works after a failed update.
-pub const SCHEMA_VERSION: i64 = 2
+pub const SCHEMA_VERSION: i64 = 3
 
 priv fn schema_v1() -> Vec<str> {
     [
@@ -49,6 +49,8 @@ priv fn schema_v2() -> Vec<str> {
     ]
 }
 
+priv fn schema_v3() -> Vec<str> { ["ALTER TABLE message ADD COLUMN called INTEGER NOT NULL DEFAULT 1"] }
+
 /// Opens the database, creating or upgrading it.
 pub fn open(path: str) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.Error } {
     let db = bsqlite.Database.open_rw(path)?
@@ -86,6 +88,12 @@ pub fn prepare(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Er
     if get_meta(mut db, "schema")? == "1" {
         db.transaction_immediate { mut d =>
             for sql in schema_v2() { let _ = d.exec(sql)? }
+            set_meta(mut d, "schema", "2")?
+        }?
+    }
+    if get_meta(mut db, "schema")? == "2" {
+        db.transaction_immediate { mut d =>
+            for sql in schema_v3() { let _ = d.exec(sql)? }
             set_meta(mut d, "schema", "$SCHEMA_VERSION")?
         }?
     }

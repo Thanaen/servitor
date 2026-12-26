@@ -14,6 +14,8 @@ pub struct Message {
     pub reply_to: str = ""
     pub job_id: i64 = 0
     pub state: str = "vu"
+    /// Whether somebody speaks to the bot. False for what it only overhears in free mode.
+    pub called: bool = true
     pub at: i64
 }
 
@@ -21,14 +23,14 @@ pub const WAITING: str = "attente"
 pub const TAKEN: str = "pris"
 pub const SEEN: str = "vu"
 
-priv const MSG_COLS: str = "id, place_id, person_id, coalesce(discord_id, ''), author, body, files, reply_to, job_id, state, at"
+priv const MSG_COLS: str = "id, place_id, person_id, coalesce(discord_id, ''), author, body, files, reply_to, job_id, state, at, called"
 
 priv fn messages_of(r: bsqlite.RowSet) -> Vec<Message> {
     let out: Vec<Message> = []
     for i in 0..r.len() {
         out.push(Message {
             id: int_at(r, i, 0), place_id: int_at(r, i, 1), person_id: int_at(r, i, 2), discord_id: text_at(r, i, 3), author: text_at(r, i, 4),
-            body: text_at(r, i, 5), files: text_at(r, i, 6), reply_to: text_at(r, i, 7), job_id: int_at(r, i, 8), state: text_at(r, i, 9), at: int_at(r, i, 10),
+            body: text_at(r, i, 5), files: text_at(r, i, 6), reply_to: text_at(r, i, 7), job_id: int_at(r, i, 8), state: text_at(r, i, 9), at: int_at(r, i, 10), called: int_at(r, i, 11) == 1,
         })
     }
     out
@@ -38,8 +40,8 @@ priv fn messages_of(r: bsqlite.RowSet) -> Vec<Message> {
 pub fn add_message(mut db: bsqlite.Database, m: Message) -> Option<i64> needs { std.sys.Fs } fails { bsqlite.Error } {
     if !m.discord_id.is_empty() && !db.query_params("SELECT 1 FROM tombstone WHERE kind = 'message' AND ref = ? LIMIT 1", [txt(m.discord_id)])?.is_empty() { return .None }
     let did: bsqlite.OwnedVal = if m.discord_id.is_empty() { .Null } else { txt(m.discord_id) }
-    let n = db.exec_params("INSERT INTO message(place_id, person_id, discord_id, author, body, files, reply_to, job_id, state, at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(discord_id) DO NOTHING",
-        [num(m.place_id), num(m.person_id), move did, txt(m.author), txt(m.body), txt(m.files), txt(m.reply_to), num(m.job_id), txt(m.state), num(m.at)])?
+    let n = db.exec_params("INSERT INTO message(place_id, person_id, discord_id, author, body, files, reply_to, job_id, state, at, called) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(discord_id) DO NOTHING",
+        [num(m.place_id), num(m.person_id), move did, txt(m.author), txt(m.body), txt(m.files), txt(m.reply_to), num(m.job_id), txt(m.state), num(m.at), flag(m.called)])?
     if n == 0 { .None } else { .Some(db.last_insert_rowid()) }
 }
 
@@ -131,7 +133,7 @@ pub fn search_messages(mut db: bsqlite.Database, p: servitor.domain.Place, words
     if quoted.is_empty() { return [] }
     let q = std.text.join(quoted, " ")
     let parent = if p.kind is .Thread { p.parent_id } else { p.id }
-    messages_of(db.query_params("SELECT m.id, m.place_id, m.person_id, coalesce(m.discord_id, ''), m.author, m.body, m.files, m.reply_to, m.job_id, m.state, m.at FROM message_fts JOIN message m ON m.id = message_fts.rowid WHERE message_fts MATCH ? AND (m.place_id = ? OR m.place_id = ?) ORDER BY m.id DESC LIMIT ?",
+    messages_of(db.query_params("SELECT m.id, m.place_id, m.person_id, coalesce(m.discord_id, ''), m.author, m.body, m.files, m.reply_to, m.job_id, m.state, m.at, m.called FROM message_fts JOIN message m ON m.id = message_fts.rowid WHERE message_fts MATCH ? AND (m.place_id = ? OR m.place_id = ?) ORDER BY m.id DESC LIMIT ?",
         [txt(q), num(p.id), num(parent), num(limit)])?)
 }
 
@@ -165,6 +167,11 @@ pub fn last_message_of(mut db: bsqlite.Database, place_id: i64, person_id: i64) 
 
 pub fn oldest(mut db: bsqlite.Database, place_id: i64, after: i64, limit: i64) -> Vec<Message> needs { std.sys.Fs } fails { bsqlite.Error } {
     messages_of(db.query_params("SELECT $MSG_COLS FROM message WHERE place_id = ? AND id > ? ORDER BY id LIMIT ?", [num(place_id), num(after), num(limit)])?)
+}
+
+/// Whether the messages being answered here speak to the bot.
+pub fn is_called(mut db: bsqlite.Database, place_id: i64) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    !db.query_params("SELECT 1 FROM message WHERE place_id = ? AND state = '$TAKEN' AND called = 1 LIMIT 1", [num(place_id)])?.is_empty()
 }
 
 /// The turn of a place answered these messages.

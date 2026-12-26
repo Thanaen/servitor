@@ -187,30 +187,46 @@ priv fn attempt(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str
         let body = std.text.trim(jtext(args, "texte"))
         if body.is_empty() || body.len() > 2000 { return no("Un souvenir fait entre 1 et 2000 caractères.") }
         let about = flat(jtext(args, "sujet"))
-        let wide = jtext(args, "portee")
-        let scope = if wide == "serveur" || wide == "partout" { wide } else { "lieu" }
-        if scope == "serveur" && t.place.guild_id.is_empty() { return no("Il n'y a pas de serveur en DM. Portées possibles : lieu ou partout.") }
-        if scope != "lieu" && !t.granted { return ask_first(name, args, false, "Retenir ceci ${if scope == "partout" { "partout où je parle" } else { "sur tout ce serveur" }}, mot pour mot${if about.is_empty() { "" } else { ", au sujet de « $about »" }} :\n${exact(body)}", true) }
-        let m = servitor.store.add_memory(mut db, servitor.store.Memory { place_id: t.place.id, guild_id: t.place.guild_id.clone(), person_id: t.person.id, about, scope, body, updated: now })?
+        let outside = servitor.store.read_outside(mut db, t.turn)?
+        if outside && !t.granted { return ask_first(name, args, false, "Noter un souvenir, après avoir lu un contenu extérieur :\n${exact(body)}", true, true) }
+        let m = servitor.store.add_memory(mut db, servitor.store.Memory { place_id: t.place.id, guild_id: t.place.guild_id.clone(), person_id: t.person.id, about, body, source: if outside { "web" } else { "membre" }, updated: now })?
         return yes("Souvenir $m noté.")
+    }
+    if name == "partager_souvenir" {
+        match servitor.store.visible_memory(mut db, seen, id)? {
+            .None => return no("Le souvenir $id n'existe pas ici."),
+            .Some(m) => {
+                if jhas(args, "partage") && !jbool(args, "partage") {
+                    if m.person_id != t.person.id && !is_owner(c, t.person) { return no("Seule la personne qui l'a confié peut le rendre privé.") }
+                    servitor.store.share_memory(mut db, id, "lieu", m.guild_id)?
+                    return yes("Le souvenir $id est redevenu privé.")
+                }
+                if m.scope == "partout" { return yes("Il est déjà partageable.") }
+                if m.person_id != t.person.id { return no("Seule la personne qui l'a confié peut accepter de le partager.") }
+                if !t.granted { return needs_word(name, args, m.body) }
+                servitor.store.share_memory(mut db, id, "partout", m.guild_id)?
+                return yes("Le souvenir $id est partageable : tu peux en parler partout.")
+            }
+        }
     }
     if name == "chercher_memoire" {
         let out: str = ""
-        for m in servitor.store.search_memories(mut db, seen, jtext(args, "mots"), 25)? { out.push(memory_line(m)) }
+        for m in servitor.store.search_memories(mut db, seen, jtext(args, "mots"), 25)? { out.push(memory_line(m, t.person.tz)) }
         return yes(if out.is_empty() { "Aucun souvenir ne correspond." } else { out })
     }
     if name == "noter_souvenir" || name == "corriger_souvenir" || name == "oublier" {
         match servitor.store.visible_memory(mut db, seen, id)? {
             .None => return no("Le souvenir $id n'existe pas ici."),
             .Some(m) => {
-                if name == "noter_souvenir" { servitor.store.rate_memory(mut db, id, if jbool(args, "juste") { 5 } else { -15 }, now)?; return yes("C'est noté.") }
+                if name == "noter_souvenir" { servitor.store.rate_memory(mut db, id, if jbool(args, "juste") { 5 } else { -15 })?; return yes("C'est noté.") }
                 // A memory born elsewhere belongs to the one who gave it.
                 if m.place_id != t.place.id && m.person_id != t.person.id && !is_owner(c, t.person) { return no("Ce souvenir vient d'un autre lieu : seul son auteur peut le changer.") }
                 if name == "oublier" { servitor.store.forget_memory(mut db, id, now)?; return yes("Oublié.") }
                 let body = std.text.trim(jtext(args, "texte"))
                 if body.is_empty() || body.len() > 2000 { return no("Un souvenir fait entre 1 et 2000 caractères.") }
-                // What others will read is accepted word for word, like when it was shared.
-                if m.scope != "lieu" && !t.granted { return ask_first(name, args, false, "Remplacer un souvenir retenu ${if m.scope == "partout" { "partout où je parle" } else { "sur tout ce serveur" }} :\n${exact(m.body)}\npar ceci, mot pour mot :\n${exact(body)}", true) }
+                // What the others will know changes only with the word of the person.
+                if m.scope != "lieu" && !t.granted { return needs_word(name, args, "$body\n(à la place de : ${m.body})") }
+                if !t.granted && servitor.store.read_outside(mut db, t.turn)? { return ask_first(name, args, false, "Corriger un souvenir, après avoir lu un contenu extérieur :\n${exact(body)}", true, true) }
                 servitor.store.update_memory(mut db, id, body, now)?
                 return yes("Corrigé.")
             }
@@ -264,6 +280,7 @@ priv fn attempt(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str
         let action = jtext(args, "action")
         if action == "ecrire" {
             if what.is_empty() || jtext(args, "contenu").len() > 20_000 { return no("Il faut un nom, et 20 000 caractères au plus.") }
+            if !t.granted && servitor.store.read_outside(mut db, t.turn)? { return ask_first(name, args, false, "Écrire la procédure « ${flat(what)} », après avoir lu un contenu extérieur :\n${exact(jtext(args, "contenu"))}", true, true) }
             servitor.store.save_skill(mut db, servitor.store.Skill { place_id: t.place.id, name: what, about: jtext(args, "description"), body: jtext(args, "contenu") }, now)?
             return yes("Enregistré.")
         }
@@ -301,8 +318,10 @@ priv fn attempt(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str
     no("Outil inconnu : $name")
 }
 
-pub fn memory_line(m: servitor.store.Memory) -> str {
-    "${m.id}. ${if m.about.is_empty() { "" } else { "[${m.about}] " }}${m.body} (confiance ${m.trust}${if m.source == "membre" { "" } else { ", source ${m.source}" }})\n"
+/// A memory on one line, with what tells its worth: who said it, when, and whether it may leave this place.
+pub fn memory_line(m: servitor.store.Memory, zone: str) -> str needs { std.sys.Fs } {
+    let from = if m.source == "membre" { "dit par ${flat(m.author)} le ${servitor.agenda.local_text(servitor.agenda.zone_or_utc(zone), m.updated, "%d/%m/%Y")}" } else if m.source == "web" { "noté le ${servitor.agenda.local_text(servitor.agenda.zone_or_utc(zone), m.updated, "%d/%m/%Y")} après une lecture sur le web" } else { "source ${m.source}" }
+    "${m.id}. ${if m.about.is_empty() { "" } else { "[${flat(m.about)}] " }}${std.text.replace(quoted_text(m.body), "\n", " ")} (${if m.scope == "lieu" { "privé" } else { "partageable" }}, $from, confiance ${m.trust})\n"
 }
 
 pub fn image_type(name: str) -> str {
