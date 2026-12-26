@@ -2,7 +2,7 @@
 
 Un bot Discord pour un petit groupe de confiance, écrit en [Blood](https://github.com/anomalyco/blood). Il discute, se souvient, lance des automatisations, lit le web, travaille dans son propre conteneur et se met à jour seul. Son cerveau est le CLI Claude, avec un abonnement.
 
-Il lui faut une machine à lui : Ubuntu 24.04 ou Debian 13, 2 Go de mémoire au moins, 4 Go si plusieurs personnes l'utilisent en même temps.
+Il lui faut une machine Ubuntu 24.04, 25.10 ou Debian 13, de préférence à lui seul, avec 2 Go de mémoire au moins, 4 Go si plusieurs personnes l'utilisent en même temps.
 
 ## Installer
 
