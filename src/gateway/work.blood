@@ -3,13 +3,15 @@ namespace servitor.app
 priv fn new_token() -> str needs { std.sys.Random } { std.text.to_hex(std.sys.Random.bytes(24) ?? []) }
 
 /// Sleeps until another thread writes in the database, and `most` milliseconds at the longest: some work waits
-/// for an hour and not for a write. `seen` is the stamp read before the last look, so nothing falls in between.
+/// for an hour and not for a write. `seen` is the stamp read before the last look. The system dates files in steps of
+/// a few milliseconds, so two writes can share a stamp: right after a write, one step is enough before looking again.
 pub fn rest(path: str, seen: i64, most: u64) needs { std.sys.Fs, std.sys.Clock } {
+    let fresh = wall() - seen / 1_000_000_000 <= 1
     let slept: u64 = 0
     while slept < most {
         std.sys.Clock.sleep(std.time.millis(200))
         slept += 200
-        if servitor.store.stamp(path) != seen { return }
+        if fresh || servitor.store.stamp(path) != seen { return }
     }
 }
 

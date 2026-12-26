@@ -33,20 +33,22 @@ test "a month with stops: each date runs once, reminders are never lost" {
     }
 }
 
-test "a write ends the rest, silence lets it last" {
+test "a write ends the rest, silence lets it last, a stamp just made is not trusted" {
     provide { std.sys.Host } {
         let path = "/tmp/servitor-repos-${std.sys.Clock.now()}.db"
         let a = servitor.store.open(path)?
         defer bsqlite.Database.close(move a)
-        let seen = servitor.store.stamp(path)
         let start = std.sys.Clock.now()
-        rest(path, seen, 600)
+        rest("$path-absent", 0, 600)
         assert std.sys.Clock.now() - start >= 600_000_000
+        let seen = servitor.store.stamp(path)
         servitor.store.set_meta(mut a, "x", "1")?
-        assert servitor.store.stamp(path) != seen
-        let again = std.sys.Clock.now()
-        rest(path, seen, 5000)
-        assert std.sys.Clock.now() - again < 2_000_000_000
+        assert servitor.store.stamp(path) != 0
+        for old in [0i64, seen, servitor.store.stamp(path)] {
+            let again = std.sys.Clock.now()
+            rest(path, old, 5000)
+            assert std.sys.Clock.now() - again < 2_000_000_000
+        }
         for end in ["", "-wal", "-shm"] { let _ = try std.sys.Fs.remove("$path$end") }
     }
 }
