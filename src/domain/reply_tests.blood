@@ -12,6 +12,12 @@ test "a joke between friends stays unanswered" {
     assert decide(Incoming { kind: .Channel, addresses_other: true, free_mode: true }) == .Record
 }
 
+test "the silent word of Hermes says nothing, a text that quotes it does" {
+    assert says_nothing(" [SILENT]\n")
+    assert !says_nothing("Le tome 7 est sorti. [SILENT]")
+    assert !says_nothing("")
+}
+
 test "my thread answers unless someone else is addressed" {
     assert decide(Incoming { kind: .Thread, thread_is_mine: true }) == .Reply
     assert decide(Incoming { kind: .Thread, thread_is_mine: true, addresses_other: true }) == .Record

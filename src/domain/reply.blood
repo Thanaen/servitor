@@ -18,6 +18,9 @@ pub struct Incoming {
     pub named: Named = .No
 }
 
+/// Tasks written for Hermes ask for this exact word when there is nothing to say.
+pub fn says_nothing(text: str) -> bool { std.text.lower(std.text.trim(text)) == "[silent]" }
+
 /// How a text uses the name of the bot, without the mention that Discord knows.
 @derive(Copy, Eq, Show)
 pub enum Named {

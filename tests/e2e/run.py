@@ -564,6 +564,11 @@ async def tache_elargie(w):  # changing a job replaces its content: the list sho
     await w.ask('outil modifier_tache {"id":1,"contenu":"' + long + ' et plus"}'); assert w.sql("select id, payload from job") == [(1, long + " et plus")]
 
 @scenario
+async def tache_muette_de_hermes(w):  # tasks brought from Hermes say « [SILENT] » when there is nothing to tell
+    await w.ask('outil creer_tache {"type":"agent","titre":"v","contenu":"dis [SILENT]","quand":"+1h"}'); n = len(w.sent); w.set("update job set next_at = strftime('%s','now')")
+    await w.until(lambda: w.sql("select state from job_run") == [("rien_a_dire",)], "silence"); await asyncio.sleep(1); assert len(w.sent) == n, w.sent[n:]
+
+@scenario
 async def tache_echangee(w):
     await w.ask('outil creer_tache {"type":"rappel","titre":"a","contenu":"dis x","quand":"+2h"}', who="2", channel="dm2"); w.set("update job set place_id = (select id from place where discord_id = 'c1')")
     n = len(w.sent); await w.say('outil modifier_tache {"id":1,"rythme":"0 9 * * *"}', who="2"); m = await w.asked(n)

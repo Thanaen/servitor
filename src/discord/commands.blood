@@ -202,7 +202,7 @@ pub fn state_text(mut db: bsqlite.Database, c: Config, now: i64) -> str needs { 
     out
 }
 
-pub const VERSION: str = "1.2.3"
+pub const VERSION: str = "1.2.4"
 
 /// The lasting permission a request may become. Empty when each request must be asked again.
 pub fn lasting(a: servitor.store.Approval) -> str {
