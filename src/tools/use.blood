@@ -279,7 +279,7 @@ priv fn attempt(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str
     if name == "creer_tache" { return create_job(mut db, c, bot, t, args, tz)? }
     if name == "taches" {
         let out: str = ""
-        for j in servitor.store.jobs_in(mut db, t.place.id)? { out.push("${j.id}. [${j.kind}] ${j.title} — ${if j.state == "active" { servitor.agenda.say_date(tz, j.next_at) } else { j.state }}${if j.cron.is_empty() { "" } else { ", rythme ${j.cron} (${j.tz})" }}\n   ${servitor.domain.clip(j.payload, 300)}\n") }
+        for j in servitor.store.jobs_in(mut db, t.place.id)? { out.push("${j.id}. [${j.kind}] ${j.title} — ${if j.state == "active" { servitor.agenda.say_date(tz, j.next_at) } else { j.state }}${if j.cron.is_empty() { "" } else { ", rythme ${j.cron} (${j.tz})" }}\n   ${std.text.replace(j.payload, "\n", "\n   ")}\n${if j.script.is_empty() { "" } else { "   Contrôle lancé d'abord : ${std.text.replace(j.script, "\n", "\n   ")}\n" }}") }
         return yes(if out.is_empty() { "Aucune automatisation ici." } else { out })
     }
     if name == "modifier_tache" || name == "supprimer_tache" { return change_job(mut db, c, bot, t, name, args, tz)? }
