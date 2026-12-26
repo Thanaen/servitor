@@ -26,7 +26,7 @@ priv fn create_job(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, args: 
     if too_long(j) { return no(TOO_LONG) }
     let (needed, by_owner) = consent(mut db, t, j)?
     // A page could dictate an instruction that would come back later as a wish of the person.
-    if needed || (j.kind == "agent" && servitor.store.read_outside(mut db, t.turn)?) { return ask_job(mut db, c, bot, t, "creer_tache", j, j, by_owner, tz)? }
+    if needed || (j.kind == "agent" && read_outside(mut db, t.turn)?) { return ask_job(mut db, c, bot, t, "creer_tache", j, j, by_owner, tz)? }
     let id = servitor.store.add_job(mut db, j, now)?
     yes("Tâche $id créée. Prochaine fois : ${servitor.agenda.say_date(tz, next)}.")
 }
@@ -46,7 +46,7 @@ priv fn change_job(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: 
             let now = wall()
             if t.granted {
                 let done = accepted_job(args, now) catch { e => return no(e.why) }
-                // Numbers are used again after a deletion, so the job is compared, not only its number.
+                // What was accepted is a change of the job as it was shown.
                 let before = match jat(args, "_avant") { .Some(x) => x.to_owned(), .None => std.json.Value.Null }
                 if job_json(steady(found)).encode() != job_json(steady(job_of(before))).encode() { return no("La tâche $id a changé depuis cette demande. Recommence.") }
                 servitor.store.save_job(mut db, done)?
@@ -76,7 +76,7 @@ priv fn change_job(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: 
             let rewritten = jhas(args, "titre") || jhas(args, "contenu") || jhas(args, "rythme")
             let revived = j.state == "active" && found.state != "active"
             let (needed, by_owner) = consent(mut db, t, j)?
-            if (needed && (rewritten || revived)) || (j.kind == "agent" && jhas(args, "contenu") && servitor.store.read_outside(mut db, t.turn)?) { return ask_job(mut db, c, bot, t, name, found, j, by_owner, tz)? }
+            if (needed && (rewritten || revived)) || (j.kind == "agent" && jhas(args, "contenu") && read_outside(mut db, t.turn)?) { return ask_job(mut db, c, bot, t, name, found, j, by_owner, tz)? }
             servitor.store.save_job(mut db, j)?
             yes("Modifiée. ${if j.state == "active" { "Prochaine fois : ${servitor.agenda.say_date(tz, j.next_at)}." } else { "Elle est suspendue." }}")
         }

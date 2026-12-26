@@ -13,16 +13,16 @@ pub fn register_commands(mut db: bsqlite.Database, c: Config, bot: Bot) -> bool 
     let all: Vec<std.json.Value> = [
         command("stop", "Arrête la tâche en cours ici", []),
         command("chut", "Silence ici, sauf si on m'appelle", [opt("heures", "Durée, 4 par défaut", 4, false)]),
-        command("memoire", "Montre ce que je sais dans ce lieu", []),
+        command("memoire", "Montre ce que je sais dans ce lieu", [opt("page", "Page à montrer", 4, false)]),
         command("oublier", "Efface un souvenir", [opt("numero", "Numéro donné par /memoire", 4, true)]),
         command("partager", "Autorise un souvenir ailleurs qu'ici", [opt("numero", "Numéro donné par /memoire", 4, true), opt("partout", "Partout, et pas seulement sur ce serveur", 5, false)]),
         command("effacer-historique", "Efface ma copie de cette conversation", []),
-        command("taches", "Liste les automatisations d'ici", []),
+        command("taches", "Liste les automatisations d'ici", [opt("page", "Page à montrer", 4, false)]),
         command("supprimer-tache", "Supprime une automatisation", [opt("numero", "Numéro donné par /taches", 4, true)]),
         command("fuseau", "Règle ton fuseau horaire", [opt("nom", "Par exemple Europe/Paris", 3, true)]),
         command("mode-libre", "Me laisse intervenir sans être appelé", [opt("actif", "Oui ou non", 5, true)]),
         command("personnalite", "Règle mon caractère dans ce lieu", [opt("texte", "Vide pour revenir au caractère normal", 3, false)]),
-        command("autorisations", "Liste ou retire les accords durables", [opt("retirer", "Numéro de l'accord à retirer", 4, false)]),
+        command("autorisations", "Liste ou retire les accords durables", [opt("retirer", "Numéro de l'accord à retirer", 4, false), opt("page", "Page à montrer", 4, false)]),
         command("etat", "Montre si tout va bien", []),
         command("confidentialite", "Explique ce que je garde", []),
     ]
@@ -78,11 +78,20 @@ priv fn on_click(mut db: bsqlite.Database, c: Config, d: std.json.Value, p: serv
             .None => {}
         }
     }
+    if !yes { match servitor.store.approval(mut db, id)? { .Some(a) => note_refusal(mut db, a, "Refusé", a.person_id != who.id, wall())?, .None => {} } }
     let by = match servitor.store.person(mut db, who.id)? { .Some(x) => x.name, .None => "" }
     respond(c, d, 7, "${jtext(d, "message.content")}\n${if yes { "✅ Accepté" } else { "❌ Refusé" }} par $by.", false)
 }
 
-pub const PRIVACY: str = "**Ce que je garde**\n- Les messages des lieux où je suis, sur la machine de mon propriétaire. Lui seul peut techniquement les lire, DM compris.\n- Les souvenirs que je note. Ils sont privés : ils restent dans la conversation où ils sont nés. Je te demande avant d'en rendre un partageable avec les autres.\n- Mes conversations, résumés compris, passent par Claude, d'Anthropic. Les messages vocaux sont transcrits par OpenAI.\n- Quand quelque chose marche mal, j'envoie une description technique à mon propriétaire, sur un dépôt GitHub privé.\n\n**Ce que tu peux faire**\n- `/memoire` pour voir, `/oublier` pour effacer.\n- `/effacer-historique` pour vider ma copie de la conversation et son résumé.\n- Supprimer un message sur Discord l'efface aussi de ma copie. Il peut rester dans mon résumé, mes journaux (90 jours) et mes sauvegardes."
+pub const PRIVACY: str = "**Ce que je garde**\n- Les messages des lieux où je suis, sur la machine de mon propriétaire. Lui seul peut techniquement les lire, DM compris.\n- Les souvenirs que je note. Ils sont privés : ils restent dans la conversation où ils sont nés. Je te demande avant d'en rendre un partageable avec les autres.\n- Mes conversations, résumés compris, passent par Claude, d'Anthropic. Les messages vocaux sont transcrits par OpenAI.\n- Je relis mes journées pour m'améliorer. Quand quelque chose marche mal, j'envoie une description technique, sans nom ni citation, à mon propriétaire, sur un dépôt GitHub privé.\n\n**Ce que tu peux faire**\n- `/memoire` pour voir, `/oublier` pour effacer.\n- `/effacer-historique` pour vider ma copie de la conversation et son résumé.\n- Supprimer un message sur Discord l'efface aussi de ma copie. Il peut rester dans mon résumé, mes journaux (90 jours) et mes sauvegardes."
+
+/// One page of a long answer to a command.
+priv fn paged(d: std.json.Value, text: str) -> str {
+    let pages = servitor.domain.split_message(text, 1750)
+    if pages.len() < 2 { return text.clone() }
+    let n = std.num.clamp(option_of(d, "page").as_i64() ?? 1, 1, pages.len().to_i64())
+    "${pages[n.to_u64() - 1]}\n-# Page $n sur ${pages.len()}.${if n < pages.len().to_i64() { " Suite : `/${jtext(d, "data.name")} page:${n + 1}`" } else { "" }}"
+}
 
 priv fn run_command(mut db: bsqlite.Database, c: Config, d: std.json.Value, p: servitor.domain.Place, who: Actor) -> str needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
     let name = jtext(d, "data.name")
@@ -96,11 +105,11 @@ priv fn run_command(mut db: bsqlite.Database, c: Config, d: std.json.Value, p: s
         return "Silence ici pendant $hours h. Une mention me réveille."
     }
     if name == "memoire" {
-        let all = servitor.store.visible_memories(mut db, p, 60)?
+        let all = servitor.store.visible_memories(mut db, p, 1000)?
         if all.len() == 0 { return "Je n'ai aucun souvenir ici." }
         let out: str = ""
         for m in all { out.push("`${m.id}` ${if m.about.is_empty() { "" } else { "**${m.about}** : " }}${servitor.domain.clip(m.body, 160)}${if m.scope == "lieu" { " _(privé)_" } else { " _(partageable)_" }}\n") }
-        return out
+        return paged(d, out)
     }
     if name == "oublier" || name == "partager" {
         match servitor.store.visible_memory(mut db, p, number)? {
@@ -130,7 +139,7 @@ priv fn run_command(mut db: bsqlite.Database, c: Config, d: std.json.Value, p: s
         if all.len() == 0 { return "Aucune automatisation ici." }
         let out: str = ""
         for j in all { out.push("`${j.id}` **${servitor.domain.clip(j.title, 80)}** : ${if j.state == "active" { servitor.agenda.say_date(tz, j.next_at) } else { j.state }}${if j.cron.is_empty() { "" } else { " (`${j.cron}`)" }}\n") }
-        return out
+        return paged(d, out)
     }
     if name == "supprimer-tache" {
         match servitor.store.job(mut db, number)? {
@@ -164,7 +173,7 @@ priv fn run_command(mut db: bsqlite.Database, c: Config, d: std.json.Value, p: s
             let domain = x.2.starts_with("domaine:")
             out.push("`${x.0}` ${x.2}${if domain { ", pour tous les lieux" } else { match servitor.store.place(mut db, x.1)? { .Some(q) => if q.kind is .Dm { ", dans un DM" } else { ", dans <#${q.discord_id}>" }, .None => "" } }}\n")
         }
-        return if gone > 0 { "Je ne vois pas d'accord $gone." } else if out.is_empty() { "Aucun accord durable." } else { out }
+        return if gone > 0 { "Je ne vois pas d'accord $gone." } else if out.is_empty() { "Aucun accord durable." } else { paged(d, out) }
     }
     if name == "mode-libre" {
         let on = option_of(d, "actif").as_bool() ?? false
@@ -193,7 +202,7 @@ pub fn state_text(mut db: bsqlite.Database, c: Config, now: i64) -> str needs { 
     out
 }
 
-pub const VERSION: str = "1.1.0"
+pub const VERSION: str = "1.2.0"
 
 /// The lasting permission a request may become. Empty when each request must be asked again.
 pub fn lasting(a: servitor.store.Approval) -> str {

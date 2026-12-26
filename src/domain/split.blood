@@ -105,3 +105,19 @@ priv fn last_space(s: str) -> u64 {
 
 /// An owned copy of `s[from..to]`, for text that must outlive `s`.
 pub fn cut(s: str, from: u64, to: u64) -> str from {} { s[from..to].clone() }
+
+/// The short messages of one answer: the model separates them with a line `---`. Three at most, the rest stays together.
+pub fn bubbles(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let cur: str = ""
+    let fenced = false
+    for line in std.text.lines(text) {
+        let t = std.text.trim(line)
+        if t.starts_with("```") { fenced = !fenced }
+        if t == "---" && !fenced {
+            if out.len() < 2 && !std.text.trim(cur).is_empty() { out.push(std.text.trim(cur)); cur = "" } else { cur.push("\n") }
+        } else { cur.push("$line\n") }
+    }
+    if !std.text.trim(cur).is_empty() { out.push(std.text.trim(cur)) }
+    out
+}

@@ -1,12 +1,14 @@
 namespace servitor.app
 
-/// One external MCP server: `mcp.<name> = <https url> <secret, header:secret or -> <tool,tool or *>`.
+/// One external MCP server: `mcp.<name> = <https url> <secret, header:secret or -> [proprietaire] <tool,tool or *>`.
 @derive(Eq, Show)
 pub struct McpServer {
     pub name: str
     pub url: str
     pub secret: str
     pub tools: Vec<str>
+    /// Only the owner may use it, wherever they are. Written `proprietaire` before the tools.
+    pub owner_only: bool = false
 }
 
 /// Settings of `/etc/servitor/servitor.conf`: one `key = value` per line, `#` for comments.
@@ -93,7 +95,9 @@ pub fn read_config(text: str) -> (Config, Vec<str>) {
         else if k.starts_with("mcp.") {
             let w = words(v)
             if w.len() < 3 { bad.push(line); continue }
-            c.mcp.push(McpServer { name: servitor.domain.cut(k, 4, k.len()), url: w[0].clone(), secret: w[1].clone(), tools: w.slice(2, w.len()).clone() })
+            let mine = w[2] == "proprietaire"
+            if mine && w.len() < 4 { bad.push(line); continue }
+            c.mcp.push(McpServer { name: servitor.domain.cut(k, 4, k.len()), url: w[0].clone(), secret: w[1].clone(), tools: w.slice(if mine { 3 } else { 2 }, w.len()).clone(), owner_only: mine })
         }
         else { bad.push(line) }
     }

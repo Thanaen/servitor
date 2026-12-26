@@ -64,6 +64,8 @@ pub fn clock_loop(mut db: bsqlite.Database, c: Config, bot: Bot) needs { http.Cl
     let last_ping: i64 = 0
     let last_commands = wall()
     let next_reports: i64 = 0
+    let next_sync: i64 = 0
+    let last_tools = wall()
     while true {
         let now = wall()
         run_due(mut db, now)?
@@ -75,11 +77,21 @@ pub fn clock_loop(mut db: bsqlite.Database, c: Config, bot: Bot) needs { http.Cl
             // Silence is the alarm: the outside service writes an e-mail when this stops.
             if !url.is_empty() && now - seen < 180 { let _ = try call(c, .Get, url, [("user-agent", "servitor")], [], 100_000, 10) }
         }
+        for a in servitor.store.expire_approvals(mut db, now)? { note_refusal(mut db, a, "Personne n'a répondu en 24 h", a.by_owner, now)? }
+        warn_quota(mut db, c, bot, now)?
         if now - last_commands >= 600 { last_commands = now; if !register_commands(mut db, c, bot)? { log("discord: commandes toujours pas enregistrées") } }
         if c.auto_reports && now >= next_reports {
             let why = publish_reports(mut db, c, bot)?
             if !why.is_empty() { log("signalements : $why") }
             next_reports = now + if why.is_empty() { 20 } else { 600 }
+        }
+        if c.auto_reports && now >= next_sync { next_sync = now + 1800; learn_fixes(mut db, c)? }
+        if now - last_tools >= 86400 {
+            // Only since this version runs: what an older one did badly may be fixed.
+            for x in servitor.store.weak_tools(mut db, last_tools)? {
+                report(mut db, c, bot, "L'outil ${x.0} échoue souvent", "${x.1} échecs sur ${x.2} appels en un jour.${reason_of(x.0, x.3)}", false)?
+            }
+            last_tools = now
         }
         if now - last_day >= 86400 {
             last_day = now
@@ -87,6 +99,25 @@ pub fn clock_loop(mut db: bsqlite.Database, c: Config, bot: Bot) needs { http.Cl
             daily(mut db, c, bot, now)?
         }
         std.sys.Clock.sleep(std.time.seconds(2))
+    }
+}
+
+/// The part of a failure that we wrote ourselves. What follows a colon or a quote may come from a page or a private talk.
+pub fn reason_of(tool_name: str, result: str) -> str {
+    if tool_name.contains("__") || tool_name == "navigateur" { return "" }
+    let end = result.len()
+    for mark in [":", "«", "\n", "("] { end = std.num.min(end, std.text.find(result, mark) ?? end) }
+    " Dernière raison : ${servitor.domain.clip(std.text.trim(servitor.domain.cut(result, 0, end)), 100)}"
+}
+
+/// Tells the owner, once per window, that automations wait for the subscription.
+priv fn warn_quota(mut db: bsqlite.Database, c: Config, bot: Bot, now: i64) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { bsqlite.Error } {
+    for q in servitor.store.quotas(mut db, now)? {
+        if q.1 < c.quota_stop || servitor.store.get_meta(mut db, "quota_told:${q.0}")? == "${q.2}" { continue }
+        let held = servitor.store.held_runs(mut db)?
+        if held == 0 { continue }
+        servitor.store.set_meta(mut db, "quota_told:${q.0}", "${q.2}")?
+        tell_owner(mut db, c, bot, "Mon abonnement est utilisé à ${q.1} %. Je garde le reste pour les conversations : $held automatisation(s) attendent, jusqu'à ${servitor.agenda.say_date(servitor.agenda.zone_or_utc(c.tz), q.2)} au plus tard.")?
     }
 }
 

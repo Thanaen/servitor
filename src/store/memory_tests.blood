@@ -41,13 +41,13 @@ test "history search stays in its place and ignores accents" {
         assert add_message(mut db, Message { place_id: dm.id, person_id: 1, discord_id: "m1", author: "a", body: "un café secret", at: 1 })? is .Some(_)
         assert add_message(mut db, Message { place_id: dm.id, person_id: 1, discord_id: "m1", author: "a", body: "doublon", at: 1 })? is .None
         assert add_message(mut db, Message { place_id: salon.id, person_id: 1, discord_id: "m2", author: "a", body: "le cafe du coin", at: 2 })? is .Some(_)
-        let hits = search_messages(mut db, salon, "CAFÉ \"(", 10)?
+        let hits = search_messages(mut db, salon, Wanted { words: "CAFÉ \"(" }, 10)?
         assert hits.len() == 1 && hits[0].discord_id == "m2"
         edit_message(mut db, "m2", "le thé du coin")?
-        assert search_messages(mut db, salon, "cafe", 10)?.len() == 0
-        assert search_messages(mut db, salon, "the", 10)?.len() == 1
+        assert search_messages(mut db, salon, Wanted { words: "cafe" }, 10)?.len() == 0
+        assert search_messages(mut db, salon, Wanted { words: "the" }, 10)?.len() == 1
         delete_message(mut db, "m2", 3)?
-        assert search_messages(mut db, salon, "the", 10)?.len() == 0
+        assert search_messages(mut db, salon, Wanted { words: "the" }, 10)?.len() == 0
     }
 }
 

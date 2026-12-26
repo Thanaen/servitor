@@ -73,6 +73,7 @@ priv fn external(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: st
     for s in c.mcp {
         if s.name != server { continue }
         if !permits(s, tool_name) { return no("Cet outil n'est pas permis.") }
+        if s.owner_only && !is_owner(c, t.person) { return no("Ce service est réservé à mon propriétaire.") }
         if !t.granted && !(c.auto_consent && only_reads(tool_name)) && !servitor.store.is_allowed(mut db, t.place.id, "service:$server")? {
             return ask_first(name, args, true, "Utiliser le service **$server** ici : `$tool_name`\n${exact(args.encode())}", true)
         }

@@ -19,7 +19,7 @@ priv fn job_of(v: std.json.Value) -> servitor.store.Job {
 priv fn steady(j: servitor.store.Job) -> servitor.store.Job { servitor.store.Job { next_at: 0, state: "", ..j.clone() } }
 
 /// Whether an automation needs an agreement, and whether it must be the owner's. The one rule, for a new job as for a changed one.
-priv fn consent(mut db: bsqlite.Database, t: Ctx, j: servitor.store.Job) -> (bool, bool) needs { std.sys.Fs } fails { bsqlite.Error } {
+priv fn consent(mut db: bsqlite.Database, t: Ctx, j: servitor.store.Job) -> (bool, bool) needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
     let away = j.place_id != t.place.id
     let commands = j.kind == "script" || !j.script.is_empty()
     let repeats = !j.cron.is_empty()

@@ -36,7 +36,8 @@ priv fn reply_rpc(mut db: bsqlite.Database, c: Config, bot: Bot, t: servitor.sto
     let result: std.json.Value = if method == "initialize" {
         jobj([("protocolVersion", js(jtext(q, "params.protocolVersion"))), ("capabilities", jparse(r#"{"tools":{}}"#)), ("serverInfo", jobj([("name", js("servitor")), ("version", js(VERSION))]))])
     } else if method == "tools/list" {
-        let all = own_tools()
+        let all: Vec<std.json.Value> = []
+        for x in own_tools() { all.push(x.spec.clone()) }
         for x in external_tools(mut db, c)? { all.push(x.clone()) }
         jobj([("tools", jlist(all))])
     } else if method == "tools/call" {

@@ -74,6 +74,24 @@ pub fn forwarded(d: std.json.Value) -> str {
     out
 }
 
+/// Somebody put an emoji on a message of the bot: it enters the talk like a word. Under a recent question it may be
+/// the answer.
+pub fn reacted(mut db: bsqlite.Database, me: str, d: std.json.Value, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let user = jtext(d, "user_id")
+    if user == me || user.is_empty() || jbool(d, "member.user.bot") { return }
+    let about = match servitor.store.message_by_discord(mut db, jtext(d, "message_id"))? { .Some(m) => m, .None => return }
+    if about.person_id != 0 { return }
+    let who = match servitor.store.person_by_discord(mut db, user)? { .Some(p) => p, .None => return }
+    let quiet = match servitor.store.place(mut db, about.place_id)? { .Some(p) => p.muted_until > now, .None => true }
+    let fresh = !quiet && now - about.at < 3600 && about.body.contains("?") && servitor.store.last_own_message(mut db, about.place_id)? == about.discord_id
+    let _ = servitor.store.add_message(mut db, servitor.store.Message {
+        place_id: about.place_id, person_id: who.id, discord_id: reaction_key(d), author: who.name.clone(), body: "[réagit ${jtext(d, "emoji.name")} à ton message « ${servitor.domain.clip(about.body, 200)} »]",
+        state: if fresh { servitor.store.WAITING } else { servitor.store.SEEN }, called: false, at: now,
+    })?
+}
+
+pub fn reaction_key(d: std.json.Value) -> str { "r:${jtext(d, "message_id")}:${jtext(d, "user_id")}:${jtext(d, "emoji.name")}" }
+
 /// The name shown for the author of a message.
 priv fn name_in(d: std.json.Value) -> str { if jhas(d, "member.nick") { jtext(d, "member.nick") } else if jhas(d, "author.global_name") { jtext(d, "author.global_name") } else { jtext(d, "author.username") } }
 
@@ -120,6 +138,8 @@ pub fn hear(mut db: bsqlite.Database, c: Config, me: str, d: std.json.Value, now
         thread_is_mine: p.mine,
         muted: p.muted_until > now && !direct,
         free_mode: p.free_mode,
+        in_talk: servitor.store.in_talk(mut db, p.id, author, now)?,
+        named: servitor.domain.named_in(raw, c.name),
     })
     if choice == .Ignore { return .Nothing }
     let name = name_in(d)

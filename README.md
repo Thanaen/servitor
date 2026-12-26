@@ -31,7 +31,7 @@ Il lui faut une machine à lui : Ubuntu 24.04 ou Debian 13, 2 Go de mémoire au 
 
 ## S'en servir
 
-Le bot répond en message privé aux membres des serveurs qu'il sert, quand on le mentionne, quand on lui répond, et dans les fils qu'il a ouverts. `/mode-libre` le laisse intervenir sans être appelé. Écrire pendant qu'il travaille corrige sa tâche en cours ; `stop` l'arrête.
+Le bot répond en message privé aux membres des serveurs qu'il sert, quand on le mentionne, quand on commence par son nom, quand on lui répond, et dans les fils qu'il a ouverts. Juste après un échange, il suit la conversation sans nouvelle mention, et il se tait si on ne lui parle plus. Il voit les réactions sur ses messages et répond parfois par un emoji. `/mode-libre` le laisse intervenir partout dans un salon. Écrire pendant qu'il travaille corrige sa tâche en cours ; `stop` l'arrête.
 
 | Commande | Effet |
 |---|---|
@@ -54,13 +54,17 @@ Le bot répond en message privé aux membres des serveurs qu'il sert, quand on l
 | Reprendre un profil Hermes | `sudo servitor-import --help` |
 | Lire le journal | `journalctl -u servitor-gateway` |
 
-**Mises à jour.** Écris `REPO=<owner>/<repo>` dans `/etc/servitor/update.conf`. Pour un dépôt privé, mets un jeton GitHub en lecture seule dans `/etc/servitor/update_token` (droits 600). Chaque nuit, la machine vérifie la signature, attend que le bot soit libre, sauvegarde, bascule, puis teste Discord, Claude et les conteneurs. Une version qui échoue est annulée et n'est plus retentée.
+**Mises à jour.** Écris `REPO=<owner>/<repo>` dans `/etc/servitor/update.conf`. Pour un dépôt privé, mets un jeton GitHub en lecture seule dans `/etc/servitor/update_token` (droits 600). Chaque nuit, la machine vérifie la signature, attend que le bot soit libre, sauvegarde, bascule, puis teste Discord, Claude et les conteneurs. Une version qui échoue est annulée et n'est plus retentée. Après deux nuits sans pouvoir se mettre à jour, il te prévient.
 
 **Moins de demandes d'accord.** Avec `approvals = auto` dans `/etc/servitor/servitor.conf`, un modèle relit chaque action sensible et accepte celles qui suivent une demande normale. Les autres passent par les boutons, avec la raison. Un modèle peut se tromper : garde `demander` si une erreur coûterait cher.
 
 **Alerte externe.** Range l'adresse d'un contrôle de type healthchecks.io avec `sudo servitor-secret alert_url`. Le bot la contacte chaque minute tant que tout va bien ; le silence déclenche l'alerte.
 
-**Services MCP.** Une ligne par service dans `servitor.conf`, avec la liste des outils permis. Chaque lieu demande ton accord au premier usage.
+**Services MCP.** Une ligne par service dans `servitor.conf`, avec la liste des outils permis. Chaque lieu demande ton accord au premier usage. Le mot `proprietaire` avant les outils te réserve le service.
+
+**S'il ne peut pas répondre.** Une panne passagère est réessayée sans bruit. Quand l'abonnement est épuisé, il le dit une fois, garde les messages et y répond à son retour. Les automatisations attendent.
+
+**Signalements.** Le bot signale lui-même ce qui le gêne et relit chaque jour ses conversations pour trouver ce qu'il a raté. Avec `repo` et `reports = auto`, chaque problème devient une issue sur un dépôt privé, sans nom ni citation. Quand tu fermes l'issue, il apprend que c'est corrigé.
 
 ## Ce que l'agent ne peut pas faire
 

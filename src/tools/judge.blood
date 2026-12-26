@@ -97,7 +97,8 @@ priv fn judge(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, a: Ask) -> 
     let task = servitor.store.payload_of_turn(mut db, t.turn)?
     let (wanted, around) = said_here(mut db, t)?
     let about: str = ""
-    let known = own_tools()
+    let known: Vec<std.json.Value> = []
+    for x in own_tools() { known.push(x.spec.clone()) }
     for x in external_tools(mut db, c)? { known.push(x.clone()) }
     for x in known { if jtext(x, "name") == a.action { about = jtext(x, "description") } }
     let who = if is_owner(c, t.person) { "le propriétaire de l'assistant" } else { "un membre du groupe" }
@@ -120,23 +121,53 @@ pub fn verdict(answer: str) -> (bool, str) {
     (word == "OUI", why)
 }
 
+/// Whether a turn read words that nobody of the group wrote. What it wants to keep afterwards may come from there.
+priv fn read_outside(mut db: bsqlite.Database, turn_id: i64) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    for x in servitor.store.tools_tried(mut db, turn_id)? { if is_outside(x) { return true } }
+    false
+}
+
+/// Every text a call would keep, each under its name.
+priv fn kept_text(args: std.json.Value) -> str {
+    let out: Vec<str> = []
+    for k in ["nom", "sujet", "description", "texte", "contenu"] { if !jtext(args, k).is_empty() { out.push("$k : ${jtext(args, k)}") } }
+    std.text.join(out, "\n")
+}
+
 /// Runs one tool for one turn. What needs an agreement goes to the judge, when the owner chose so, then to a person.
 pub fn use_tool(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str, args: std.json.Value) -> Out needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
+    // The one rule against a page that would like to be remembered.
+    if !t.granted && keeps(name, args) && read_outside(mut db, t.turn)? {
+        let check = Ask { action: name.clone(), args: args.encode(), by_owner: false, summary: "Garder ce texte, après avoir lu un contenu extérieur (`$name`) :\n${exact(kept_text(args))}", may_judge: true, quiet: true }
+        match checked(mut db, c, bot, t, check)? { .Some(o) => return o, .None => {} }
+    }
     let out = attempt(mut db, c, bot, t, name, args)?
     let a = match out.ask { .Some(x) => x.clone(), .None => return out }
     if !a.reveals.is_empty() {
-        if agreed(mut db, c, bot, t, a)? { return attempt(mut db, c, bot, Ctx { granted: true, turn: t.turn, place: t.place.clone(), person: t.person.clone() }, a.action, jparse(a.args))? }
+        if agreed(mut db, c, bot, t, a)? { return run_accepted(mut db, c, bot, t, a, true)? }
         return no("La personne n'a pas encore dit que les autres pouvaient le savoir, donc rien n'a changé. Si c'est utile, demande-le-lui simplement dans ta réponse, en disant ce que tu partagerais, puis rappelle cet outil après son oui.")
     }
+    match checked(mut db, c, bot, t, a)? { .Some(o) => o, .None => run_accepted(mut db, c, bot, t, a, false)? }
+}
+
+/// Runs a call as it was accepted. A request still open for the very same thing closes with it.
+priv fn run_accepted(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, a: Ask, agreed: bool) -> Out needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
+    let out = attempt(mut db, c, bot, Ctx { granted: true, agreed, turn: t.turn, place: t.place.clone(), person: t.person.clone() }, a.action, jparse(a.args))?
+    if out.ok { servitor.store.drop_same(mut db, t.place.id, a.action, a.args)? }
+    out
+}
+
+/// Has a call read by the judge, then by a person. Nothing means it may run now.
+priv fn checked(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, a: Ask) -> Option<Out> needs { http.Client, std.sys.Fs, std.sys.Clock, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
     let why: str = ""
     if c.auto_consent && a.may_judge {
         let (ok, reason) = judge(mut db, c, bot, t, a)?
         // The turn may have been stopped while the judge was reading.
         let alive = match servitor.store.turn(mut db, t.turn)? { .Some(x) => x.state == "actif", .None => false }
-        if !alive { return no("Ce tour est terminé.") }
-        if ok { return attempt(mut db, c, bot, Ctx { granted: true, turn: t.turn, place: t.place.clone(), person: t.person.clone() }, a.action, jparse(a.args))? }
-        if a.quiet { return no("Refusé par la vérification automatique : $reason Cherche un autre moyen, sans insister.") }
+        if !alive { return .Some(no("Ce tour est terminé.")) }
+        if ok { return .None }
+        if a.quiet { return .Some(no("Refusé par la vérification automatique : $reason Cherche un autre moyen, sans insister.")) }
         why = reason
     }
-    ask_person(mut db, c, bot, t, a, why)?
+    .Some(ask_person(mut db, c, bot, t, a, why)?)
 }

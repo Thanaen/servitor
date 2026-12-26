@@ -20,8 +20,8 @@ priv enum Ended {
     Fatal(str)
 }
 
-/// GUILDS, GUILD_MESSAGES, DIRECT_MESSAGES, MESSAGE_CONTENT.
-priv const INTENTS: i64 = 1 + 512 + 4096 + 32768
+/// GUILDS, GUILD_MESSAGES, GUILD_MESSAGE_REACTIONS, DIRECT_MESSAGES, DIRECT_MESSAGE_REACTIONS, MESSAGE_CONTENT.
+priv const INTENTS: i64 = 1 + 512 + 1024 + 4096 + 8192 + 32768
 
 priv fn wall() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }
 
@@ -30,6 +30,8 @@ pub fn log(s: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(s) }
 /// Keeps the bot connected for ever.
 pub fn listen_discord(mut db: bsqlite.Database, c: Config, bot: Bot) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, http.Client, std.sys.Fs, std.sys.Stdio } fails { bsqlite.Error } {
     let s = Session { id: servitor.store.get_meta(mut db, "ws_id")?, seq: std.num.parse_i64(servitor.store.get_meta(mut db, "ws_seq")?) ?? 0, url: servitor.store.get_meta(mut db, "ws_url")? }
+    // A resumed session keeps the events it asked for when it started.
+    if servitor.store.get_meta(mut db, "ws_intents")? != "$INTENTS" { s = Session {}; servitor.store.set_meta(mut db, "ws_intents", "$INTENTS")? }
     let tried = servitor.store.get_meta(mut db, "ws_try")?
     let cut = (std.num.parse_i64(tried) ?? 0) > s.seq
     if cut && servitor.store.get_meta(mut db, "ws_cut")? == tried { s.skip = std.num.parse_i64(tried) ?? 0 }
@@ -157,6 +159,8 @@ priv fn on_event(mut db: bsqlite.Database, c: Config, bot: Bot, kind: str, d: st
     if kind == "MESSAGE_UPDATE" && jhas(d, "content") { servitor.store.edit_message(mut db, jtext(d, "id"), std.text.trim("${readable(jtext(d, "content"), d, bot.id, c.name)}${forwarded(d)}"))? }
     if kind == "MESSAGE_DELETE" { servitor.store.delete_message(mut db, jtext(d, "id"), wall())? }
     if kind == "MESSAGE_DELETE_BULK" { for id in jitems(d, "ids") { match id.as_str() { .Some(x) => servitor.store.delete_message(mut db, x, wall())?, .None => {} } } }
+    if kind == "MESSAGE_REACTION_ADD" && (!jtext(d, "guild_id").is_empty() || admits(mut db, c, bot, jtext(d, "user_id"))?) { reacted(mut db, bot.id, d, wall())? }
+    if kind == "MESSAGE_REACTION_REMOVE" { servitor.store.delete_reaction(mut db, reaction_key(d))? }
     if kind == "INTERACTION_CREATE" { on_interaction(mut db, c, bot, d)? }
 }
 

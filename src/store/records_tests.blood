@@ -2,7 +2,7 @@ namespace servitor.store
 
 priv fn kind(w: Option<Work>) -> str {
     match w {
-        .Some(x) => match x { .Talk { .. } => "Talk", .Task { .. } => "Task", .Granted { .. } => "Granted", .Shorten { .. } => "Shorten" },
+        .Some(x) => match x { .Talk { .. } => "Talk", .Task { .. } => "Task", .Granted { .. } => "Granted", .Shorten { .. } => "Shorten", .Review { .. } => "Review" },
         .None => "",
     }
 }

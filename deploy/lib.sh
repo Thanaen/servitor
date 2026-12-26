@@ -10,10 +10,10 @@ hands() { # Runs something as the user of the containers.
   local u; u=$(id -u servitor-hands)
   (cd /var/lib/servitor-hands && setpriv --reuid servitor-hands --regid servitor-hands --init-groups env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/var/lib/servitor-hands XDG_RUNTIME_DIR=/run/user/$u DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$u/bus "$@")
 }
-doctor() { # The doctor sees exactly what the gateway sees.
+doctor() { # doctor [court] : the doctor sees exactly what the gateway sees.
   systemd-run --quiet --wait --pipe --collect -p User=servitor -p Group=servitor-tools -p UMask=0077 \
     -p LoadCredential=secrets:$ETC/secrets -p ProtectSystem=strict -p ReadWritePaths=/var/lib/servitor -p NoNewPrivileges=yes \
-    "${1:-$OPT/current}/servitor" doctor
+    "$OPT/current/servitor" doctor "$@"
 }
 save() { # save <name> : a consistent copy, even while the gateway writes.
   [ -f "$DB" ] || return 0

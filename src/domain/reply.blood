@@ -13,6 +13,38 @@ pub struct Incoming {
     pub thread_is_mine: bool = false
     pub muted: bool = false
     pub free_mode: bool = false
+    /// The bot answered this person a moment ago.
+    pub in_talk: bool = false
+    pub named: Named = .No
+}
+
+/// How a text uses the name of the bot, without the mention that Discord knows.
+@derive(Copy, Eq, Show)
+pub enum Named {
+    No
+    /// « On demande à Moka ? »
+    Somewhere
+    /// « Moka, tu peux… »
+    First
+}
+
+/// Finds the name of the bot in a text, as a whole word.
+pub fn named_in(text: str, name: str) -> Named {
+    let want = std.text.lower(std.text.trim(name))
+    if want.is_empty() { return .No }
+    let found: Named = .No
+    let word: str = ""
+    let before: u64 = 0
+    for c in "${std.text.lower(text)} ".chars() {
+        if c >= 128 || std.text.is_ascii_alnum(c.to_u8()) { std.text.push_scalar(mut word, c); continue }
+        if word.is_empty() { continue }
+        if word == want { if before == 0 { return .First }; found = .Somewhere }
+        // « Hé Moka », « dis Moka » : the greeting does not count.
+        let hail = before == 0 && (word == "hey" || word == "hé" || word == "eh" || word == "ok" || word == "dis" || word == "salut" || word == "coucou" || word == "bonjour" || word == "bonsoir" || word == "merci" || word == "yo")
+        if !hail { before += 1 }
+        word = ""
+    }
+    found
 }
 
 @derive(Copy, Eq, Show)
@@ -32,5 +64,6 @@ pub fn decide(m: Incoming) -> Decision {
     if m.kind is .Dm || m.mentions_me || m.replies_to_me { return .Reply }
     if m.addresses_other { return .Record }
     if m.kind is .Thread && m.thread_is_mine { return .Reply }
-    if m.free_mode { .MayReply } else { .Record }
+    if m.named is .First { return .Reply }
+    if m.free_mode || m.in_talk || m.named is .Somewhere { .MayReply } else { .Record }
 }

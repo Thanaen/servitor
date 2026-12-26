@@ -67,3 +67,18 @@ test "a job whose next date cannot be found ends, and says so once" {
         assert state_of(mut db, "SELECT count(*) FROM outbox WHERE body LIKE '%rythme illisible%'")? == "1"
     }
 }
+
+test "a report names nobody and quotes nothing" {
+    let names: Vec<str> = ["léa", "paul"]
+    assert nameless("Léa dit à paul : Paulette, non.", names) == "quelqu'un dit à quelqu'un : Paulette, non."
+    assert reason_of("lire_page", "Le site répond 403.") == " Dernière raison : Le site répond 403."
+    assert !reason_of("memoriser", "Refusé par la vérification automatique : elle est enceinte").contains("enceinte")
+    assert !reason_of("envoyer_message", "Je ne trouve pas « Julie Martin ».").contains("Julie")
+    assert reason_of("navigateur", "texte de page") == ""
+}
+
+test "a review gives at most three problems, and none when all is well" {
+    assert problems("RIEN").is_empty()
+    assert problems("- Trop long | réponse de dix lignes\n\nautre chose").len() == 1
+    assert problems("a | b\nc | d\ne | f\ng | h").len() == 3
+}

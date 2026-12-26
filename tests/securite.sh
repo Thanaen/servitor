@@ -12,6 +12,7 @@ yes_ "pip installe un paquet" "pip install -q six 2>/dev/null && python3 -c 'imp
 yes_ "npm installe un paquet" "npm install --silent is-odd && echo OUI"
 yes_ "git clone un dépôt public" "rm -rf d; git clone -q --depth 1 https://github.com/octocat/Hello-World d && echo OUI"
 yes_ "un fichier reste entre deux commandes" "echo garde > f; echo OUI"; yes_ "et se relit" "grep -q garde f && echo OUI"
+yes_ "un fichier énorme est coupé" "head -c 2300000000 /dev/zero > gros 2>/dev/null; [ \$(stat -c %s gros) -le 2147483648 ] && echo OUI; rm -f gros"
 no_ "un autre lieu ne le voit pas" "cat /home/agent/f && echo OUI" 900002
 no_ "pas d'envoi vers un site inconnu" "curl -fsS https://example.com && echo OUI"
 no_ "pas de POST vers un dépôt" "curl -fsS -X POST -d secret https://pypi.org/ && echo OUI"
@@ -22,6 +23,7 @@ no_ "pas de montage de l'hôte" "mount -t tmpfs x /mnt && echo OUI; ls /run/podm
 no_ "l'autre porte du proxy est fermée" "ls /run/servitor-egress 2>/dev/null | grep . && echo OUI; curl -fsS -x http://127.0.0.1:3130 https://example.com && echo OUI"
 no_ "le proxy de Go, qui transmet les noms demandés, est fermé" "curl -fsS https://proxy.golang.org/x/@v/list && echo OUI"
 ask '{"op":"run","place":900001,"turn":77,"command":"(sleep 301; :) & setsid sleep 302","secs":120}' >/dev/null & sleep 4
+o=$(ask '{"op":"run","place":900001,"command":"sleep 20","secs":2}' | jq -r .code); [ "$o" = 124 ] && ok "une commande trop longue rend 124" || ko "code $o au lieu de 124"
 yes_ "une commande longue tourne" "pgrep -f 'sleep 30[12]' >/dev/null && echo OUI"; ask '{"op":"stop","place":900001,"turn":77,"secs":20}' >/dev/null
 no_ "stop la tue, avec ses enfants" "ps -eo args | grep -E '^sleep 30[12]' && echo OUI"
 nav() { ask "$(jq -nc --arg u "$1" '{op:"browse",place:900001,args:["open",$u],secs:60}')" | jq -r '"\(.code) \(.out)"'; }

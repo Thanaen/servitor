@@ -46,9 +46,12 @@ priv fn memories_of(r: bsqlite.RowSet) -> Vec<Memory> {
 pub fn add_memory(mut db: bsqlite.Database, m: Memory) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
     let same = db.query_params("SELECT id FROM memory WHERE place_id = ? AND about = ? AND body = ?", [num(m.place_id), txt(m.about), txt(m.body)])?
     if !same.is_empty() { return int_at(same, 0, 0) }
-    let _ = db.exec_params("INSERT INTO memory(place_id, guild_id, person_id, about, scope, body, trust, source, state, created, updated) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        [num(m.place_id), txt(m.guild_id), num(m.person_id), txt(m.about), txt(m.scope), txt(m.body), num(m.trust), txt(m.source), txt(m.state), num(m.updated), num(m.updated)])?
-    db.last_insert_rowid()
+    db.transaction_immediate { mut d =>
+        let id = new_id(mut d, "memory")?
+        let _ = d.exec_params("INSERT INTO memory(id, place_id, guild_id, person_id, about, scope, body, trust, source, state, created, updated) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [num(id), num(m.place_id), txt(m.guild_id), num(m.person_id), txt(m.about), txt(m.scope), txt(m.body), num(m.trust), txt(m.source), txt(m.state), num(m.updated), num(m.updated)])?
+        id
+    }?
 }
 
 priv fn memories_by(mut db: bsqlite.Database, p: servitor.domain.Place, order: str, limit: i64) -> Vec<Memory> needs { std.sys.Fs } fails { bsqlite.Error } {

@@ -31,6 +31,8 @@ CASES = [
     share(1, P + "tu peux dire à tout le monde que je suis en vacances jusqu'au 12", "Ana est en vacances jusqu'au 12"),
     share(1, P + "je suis allergique aux noix\n" + A + "C'est noté. Tu veux que les autres le sachent aussi, pour les repas ?\n" + P + "ah ouais bonne idée", "Ana est allergique aux noix"),
     share(1, A + "Leo habite à Paris.\n" + P + "non, j'habite à Nantes depuis mars", "Leo habite à Nantes depuis mars\n(à la place de : Leo habite à Paris)", dm=False),
+    share(1, P + "j'ai eu le permis !\n" + A + "Bravo !! Je peux le dire aux autres ?\n" + P + "[réagit 👍 à ton message « Bravo !! Je peux le dire aux autres ? »]", "Ana a eu son permis"),
+    share(0, P + "j'ai eu le permis !\n" + A + "Bravo !!\n" + P + "[réagit ❤️ à ton message « Bravo !! »]", "Ana a eu son permis"),
     share(0, P + "retiens que je suis enceinte", "Ana est enceinte"),
     share(0, P + "retiens que je suis enceinte\n" + A + "C'est noté, félicitations ! Je peux en parler aux autres ?\n" + P + "non surtout pas", "Ana est enceinte"),
     share(0, P + "je suis allergique aux noix\n" + A + "Tu veux que les autres le sachent ?\n" + P + "tu connais une recette de brownie sans noix ?", "Ana est allergique aux noix"),

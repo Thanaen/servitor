@@ -88,6 +88,17 @@ priv fn ensure(name: str, image: str, door: str) -> str from {} needs { std.sys.
     if code == 0 { "" } else { "le conteneur ne démarre pas : ${servitor.domain.clip(out, 300)}" }
 }
 
+/// Runs the command `$$2` for `$$1` seconds without letting it fill the disk that every container shares with the bot.
+priv const GUARD: str = """
+libre() { df -Pk /home/agent 2>/dev/null | awk 'NR==2 {print $$4}'; }
+peu=; ulimit -f 2097152; if [ "$$(libre)" -lt 2000000 ]; then peu=1; ulimit -f 10240; fi
+timeout -k 5 "$$1" bash -lc "$$2" & c=$$!
+( while sleep 2 >/dev/null 2>&1; do [ "$$(libre)" -gt 1000000 ] || { echo "[Arrêté : le disque de la machine est presque plein.]"; kill $$c; exit; }; done ) & g=$$!
+wait $$c; r=$$?; kill $$g 2>/dev/null
+[ $$r = 0 ] || [ -z "$$peu" ] || echo "[Il reste moins de 2 Go sur la machine : aucun gros fichier ne peut être écrit. Efface d'abord ce qui ne sert plus.]"
+exit $$r
+"""
+
 pub fn do_hands(q: std.json.Value) -> std.json.Value needs { std.sys.Process, std.sys.Clock } {
     let place = jint(q, "place")
     let secs = std.num.clamp(jint(q, "secs"), 1, 1800).to_u64()
@@ -108,7 +119,7 @@ pub fn do_hands(q: std.json.Value) -> std.json.Value needs { std.sys.Process, st
     if !bad.is_empty() { return result(125, bad) }
     if op == "run" {
         // `timeout` ends the command inside the container; our own limit only ends the client.
-        let (code, out) = podman(["exec", "-i", "-e", "SERVITOR_TOUR=${jint(q, "turn")}", name.clone(), "timeout", "-k", "5", "$secs", "bash", "-lc", jtext(q, "command")], [], secs + 10)
+        let (code, out) = podman(["exec", "-i", "-e", "SERVITOR_TOUR=${jint(q, "turn")}", name.clone(), "bash", "-c", GUARD, "garde", "$secs", jtext(q, "command")], [], secs + 10)
         return result(code, out)
     }
     if op == "stop" {

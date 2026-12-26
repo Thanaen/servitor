@@ -1,7 +1,9 @@
 namespace servitor.app
 
-priv fn nav(mut db: bsqlite.Database, c: Config, t: Ctx, args: Vec<str>, path: str = "") -> std.json.Value needs { Door, std.sys.Net, std.sys.Poll, std.sys.Fs } fails { bsqlite.Error } {
+priv fn nav(mut db: bsqlite.Database, c: Config, t: Ctx, apart: bool, args: Vec<str>, path: str = "") -> std.json.Value needs { Door, std.sys.Net, std.sys.Poll, std.sys.Fs } fails { bsqlite.Error } {
     let xs: Vec<std.json.Value> = []
+    // An automation has its own window: it may run while somebody browses here.
+    if apart { xs.push(js("--session")); xs.push(js("tache")) }
     for a in args { xs.push(js(a)) }
     use_hands(mut db, c, t.turn, jobj([("op", js("browse")), ("place", jn(t.place.id)), ("args", jlist(xs)), ("path", js(path)), ("secs", jn(90))]))?
 }
@@ -13,6 +15,8 @@ priv fn browse(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, args: std.
     if cmd.len() == 0 { return no("Commande vide.") }
     for i in 0..cmd.len() { if cmd[i].starts_with("--") { return no("Les options ne sont pas permises.") } }
     let verb = cmd[0].clone()
+    // A request accepted later goes back to the window it was made for.
+    let apart = jbool(args, "_tache") || !servitor.store.payload_of_turn(mut db, t.turn)?.is_empty()
     let reads: Vec<str> = ["snapshot", "click", "dblclick", "hover", "scroll", "scrollintoview", "back", "forward", "reload", "get", "is", "wait", "close"]
     let writes: Vec<str> = ["fill", "type", "press", "select", "check", "uncheck", "keyboard"]
     if verb == "open" {
@@ -21,27 +25,27 @@ priv fn browse(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, args: std.
         match u {
             .None => return no("Adresse refusée."),
             .Some(url) => {
-                if !ok { return ask_first("navigateur", jobj([("commande", jlist(jitems(args, "commande")))]), false, "Ouvrir dans le navigateur une adresse que personne n'a donnée ici :\n${url.text}", true, true) }
-                return said_by_page(nav(mut db, c, t, ["open", url.text])?)
+                if !ok { return ask_first("navigateur", jobj([("commande", jlist(jitems(args, "commande"))), ("_tache", jb(apart))]), false, "Ouvrir dans le navigateur une adresse que personne n'a donnée ici :\n${url.text}", true, true) }
+                return said_by_page(nav(mut db, c, t, apart, ["open", url.text])?)
             }
         }
     }
     if verb == "screenshot" {
-        let r = nav(mut db, c, t, ["screenshot", "/tmp/vue.png"], "/tmp/vue.png")?
+        let r = nav(mut db, c, t, apart, ["screenshot", "/tmp/vue.png"], "/tmp/vue.png")?
         return if jint(r, "code") == 0 { show_image("vue.png", jtext(r, "data")) } else { no(jtext(r, "out")) }
     }
     if writes.contains(verb) {
-        let host = match try servitor.domain.WebUrl.parse(std.text.trim(jtext(nav(mut db, c, t, ["get", "url"])?, "out"))) { .Ok(u) => u.host, .Err(_) => return no("Ouvre d'abord une page.") }
+        let host = match try servitor.domain.WebUrl.parse(std.text.trim(jtext(nav(mut db, c, t, apart, ["get", "url"])?, "out"))) { .Ok(u) => u.host, .Err(_) => return no("Ouvre d'abord une page.") }
         // The consent given for one site is worth nothing on another.
         let consented = t.granted && jtext(args, "_hote") == host || servitor.store.is_allowed(mut db, t.place.id, "formulaire:$host")?
         if !consented {
-            let full = jobj([("commande", jlist(jitems(args, "commande"))), ("_hote", js(host))])
+            let full = jobj([("commande", jlist(jitems(args, "commande"))), ("_hote", js(host)), ("_tache", jb(apart))])
             return ask_first("navigateur", full, false, "Écrire sur le site **$host** :\n${exact(std.text.join(cmd, " "))}", true)
         }
-        return said_by_page(nav(mut db, c, t, cmd)?)
+        return said_by_page(nav(mut db, c, t, apart, cmd)?)
     }
     if !reads.contains(verb) { return no("Commande non permise : $verb.") }
-    said_by_page(nav(mut db, c, t, cmd)?)
+    said_by_page(nav(mut db, c, t, apart, cmd)?)
 }
 
 priv fn said_by_page(r: std.json.Value) -> Out {

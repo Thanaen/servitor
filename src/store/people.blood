@@ -41,9 +41,9 @@ pub fn set_free_mode(mut db: bsqlite.Database, place_id: i64, on: bool) needs { 
     let _ = db.exec_params("UPDATE place SET free_mode = ? WHERE id = ?", [flag(on), num(place_id)])?
 }
 
-/// The character of a place, or the one of every place that has none.
+/// The character of a place, of its channel for a thread, or the one of every place that has none.
 pub fn persona(mut db: bsqlite.Database, place_id: i64) -> str from {} needs { std.sys.Fs } fails { bsqlite.Error } {
-    text_at(db.query_params("SELECT coalesce(nullif((SELECT persona FROM place WHERE id = ?), ''), (SELECT value FROM meta WHERE key = 'persona'), '')", [num(place_id)])?, 0, 0)
+    text_at(db.query_params("SELECT coalesce(nullif((SELECT persona FROM place WHERE id = ?1), ''), nullif((SELECT q.persona FROM place p JOIN place q ON q.id = p.parent_id WHERE p.id = ?1), ''), (SELECT value FROM meta WHERE key = 'persona'), '')", [num(place_id)])?, 0, 0)
 }
 
 pub fn set_persona(mut db: bsqlite.Database, place_id: i64, text: str) needs { std.sys.Fs } fails { bsqlite.Error } {
@@ -88,6 +88,24 @@ pub fn members(mut db: bsqlite.Database, place_id: i64) -> Vec<servitor.domain.P
     let out: Vec<servitor.domain.Person> = []
     for i in 0..r.len() { out.push(person_at(r, i)) }
     out
+}
+
+/// Whether a person takes part in a place: they wrote there in the last three months.
+pub fn takes_part(mut db: bsqlite.Database, place_id: i64, person_id: i64, now: i64) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    !db.query_params("SELECT 1 FROM member WHERE place_id = ? AND person_id = ? AND last_seen > ?", [num(place_id), num(person_id), num(now - 90 * 86400)])?.is_empty()
+}
+
+/// The names of everybody the bot knows.
+pub fn all_names(mut db: bsqlite.Database) -> Vec<str> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let r = db.query("SELECT name FROM person WHERE is_bot = 0")?
+    let out: Vec<str> = []
+    for i in 0..r.len() { out.push(text_at(r, i, 0)) }
+    out
+}
+
+/// Whether a person wrote somewhere in this server.
+pub fn in_guild(mut db: bsqlite.Database, person_id: i64, guild_id: str) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    !db.query_params("SELECT 1 FROM member JOIN place ON place.id = member.place_id WHERE member.person_id = ? AND place.guild_id = ? LIMIT 1", [num(person_id), txt(guild_id)])?.is_empty()
 }
 
 /// Whose direct messages the bot opened there, `""` when unknown.

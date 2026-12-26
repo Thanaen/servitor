@@ -63,8 +63,14 @@ pub fn last_own_message(mut db: bsqlite.Database, place_id: i64) -> str from {} 
     text_at(db.query_params("SELECT discord_id FROM message WHERE place_id = ? AND discord_id IS NOT NULL AND person_id = 0 ORDER BY id DESC LIMIT 1", [num(place_id)])?, 0, 0)
 }
 
-/// Forgets a message deleted on Discord, and remembers to forget it again after a restore.
+/// Forgets a message deleted on Discord, everywhere it was copied, and remembers to forget it again after a restore.
 pub fn delete_message(mut db: bsqlite.Database, discord_id: str, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let r = db.query_params("SELECT m.place_id, m.at, m.id <= p.summary_upto FROM message m LEFT JOIN place p ON p.id = m.place_id WHERE m.discord_id = ?", [txt(discord_id)])?
+    if !r.is_empty() {
+        // A summary that covers it is written again without it.
+        if int_at(r, 0, 2) == 1 { set_summary(mut db, int_at(r, 0, 0), "", 0)? }
+        let _ = db.exec_params("UPDATE tool_call SET args = '', result = '' WHERE turn_id IN (SELECT id FROM turn WHERE place_id = ?1 AND started BETWEEN ?2 AND ?2 + 1800)", [num(int_at(r, 0, 0)), num(int_at(r, 0, 1))])?
+    }
     let _ = db.exec_params("DELETE FROM message WHERE discord_id = ?", [txt(discord_id)])?
     let _ = db.exec_params("INSERT INTO tombstone(kind, ref, at) VALUES('message', ?, ?)", [txt(discord_id), num(now)])?
 }
@@ -126,21 +132,32 @@ pub fn fts_words(text: str) -> Vec<str> {
     out
 }
 
-/// Searches the history of one place, and of its parent channel for a thread.
-pub fn search_messages(mut db: bsqlite.Database, p: servitor.domain.Place, words: str, limit: i64) -> Vec<Message> needs { std.sys.Fs } fails { bsqlite.Error } {
+/// What to look for in the history. An empty or zero field does not count.
+@derive(Eq, Show)
+pub struct Wanted {
+    pub words: str = ""
+    pub author: str = ""
+    pub since: i64 = 0
+    pub until: i64 = 0
+}
+
+/// Searches the history of one place, and of its parent channel for a thread. The newest come first.
+pub fn search_messages(mut db: bsqlite.Database, p: servitor.domain.Place, w: Wanted, limit: i64) -> Vec<Message> needs { std.sys.Fs } fails { bsqlite.Error } {
     let quoted: Vec<str> = []
-    for w in fts_words(words) { quoted.push("\"$w\"") }
-    if quoted.is_empty() { return [] }
-    let q = std.text.join(quoted, " ")
+    for x in fts_words(w.words) { quoted.push("\"$x\"") }
+    if quoted.is_empty() && w.author.is_empty() && w.since == 0 && w.until == 0 { return [] }
     let parent = if p.kind is .Thread { p.parent_id } else { p.id }
-    messages_of(db.query_params("SELECT m.id, m.place_id, m.person_id, coalesce(m.discord_id, ''), m.author, m.body, m.files, m.reply_to, m.job_id, m.state, m.at, m.called FROM message_fts JOIN message m ON m.id = message_fts.rowid WHERE message_fts MATCH ? AND (m.place_id = ? OR m.place_id = ?) ORDER BY m.id DESC LIMIT ?",
-        [txt(q), num(p.id), num(parent), num(limit)])?)
+    // Words hold no quote, so they can stand in the text of the query.
+    let from_ = if quoted.is_empty() { "message m WHERE 1" } else { "message_fts JOIN message m ON m.id = message_fts.rowid WHERE message_fts MATCH '${std.text.join(quoted, " ")}'" }
+    let until = if w.until == 0 { 9_999_999_999 } else { w.until }
+    messages_of(db.query_params("SELECT m.id, m.place_id, m.person_id, coalesce(m.discord_id, ''), m.author, m.body, m.files, m.reply_to, m.job_id, m.state, m.at, m.called FROM $from_ AND (m.place_id = ?1 OR m.place_id = ?2) AND m.at >= ?3 AND m.at < ?4 AND (?5 = '' OR instr(lower(m.author), lower(?5)) > 0) ORDER BY m.id DESC LIMIT ?6",
+        [num(p.id), num(parent), num(w.since), num(until), txt(w.author), num(limit)])?)
 }
 
 /// For each place: its Discord id, where to read again from, and its server. The bot may have written since, before
 /// it read what people said, so only their messages count.
 pub fn last_heard(mut db: bsqlite.Database) -> Vec<(str, str, str)> needs { std.sys.Fs } fails { bsqlite.Error } {
-    let r = db.query("SELECT p.discord_id, p.guild_id, coalesce(max(CASE WHEN m.person_id <> 0 THEN m.id END), min(m.id)) FROM message m JOIN place p ON p.id = m.place_id WHERE m.discord_id IS NOT NULL GROUP BY p.id")?
+    let r = db.query("SELECT p.discord_id, p.guild_id, coalesce(max(CASE WHEN m.person_id <> 0 THEN m.id END), min(m.id)) FROM message m JOIN place p ON p.id = m.place_id WHERE m.discord_id NOT LIKE 'r:%' GROUP BY p.id")?
     let out: Vec<(str, str, str)> = []
     for i in 0..r.len() {
         let last = text_at(db.query_params("SELECT discord_id FROM message WHERE id = ?", [num(int_at(r, i, 2))])?, 0, 0)
@@ -157,12 +174,20 @@ pub fn wipe_history(mut db: bsqlite.Database, place_id: i64, now: i64) needs { s
         let _ = d.exec_params("INSERT INTO tombstone(kind, ref, at) VALUES('lieu', ?, ?)", [txt("$place_id"), num(now)])?
         let _ = d.exec_params("DELETE FROM message WHERE place_id = ?", [num(place_id)])?
         set_summary(mut d, place_id, "", 0)?
+        let _ = d.exec_params("UPDATE tool_call SET args = '', result = '' WHERE turn_id IN (SELECT id FROM turn WHERE place_id = ?)", [num(place_id)])?
+        let _ = d.exec_params("DELETE FROM outbox WHERE place_id = ? AND state <> 'attente'", [num(place_id)])?
+        let _ = d.exec_params("DELETE FROM approval WHERE place_id = ? AND state NOT IN ('attente', 'accorde', 'en_cours')", [num(place_id)])?
     }?
+}
+
+/// Discord id of the newest message here, whoever wrote it.
+pub fn newest_message(mut db: bsqlite.Database, place_id: i64) -> str from {} needs { std.sys.Fs } fails { bsqlite.Error } {
+    text_at(db.query_params("SELECT discord_id FROM message WHERE place_id = ? AND discord_id NOT LIKE 'r:%' ORDER BY id DESC LIMIT 1", [num(place_id)])?, 0, 0)
 }
 
 /// Discord id of the last message of a person here, or of anyone for `person_id` 0.
 pub fn last_message_of(mut db: bsqlite.Database, place_id: i64, person_id: i64) -> str from {} needs { std.sys.Fs } fails { bsqlite.Error } {
-    text_at(db.query_params("SELECT discord_id FROM message WHERE place_id = ?1 AND discord_id IS NOT NULL AND person_id <> 0 AND (?2 = 0 OR person_id = ?2) ORDER BY id DESC LIMIT 1", [num(place_id), num(person_id)])?, 0, 0)
+    text_at(db.query_params("SELECT discord_id FROM message WHERE place_id = ?1 AND discord_id NOT LIKE 'r:%' AND person_id <> 0 AND (?2 = 0 OR person_id = ?2) ORDER BY id DESC LIMIT 1", [num(place_id), num(person_id)])?, 0, 0)
 }
 
 pub fn oldest(mut db: bsqlite.Database, place_id: i64, after: i64, limit: i64) -> Vec<Message> needs { std.sys.Fs } fails { bsqlite.Error } {
@@ -172,6 +197,34 @@ pub fn oldest(mut db: bsqlite.Database, place_id: i64, after: i64, limit: i64) -
 /// Whether the messages being answered here speak to the bot.
 pub fn is_called(mut db: bsqlite.Database, place_id: i64) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
     !db.query_params("SELECT 1 FROM message WHERE place_id = ? AND state = '$TAKEN' AND called = 1 LIMIT 1", [num(place_id)])?.is_empty()
+}
+
+/// Whether the bot answered this person a moment ago, so that what they say next may be for it.
+pub fn in_talk(mut db: bsqlite.Database, place_id: i64, discord_id: str, now: i64) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    let r = db.query_params("SELECT (SELECT max(at) FROM message WHERE place_id = ?1 AND person_id = 0 AND job_id = 0 AND discord_id IS NOT NULL), (SELECT max(m.at) FROM message m JOIN person p ON p.id = m.person_id WHERE m.place_id = ?1 AND p.discord_id = ?2 AND m.called = 1 AND m.state = '$SEEN' AND m.at > ?3 - 1800)", [num(place_id), txt(discord_id), num(now)])?
+    now - int_at(r, 0, 0) < 180 && int_at(r, 0, 1) > 0 && last_served_is(mut db, place_id, discord_id)?
+}
+
+/// Whether the last answer of the bot was for this person.
+priv fn last_served_is(mut db: bsqlite.Database, place_id: i64, discord_id: str) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    text_at(db.query_params("SELECT p.discord_id FROM turn t JOIN person p ON p.id = t.person_id WHERE t.place_id = ? AND t.job_run_id = 0 AND t.state = 'fini' ORDER BY t.id DESC LIMIT 1", [num(place_id)])?, 0, 0) == discord_id
+}
+
+/// Forgets a reaction that somebody took back.
+pub fn delete_reaction(mut db: bsqlite.Database, key: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("DELETE FROM message WHERE discord_id = ?", [txt(key)])?
+}
+
+/// Whether the messages being answered already failed once.
+pub fn already_tried(mut db: bsqlite.Database, place_id: i64) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    int_at(db.query_params("SELECT max(tries) FROM message WHERE place_id = ? AND state = '$TAKEN'", [num(place_id)])?, 0, 0) > 0
+}
+
+/// Puts the messages being answered back in the queue, until `not_before`. Those older than the
+/// longest window of the subscription are let go.
+pub fn answer_later(mut db: bsqlite.Database, place_id: i64, not_before: i64, now: i64, failed: bool) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("UPDATE message SET state = '$WAITING', not_before = ?, tries = tries + ? WHERE place_id = ? AND state = '$TAKEN' AND at > ?", [num(not_before), flag(failed), num(place_id), num(now - 8 * 86400)])?
+    close_taken(mut db, place_id)?
 }
 
 /// The turn of a place answered these messages.

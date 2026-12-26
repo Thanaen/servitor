@@ -23,3 +23,15 @@ test "bots, strangers and mute never trigger a turn" {
     assert decide(Incoming { kind: .Channel, from_bot: true, mentions_me: true }) == .Record
     assert decide(Incoming { kind: .Dm, muted: true }) == .Record
 }
+
+test "a name without a mention calls the bot, and a talk goes on without one" {
+    assert decide(Incoming { kind: .Channel, named: .First }) == .Reply
+    assert decide(Incoming { kind: .Channel, named: .Somewhere }) == .MayReply
+    assert decide(Incoming { kind: .Channel, in_talk: true }) == .MayReply
+    assert decide(Incoming { kind: .Channel, in_talk: true, addresses_other: true }) == .Record
+    assert named_in("Moka, tu viens ?", "Moka") == .First
+    assert named_in("hé moka !", "Moka") == .First
+    assert named_in("on demande à MOKA ?", "Moka") == .Somewhere
+    assert named_in("un mokaccino", "Moka") == .No
+    assert named_in("", "Moka") == .No
+}

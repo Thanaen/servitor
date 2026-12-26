@@ -7,6 +7,8 @@ pub struct Ctx {
     pub person: servitor.domain.Person
     /// The person or the owner accepted exactly this call.
     pub granted: bool = false
+    /// The person said yes in the conversation to what this call tells the others. No button gives it.
+    pub agreed: bool = false
 }
 
 @derive(Eq, Show)
@@ -25,6 +27,25 @@ priv fn no(s: str) -> Out { Out { ok: false, text: s.clone() } }
 pub fn is_owner(c: Config, p: servitor.domain.Person) -> bool { !c.owner.is_empty() && p.discord_id == c.owner }
 
 priv fn nonce(kind: str) -> str needs { std.sys.Random } { "$kind${std.text.to_hex(std.sys.Random.bytes(9) ?? [0])}" }
+
+/// Waits until Discord has a queued message, a few seconds at most.
+priv fn sent_for_real(mut db: bsqlite.Database, key: str, done: str) -> Out needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    for _ in 0..40u64 {
+        let state = servitor.store.outgoing_state(mut db, key)?
+        if state == "envoye" { return yes(done) }
+        if state == "echec" { return no("Discord a refusé ce message : il n'est pas parti. Le lieu m'est peut-être fermé, ou la personne n'accepte pas mes messages.") }
+        std.sys.Clock.sleep(std.time.millis(200))
+    }
+    yes("Discord ne répond pas encore. Le message est dans ma file et partira dès que possible : ne le renvoie pas.")
+}
+
+/// Queues a text somewhere, then waits for Discord.
+priv fn write_there(mut db: bsqlite.Database, place_id: i64, text: str, done: str) -> Out needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { bsqlite.Error } {
+    let key: str = ""
+    for part in servitor.domain.split_message(text, 1900) { key = nonce("m"); servitor.store.enqueue(mut db, servitor.store.Outgoing { place_id, body: part.clone(), nonce: key.clone() }, wall())? }
+    if key.is_empty() { return no("Le texte est vide.") }
+    sent_for_real(mut db, key, done)?
+}
 
 /// The direct messages of the owner, opened when needed. 0 when Discord refuses.
 pub fn owner_place(mut db: bsqlite.Database, c: Config, bot: Bot) -> i64 needs { std.sys.Fs, http.Client } fails { bsqlite.Error } { dm_place(mut db, c, bot, c.owner)? }
@@ -46,6 +67,12 @@ pub fn tell_owner(mut db: bsqlite.Database, c: Config, bot: Bot, text: str) need
     let to = owner_place(mut db, c, bot)?
     if to == 0 { return }
     for part in servitor.domain.split_message(text, 1900) { servitor.store.enqueue(mut db, servitor.store.Outgoing { place_id: to, body: part.clone(), nonce: nonce("o"), remember: false }, wall())? }
+}
+
+/// Tells the model what became of a request that did not run. It wakes up when the person must hear it from the bot.
+pub fn note_refusal(mut db: bsqlite.Database, a: servitor.store.Approval, what: str, wake: bool, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    if a.action == "publier_probleme" { return }
+    let _ = servitor.store.add_message(mut db, servitor.store.Message { place_id: a.place_id, person_id: a.person_id, author: "système", body: "$what : « ${a.action} » (${servitor.domain.clip(a.summary, 300)}). Rien n'a été fait.${if wake { " Dis-le simplement à la personne, et propose autre chose si tu peux." } else { "" }}", state: if wake { servitor.store.WAITING } else { servitor.store.SEEN }, at: now })?
 }
 
 /// The longest request that fits in one Discord message with its title and its answer.
@@ -132,9 +159,8 @@ priv fn find_place(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: 
 }
 
 /// Speaking elsewhere needs the owner, unless the person already takes part there.
-priv fn may_send(mut db: bsqlite.Database, t: Ctx, to: i64) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
-    for m in servitor.store.members(mut db, to)? { if m.id == t.person.id { return true } }
-    false
+priv fn may_send(mut db: bsqlite.Database, t: Ctx, to: i64) -> bool needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    servitor.store.takes_part(mut db, to, t.person.id, wall())?
 }
 
 priv fn place_label(mut db: bsqlite.Database, id: i64) -> str from {} needs { std.sys.Fs } fails { bsqlite.Error } {
@@ -150,6 +176,13 @@ priv fn flat(s: str) -> str { servitor.domain.clip(std.text.trim(std.text.replac
 /// A text as it is, without the formatting that could hide a part of it.
 priv fn exact(s: str) -> str { "```\n${std.text.replace(s, "```", "'''")}\n```" }
 
+/// The start of a day written `2026-12-25`, 0 for nothing, -1 when it cannot be read.
+priv fn day_of(raw: str, tz: time.TimeZone, now: i64) -> i64 {
+    let s = std.text.trim(raw)
+    if s.is_empty() { return 0 }
+    try { servitor.agenda.parse_when("$s 00:00", tz, now)? } catch { servitor.agenda.BadWhen { .. } => -1 }
+}
+
 /// One tool call, or the agreement it needs. Every right is checked here, whatever the model says.
 priv fn attempt(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str, args: std.json.Value) -> Out needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
     let now = wall()
@@ -160,7 +193,10 @@ priv fn attempt(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str
     if name == "rien_a_dire" { return yes("Entendu, rien ne sera envoyé.") }
     if name == "reagir" {
         let last = servitor.store.last_message_of(mut db, t.place.id, t.person.id)?
-        return if !last.is_empty() && react(c, bot.token, t.place.discord_id, last, jtext(args, "emoji")) { yes("C'est fait.") } else { no("Discord a refusé cet emoji.") }
+        if last.is_empty() || !react(c, bot.token, t.place.discord_id, last, jtext(args, "emoji")) { return no("Discord a refusé cet emoji.") }
+        if jbool(args, "ecrire_aussi") { return yes("C'est fait.") }
+        servitor.store.log_call(mut db, t.turn, "rien_a_dire", "", true, "", now, 0)?
+        return yes("C'est fait. Ta réaction est ta réponse : rien d'autre ne partira. Réponds juste « ok ».")
     }
 
     if name == "lire_page" || name == "telecharger" {
@@ -187,8 +223,7 @@ priv fn attempt(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str
         let body = std.text.trim(jtext(args, "texte"))
         if body.is_empty() || body.len() > 2000 { return no("Un souvenir fait entre 1 et 2000 caractères.") }
         let about = flat(jtext(args, "sujet"))
-        let outside = servitor.store.read_outside(mut db, t.turn)?
-        if outside && !t.granted { return ask_first(name, args, false, "Noter un souvenir, après avoir lu un contenu extérieur :\n${exact(body)}", true, true) }
+        let outside = read_outside(mut db, t.turn)?
         let m = servitor.store.add_memory(mut db, servitor.store.Memory { place_id: t.place.id, guild_id: t.place.guild_id.clone(), person_id: t.person.id, about, body, source: if outside { "web" } else { "membre" }, updated: now })?
         return yes("Souvenir $m noté.")
     }
@@ -203,7 +238,7 @@ priv fn attempt(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str
                 }
                 if m.scope == "partout" { return yes("Il est déjà partageable.") }
                 if m.person_id != t.person.id { return no("Seule la personne qui l'a confié peut accepter de le partager.") }
-                if !t.granted { return needs_word(name, args, m.body) }
+                if !t.agreed { return needs_word(name, args, m.body) }
                 servitor.store.share_memory(mut db, id, "partout", m.guild_id)?
                 return yes("Le souvenir $id est partageable : tu peux en parler partout.")
             }
@@ -225,18 +260,21 @@ priv fn attempt(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str
                 let body = std.text.trim(jtext(args, "texte"))
                 if body.is_empty() || body.len() > 2000 { return no("Un souvenir fait entre 1 et 2000 caractères.") }
                 // What the others will know changes only with the word of the person.
-                if m.scope != "lieu" && !t.granted { return needs_word(name, args, "$body\n(à la place de : ${m.body})") }
-                if !t.granted && servitor.store.read_outside(mut db, t.turn)? { return ask_first(name, args, false, "Corriger un souvenir, après avoir lu un contenu extérieur :\n${exact(body)}", true, true) }
+                if m.scope != "lieu" && !t.agreed { return needs_word(name, args, "$body\n(à la place de : ${m.body})") }
                 servitor.store.update_memory(mut db, id, body, now)?
                 return yes("Corrigé.")
             }
         }
     }
     if name == "chercher_historique" {
+        let since = day_of(jtext(args, "depuis"), tz, now)
+        let until = day_of(jtext(args, "jusqu_a"), tz, now)
+        if since < 0 || until < 0 { return no("Une date s'écrit 2026-12-25.") }
         let out: str = ""
-        for m in servitor.store.search_messages(mut db, seen, jtext(args, "mots"), 20)? { out.push("[${servitor.agenda.local_text(tz, m.at, "%d/%m/%Y %H:%M")}] ${m.author} : ${servitor.domain.clip(m.body, 500)}\n") }
+        for m in servitor.store.search_messages(mut db, seen, servitor.store.Wanted { words: jtext(args, "mots"), author: std.text.trim(jtext(args, "auteur")), since, until: if until == 0 { 0 } else { until + 86400 } }, 30)? { out.push("[${servitor.agenda.local_text(tz, m.at, "%d/%m/%Y %H:%M")}] ${flat(m.author)} : ${servitor.domain.clip(quoted_text(m.body), 500)}\n") }
         return yes(if out.is_empty() { "Aucun message ne correspond." } else { out })
     }
+    if name == "lire_salon" { return read_channel(mut db, c, bot, t, args)? }
 
     if name == "creer_tache" { return create_job(mut db, c, bot, t, args, tz)? }
     if name == "taches" {
@@ -262,8 +300,9 @@ priv fn attempt(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str
         if jint(r, "code") != 0 { return no(jtext(r, "out")) }
         if name == "voir_image" { return show_image(path, jtext(r, "data")) }
         let base = std.text.split(path, "/")
-        servitor.store.enqueue(mut db, servitor.store.Outgoing { place_id: t.place.id, body: servitor.domain.clip(jtext(args, "texte"), 1900), file_name: base[base.len() - 1].clone(), file: std.enc.base64_decode_vec(std.bytes.of_str(jtext(r, "data")), .Standard) ?? [], nonce: nonce("f") }, now)?
-        return yes("Fichier envoyé.")
+        let key = nonce("f")
+        servitor.store.enqueue(mut db, servitor.store.Outgoing { place_id: t.place.id, body: servitor.domain.clip(jtext(args, "texte"), 1900), file_name: base[base.len() - 1].clone(), file: std.enc.base64_decode_vec(std.bytes.of_str(jtext(r, "data")), .Standard) ?? [], nonce: key.clone() }, now)?
+        return sent_for_real(mut db, key, "Fichier envoyé.")?
     }
     if name == "navigateur" { return browse(mut db, c, bot, t, args)? }
     if name == "demander_domaine" {
@@ -280,7 +319,6 @@ priv fn attempt(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str
         let action = jtext(args, "action")
         if action == "ecrire" {
             if what.is_empty() || jtext(args, "contenu").len() > 20_000 { return no("Il faut un nom, et 20 000 caractères au plus.") }
-            if !t.granted && servitor.store.read_outside(mut db, t.turn)? { return ask_first(name, args, false, "Écrire la procédure « ${flat(what)} », après avoir lu un contenu extérieur :\n${exact(jtext(args, "contenu"))}", true, true) }
             servitor.store.save_skill(mut db, servitor.store.Skill { place_id: t.place.id, name: what, about: jtext(args, "description"), body: jtext(args, "contenu") }, now)?
             return yes("Enregistré.")
         }
@@ -295,8 +333,7 @@ priv fn attempt(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str
         let text = jtext(args, "texte")
         if to == t.place.id { return no("C'est ici : réponds simplement.") }
         if !t.granted { return ask_first(name, jobj([("_lieu", jn(to)), ("texte", js(text))]), !may_send(mut db, t, to)?, "Envoyer ${place_label(mut db, to)?}, mot pour mot :\n${exact(text)}", may_send(mut db, t, to)?) }
-        for part in servitor.domain.split_message(text, 1900) { servitor.store.enqueue(mut db, servitor.store.Outgoing { place_id: to, body: part.clone(), nonce: nonce("m") }, now)? }
-        return yes("Envoyé.")
+        return write_there(mut db, to, text, "Envoyé.")?
     }
     if name == "voir_forum" { return see_forum(mut db, c, bot, t, args)? }
     if name == "publier_forum" { return publish_post(mut db, c, bot, t, args)? }
@@ -307,8 +344,7 @@ priv fn attempt(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str
         let r = try_ask(c, bot.token, .Post, "/channels/${t.place.discord_id}/messages/$last/threads", jobj([("name", js(servitor.domain.clip(jtext(args, "titre"), 90))), ("auto_archive_duration", jn(1440))]).encode())
         if !jhas(r, "id") { return no("Discord a refusé d'ouvrir le fil.") }
         let thread = learn_channel(mut db, r, t.place.guild_id, bot.id)?
-        for part in servitor.domain.split_message(jtext(args, "texte"), 1900) { servitor.store.enqueue(mut db, servitor.store.Outgoing { place_id: thread, body: part.clone(), nonce: nonce("t") }, now)? }
-        return yes("Fil ouvert. Ce qui s'y dira aura son propre contexte.")
+        return write_there(mut db, thread, jtext(args, "texte"), "Fil ouvert, et ton premier message y est.")?
     }
     if name == "signaler_probleme" {
         report(mut db, c, bot, jtext(args, "titre"), jtext(args, "detail"), jbool(args, "grave"))?
@@ -345,7 +381,9 @@ pub fn write_domains(mut db: bsqlite.Database, c: Config) -> Out needs { std.sys
 
 /// Files a report, and warns the owner at once when it is serious and new.
 pub fn report(mut db: bsqlite.Database, c: Config, bot: Bot, title: str, detail: str, grave: bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } fails { bsqlite.Error } {
-    let (id, fresh) = servitor.store.add_feedback(mut db, servitor.domain.clip(clean(title), 150), servitor.domain.clip(clean(detail), 1400), grave, wall())?
+    let names: Vec<str> = []
+    for x in servitor.store.all_names(mut db)? { for w in servitor.store.fts_words(std.text.lower(x)) { if w.len() > 2 && w != std.text.lower(c.name) { names.push(w.clone()) } } }
+    let (id, fresh) = servitor.store.add_feedback(mut db, servitor.domain.clip(nameless(clean(title), names), 150), servitor.domain.clip(nameless(clean(detail), names), 1400), grave, wall())?
     if fresh && grave && !c.auto_reports { offer_issue(mut db, c, bot, id)? }
 }
 
@@ -358,6 +396,19 @@ pub fn clean(s: str) -> str {
         out.push(if w.contains("://") || w.contains("@") || digits > 9 { "[retiré]" } else { w.clone() })
     }
     std.text.join(out, " ")
+}
+
+/// Replaces the names of people. `names` are single words in lower case.
+pub fn nameless(s: str, names: Vec<str>) -> str {
+    let out: str = ""
+    let word: str = ""
+    for ch in "$s ".chars() {
+        if ch >= 128 || std.text.is_ascii_alnum(ch.to_u8()) { std.text.push_scalar(mut word, ch); continue }
+        out.push(if !word.is_empty() && names.contains(std.text.lower(word)) { "quelqu'un" } else { word.clone() })
+        word = ""
+        std.text.push_scalar(mut out, ch)
+    }
+    std.text.trim(out)
 }
 
 /// Shows the owner the exact text of an issue, with a button to publish it.
@@ -394,6 +445,15 @@ pub fn publish_issue(mut db: bsqlite.Database, c: Config, args: std.json.Value) 
     if !made.ok { return made }
     servitor.store.set_feedback(mut db, jint(args, "id"), "publie", made.text)?
     yes("Publié : ${made.text}")
+}
+
+/// Learns which reports were fixed, from the issues that were closed.
+pub fn learn_fixes(mut db: bsqlite.Database, c: Config) needs { std.sys.Fs, std.sys.Clock, http.Client } fails { bsqlite.Error } {
+    let got = try call(c, .Get, "${c.github}/repos/${c.repo}/issues?state=closed&sort=updated&direction=desc&per_page=50", github_headers(secret(c, "github_token")), [], 4_000_000, 30)
+    match got {
+        .Ok(r) => { if r.ok() { for x in jelems(r.json()) { servitor.store.close_feedback(mut db, jtext(x, "html_url"), if jtext(x, "state_reason") == "not_planned" { "ecarte" } else { "corrige" }, wall())? } } }
+        .Err(_) => {}
+    }
 }
 
 /// Publishes the waiting reports without asking. Says why when it cannot; they stay waiting then.

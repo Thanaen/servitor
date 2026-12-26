@@ -28,3 +28,12 @@ pub fn get_meta(mut db: bsqlite.Database, key: str) -> str from {} needs { std.s
 pub fn set_meta(mut db: bsqlite.Database, key: str, value: str) needs { std.sys.Fs } fails { bsqlite.Error } {
     let _ = db.exec_params("INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", [txt(key), txt(value)])?
 }
+
+/// A number never used before in `job` or `memory`. People and pending requests name rows by their number, so the
+/// one of a deleted row must not come back for another.
+priv fn new_id(mut db: bsqlite.Database, table: str) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let last = std.num.parse_i64(get_meta(mut db, "last_$table")?) ?? 0
+    let id = std.num.max(last, int_at(db.query("SELECT coalesce(max(id), 0) FROM $table")?, 0, 0)) + 1
+    set_meta(mut db, "last_$table", "$id")?
+    id
+}

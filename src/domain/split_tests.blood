@@ -57,3 +57,11 @@ test "a channel is found by the name people say" {
     assert servitor.domain.plain_name("🎟️concerts") == "concerts"
     assert servitor.domain.plain_name("⚔️Été-2027") == "été-2027"
 }
+
+test "an answer can come in three short messages, never through a code block" {
+    assert bubbles("oui\n---\nmais non").len() == 2
+    assert bubbles("a\n---\nb\n---\nc\n---\nd").len() == 3
+    assert bubbles("---\nseul\n---").len() == 1
+    assert bubbles("```\na\n---\nb\n```").len() == 1
+    assert bubbles("").is_empty()
+}

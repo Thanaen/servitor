@@ -1,6 +1,6 @@
 namespace servitor
 
-priv const USAGE: str = "servitor gateway | brain | hands | doctor | version"
+priv const USAGE: str = "servitor gateway | brain | hands | doctor [court] | version"
 
 pub fn main() -> u8 {
     provide { std.sys.Host, servitor.app.Door.Live, std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
@@ -22,7 +22,7 @@ pub fn main() -> u8 {
                 // Reached only when a setting is missing.
                 return 1
             }
-            if mode == "doctor" { return servitor.app.doctor(c)? }
+            if mode == "doctor" { return servitor.app.doctor(c, args.len() > 1 && args[1] == "court")? }
             0
         } catch {
             std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("servitor: réglages ou socket : $kind"); 1 }
