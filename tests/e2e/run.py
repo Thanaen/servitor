@@ -264,6 +264,17 @@ async def accord_exact(w):
     await w.until(lambda: [x for x in w.sent if x["channel_id"] == "dm2" and "Accord donné" in x["content"] or "compris" in x["content"]], "réveil")
 
 @scenario
+async def accords_groupes(w):
+    n = len(w.sent); await w.say(" ;; ".join('outil envoyer_message {"destination":"salon","texte":"envoi %d"}' % i for i in (1, 2, 3)), who="2")
+    asks = await w.until(lambda: (a := [x for x in w.sent[n:] if x.get("components")])[2:] and a, "trois demandes")
+    told = lambda: [x for x in w.sent[n:] if x["channel_id"] == "dm2"]
+    await w.until(told, "attente dite"); await asyncio.sleep(1); n = len(w.sent)
+    for i, m in enumerate(asks):
+        await w.click(m, 0); await w.until(lambda: [x for x in w.sent if x["channel_id"] == "c1" and x["content"] == f"envoi {i + 1}"], "envoi")
+        if i < 2: await asyncio.sleep(1.5); assert not told(), told()
+    await w.until(told, "bilan", 8); await asyncio.sleep(2); assert len(told()) == 1, told()
+
+@scenario
 async def mains_et_fichiers(w):
     assert "bonjour\n" in (r := (await w.ask('outil shell {"commande":"echo bonjour"}'))["content"]) and "[code 0]" in r, r
     await w.ask('outil ecrire_fichier {"chemin":"a.txt","contenu":"été"}')

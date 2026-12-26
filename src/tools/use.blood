@@ -72,7 +72,9 @@ pub fn tell_owner(mut db: bsqlite.Database, c: Config, bot: Bot, text: str) need
 /// Tells the model what became of a request that did not run. It wakes up when the person must hear it from the bot.
 pub fn note_refusal(mut db: bsqlite.Database, a: servitor.store.Approval, what: str, wake: bool, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
     if a.action == "publier_probleme" { return }
-    let _ = servitor.store.add_message(mut db, servitor.store.Message { place_id: a.place_id, person_id: a.person_id, author: "système", body: "$what : « ${a.action} » (${servitor.domain.clip(a.summary, 300)}). Rien n'a été fait.${if wake { " Dis-le simplement à la personne, et propose autre chose si tu peux." } else { "" }}", state: if wake { servitor.store.WAITING } else { servitor.store.SEEN }, at: now })?
+    let body = "$what : « ${a.action} » (${servitor.domain.clip(a.summary, 300)}). Rien n'a été fait."
+    if wake { servitor.store.wake(mut db, a, "$body Dis-le simplement à la personne, et propose autre chose si tu peux.", now)? }
+    else { let _ = servitor.store.add_message(mut db, servitor.store.Message { place_id: a.place_id, person_id: a.person_id, author: "système", body, state: servitor.store.SEEN, at: now })? }
 }
 
 /// The longest request that fits in one Discord message with its title and its answer.

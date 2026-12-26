@@ -15,9 +15,12 @@ make() { # make <version> [cassee|proxy|unite]
   echo "$1 $(sha256sum $w/depot/$f | cut -d' ' -f1) $(basename "$(readlink -f $OPT/claude/current)")" > $w/depot/derniere; minisign -Sm $w/depot/derniere -s $w/cle </dev/null >/dev/null
 }
 at() { [ "$(basename "$(readlink -f $OPT/current)")" = "$1" ] && systemctl is-active -q servitor-gateway && say "ok    $2" || { say "ECHEC $2 : en $(basename "$(readlink -f $OPT/current)")"; bad=1; }; }
+q() { sqlite3 -cmd '.timeout 20000' $DB "$1"; }
+told=$(q "SELECT coalesce(max(id), 0) FROM outbox WHERE nonce LIKE 'maj-%'")
 IFS=. read -r a b c <<<"$start"
 for i in 1 2 3 4 5; do n=$a.$b.$((c+i)); make $n; $OPT/current/deploy/servitor-update 2>&1 | tail -1 || true; at $n "mise à jour $i"; done
 last=$n
+[ "$(q "SELECT count(*) FROM outbox WHERE nonce LIKE 'maj-%' AND id > $told")" = 0 ] && say "ok    une mise à jour réussie ne dérange personne" || { say "ECHEC annonce de mise à jour"; bad=1; }
 make $a.$b.$((c+6)) cassee; $OPT/current/deploy/servitor-update 2>&1 | tail -1 || true; at $last "la version cassée revient en arrière"
 $OPT/current/deploy/servitor-update 2>&1 | tail -1 || true; at $last "elle n'est pas retentée"
 make $a.$b.$((c+8)) proxy; $OPT/current/deploy/servitor-update 2>&1 | tail -1 || true; at $last "des réglages de proxy illisibles sont refusés"
@@ -25,7 +28,6 @@ make $a.$b.$((c+9)) unite; $OPT/current/deploy/servitor-update 2>&1 | tail -1 ||
 [ ! -e /etc/systemd/system/servitor-neuf.service ] && systemctl is-active -q servitor-front && say "ok    rien ne reste de la version refusée" || { say "ECHEC restes"; bad=1; }
 make $a.$b.$((c+7)); echo "x" >> $w/depot/derniere; $OPT/current/deploy/servitor-update 2>&1 | tail -1 || true; at $last "une annonce modifiée est refusée"
 make $start; $OPT/current/deploy/servitor-update 2>&1 | tail -1 || true; at $last "une ancienne version signée est refusée"
-q() { sqlite3 -cmd '.timeout 20000' $DB "$1"; }
 # Since the backup: a memory is erased, a job deleted, a permission taken back, an answer sent and a new message read.
 q "INSERT INTO memory(place_id,person_id,scope,body,source,created,updated) VALUES(1,1,'lieu','essai restauration','test',1,1);
 INSERT INTO job(place_id,person_id,kind,title,payload,tz,next_at,state,created) VALUES(1,1,'rappel','essai','x','Europe/Paris',9999999999,'active',7);

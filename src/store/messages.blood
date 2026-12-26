@@ -17,6 +17,8 @@ pub struct Message {
     /// Whether somebody speaks to the bot. False for what it only overhears in free mode.
     pub called: bool = true
     pub at: i64
+    /// Answered from this date only, 0 for at once. Written when the message is stored, never read back.
+    pub not_before: i64 = 0
 }
 
 pub const WAITING: str = "attente"
@@ -40,8 +42,8 @@ priv fn messages_of(r: bsqlite.RowSet) -> Vec<Message> {
 pub fn add_message(mut db: bsqlite.Database, m: Message) -> Option<i64> needs { std.sys.Fs } fails { bsqlite.Error } {
     if !m.discord_id.is_empty() && !db.query_params("SELECT 1 FROM tombstone WHERE kind = 'message' AND ref = ? LIMIT 1", [txt(m.discord_id)])?.is_empty() { return .None }
     let did: bsqlite.OwnedVal = if m.discord_id.is_empty() { .Null } else { txt(m.discord_id) }
-    let n = db.exec_params("INSERT INTO message(place_id, person_id, discord_id, author, body, files, reply_to, job_id, state, at, called) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(discord_id) DO NOTHING",
-        [num(m.place_id), num(m.person_id), move did, txt(m.author), txt(m.body), txt(m.files), txt(m.reply_to), num(m.job_id), txt(m.state), num(m.at), flag(m.called)])?
+    let n = db.exec_params("INSERT INTO message(place_id, person_id, discord_id, author, body, files, reply_to, job_id, state, at, called, not_before) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(discord_id) DO NOTHING",
+        [num(m.place_id), num(m.person_id), move did, txt(m.author), txt(m.body), txt(m.files), txt(m.reply_to), num(m.job_id), txt(m.state), num(m.at), flag(m.called), num(m.not_before)])?
     if n == 0 { .None } else { .Some(db.last_insert_rowid()) }
 }
 

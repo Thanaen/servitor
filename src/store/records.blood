@@ -81,10 +81,13 @@ priv const BUSY: str = "SELECT place_id FROM turn WHERE state IN ('actif', 'stop
 /// Places where the bot is answering somebody. An automation or a summary running there keeps nobody waiting.
 priv const TALKING: str = "SELECT place_id FROM turn WHERE state IN ('actif', 'stop') AND job_run_id = 0 AND person_id <> 0"
 
+/// Places where an accepted action has not run yet. It runs before the next answer, which then tells everything at once.
+priv const GRANTED: str = "SELECT place_id FROM approval WHERE state = 'accorde'"
+
 /// Gives one piece of work, once. A place never has two conversations at a time, nor two automations.
 pub fn take_work(mut db: bsqlite.Database, o: Offer) -> Option<Work> needs { std.sys.Fs } fails { bsqlite.Error } {
     db.transaction_immediate { mut d =>
-        let m = d.query_params("SELECT place_id FROM message WHERE state = '$WAITING' AND not_before <= ? AND place_id NOT IN ($TALKING) GROUP BY place_id ORDER BY min(id) LIMIT 1", [num(o.now)])?
+        let m = d.query_params("SELECT place_id FROM message WHERE state = '$WAITING' AND not_before <= ? AND place_id NOT IN ($TALKING) AND place_id NOT IN ($GRANTED) GROUP BY place_id ORDER BY min(id) LIMIT 1", [num(o.now)])?
         if !m.is_empty() {
             let place_id = int_at(m, 0, 0)
             // A turn has the rights of one person, so it answers one person: the first who called, or the last
@@ -224,6 +227,16 @@ pub fn decide_approval(mut db: bsqlite.Database, id: i64, person_id: i64, is_own
             ""
         }
     }
+}
+
+/// How long the outcome of a request waits for the answers to the others, in seconds.
+priv const GATHER: i64 = 20
+
+/// Wakes the model with the outcome of a request. While the same person has others to be answered here, it waits a
+/// little for them: several clicks in a row make one answer.
+pub fn wake(mut db: bsqlite.Database, a: Approval, body: str, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let more = !db.query_params("SELECT 1 FROM approval WHERE place_id = ? AND person_id = ? AND id <> ? AND state = 'attente' AND expires > ? AND action <> 'publier_probleme' LIMIT 1", [num(a.place_id), num(a.person_id), num(a.id), num(now)])?.is_empty()
+    let _ = add_message(mut db, Message { place_id: a.place_id, person_id: a.person_id, author: "système", body: body.clone(), state: WAITING, at: now, not_before: if more { now + GATHER } else { 0 } })?
 }
 
 /// The same request, still waiting while its action just ran another way, must not run a second time.

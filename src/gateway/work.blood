@@ -189,7 +189,7 @@ priv fn run_granted(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servito
     let out = if a.action == "publier_probleme" { publish_issue(mut db, c, args)? } else { use_tool(mut db, c, bot, ctx, a.action, args)? }
     servitor.store.log_call(mut db, turn.id, a.action, a.args, out.ok, out.text, wall(), 0)?
     if a.action == "publier_probleme" { say(mut db, t.place.id, out.text, "", "g${a.id}", 0, 0)? } else {
-        let _ = servitor.store.add_message(mut db, servitor.store.Message { place_id: a.place_id, person_id: a.person_id, author: "système", body: "Accord donné pour « ${a.action} » (${servitor.domain.clip(a.summary, 300)}). Résultat : ${out.text}\n${if out.ok { "Continue ce que tu avais commencé, ou dis en une phrase que c'est fait." } else { "Ça n'a pas marché : dis-le simplement, et essaie autrement si tu peux." }}", state: servitor.store.WAITING, at: wall() })?
+        servitor.store.wake(mut db, a, "Accord donné pour « ${a.action} » (${servitor.domain.clip(a.summary, 300)}). Résultat : ${out.text}\n${if out.ok { "Continue ce que tu avais commencé, ou dis en une phrase que c'est fait." } else { "Ça n'a pas marché : dis-le simplement, et essaie autrement si tu peux." }}", wall())?
     }
     servitor.store.close_approval(mut db, a.id, if out.ok { "fait" } else { "echec" })?
     servitor.store.end_turn(mut db, turn.id, "fini", "", 0, 0, wall())?
