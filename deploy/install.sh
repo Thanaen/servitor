@@ -1,5 +1,5 @@
 #!/bin/bash
-# Installe servitor sur une machine Ubuntu 24.04 ou Debian 13 qui lui est réservée. Peut être relancé sans risque.
+# Installe servitor sur une machine Ubuntu 24.04, 25.10 ou Debian 13 qui lui est réservée. Peut être relancé sans risque.
 set -euo pipefail
 here=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd); . "$here/deploy/lib.sh"
 [ -x "$here/servitor" ] || die "Lance-moi depuis une archive de servitor."
@@ -7,7 +7,7 @@ here=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd); . "$here/deploy/lib.sh"
 [ "$(findmnt -no PROPAGATION /)" = shared ] || die "La racine n'est pas « shared » : lance « mount --make-rshared / » à chaque démarrage, puis recommence."
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq --no-install-recommends ca-certificates curl jq zstd openssl socat sqlite3 minisign haproxy squid-openssl podman uidmap slirp4netns passt fuse-overlayfs catatonit dbus-user-session unattended-upgrades >/dev/null
+apt-get install -y -qq --no-install-recommends ca-certificates curl jq zstd openssl socat sqlite3 minisign haproxy squid-openssl podman crun uidmap slirp4netns passt fuse-overlayfs catatonit dbus-user-session unattended-upgrades >/dev/null
 # Their own services are not used: ours have their own files.
 systemctl disable -q --now haproxy squid 2>/dev/null || true
 getent group servitor-tools >/dev/null || groupadd -r servitor-tools

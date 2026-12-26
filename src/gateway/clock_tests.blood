@@ -33,6 +33,24 @@ test "a month with stops: each date runs once, reminders are never lost" {
     }
 }
 
+test "a write ends the rest, silence lets it last" {
+    provide { std.sys.Host } {
+        let path = "/tmp/servitor-repos-${std.sys.Clock.now()}.db"
+        let a = servitor.store.open(path)?
+        defer bsqlite.Database.close(move a)
+        let seen = servitor.store.stamp(path)
+        let start = std.sys.Clock.now()
+        rest(path, seen, 600)
+        assert std.sys.Clock.now() - start >= 600_000_000
+        servitor.store.set_meta(mut a, "x", "1")?
+        assert servitor.store.stamp(path) != seen
+        let again = std.sys.Clock.now()
+        rest(path, seen, 5000)
+        assert std.sys.Clock.now() - again < 2_000_000_000
+        for end in ["", "-wal", "-shm"] { let _ = try std.sys.Fs.remove("$path$end") }
+    }
+}
+
 test "a sudden stop loses no message, no reminder and hides no failure" {
     provide { std.sys.Host } {
         let db = bsqlite.Database.open_memory_rw()?

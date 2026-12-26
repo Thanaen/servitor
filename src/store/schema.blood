@@ -82,6 +82,11 @@ pub fn join(path: str) -> bsqlite.Database needs { std.sys.Fs, std.sys.Clock } f
     }
 }
 
+/// Moves when somebody writes in the database: the date of its journal. Reading it costs almost nothing.
+pub fn stamp(path: str) -> i64 needs { std.sys.Fs } {
+    match try std.sys.Fs.stat("$path-wal") { .Ok(s) => s.modified.ns, .Err(_) => 0 }
+}
+
 pub fn prepare(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
     db.set_busy_timeout(std.time.seconds(20))
     let _ = db.exec("PRAGMA journal_mode=WAL")?

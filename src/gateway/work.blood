@@ -2,12 +2,24 @@ namespace servitor.app
 
 priv fn new_token() -> str needs { std.sys.Random } { std.text.to_hex(std.sys.Random.bytes(24) ?? []) }
 
+/// Sleeps until another thread writes in the database, and `most` milliseconds at the longest: some work waits
+/// for an hour and not for a write. `seen` is the stamp read before the last look, so nothing falls in between.
+pub fn rest(path: str, seen: i64, most: u64) needs { std.sys.Fs, std.sys.Clock } {
+    let slept: u64 = 0
+    while slept < most {
+        std.sys.Clock.sleep(std.time.millis(200))
+        slept += 200
+        if servitor.store.stamp(path) != seen { return }
+    }
+}
+
 /// Takes work for ever: conversations first, then granted requests, automations and summaries.
 pub fn work_loop(mut db: bsqlite.Database, c: Config, bot: Bot, talk_only: bool) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
     while true {
         let token = new_token()
         // Without randomness there is no safe token, so no turn.
         if token.len() < 48 { std.sys.Clock.sleep(std.time.seconds(5)); continue }
+        let seen = servitor.store.stamp(c.db)
         let now = wall()
         let tight = false
         for q in servitor.store.quotas(mut db, now)? { if q.1 >= c.quota_stop { tight = true } }
@@ -16,7 +28,7 @@ pub fn work_loop(mut db: bsqlite.Database, c: Config, bot: Bot, talk_only: bool)
         let offer = servitor.store.Offer { token, model: c.model.clone(), job_model: c.job_model.clone(), small_model: c.small_model.clone(), talk_only, short_quota: tight, no_brain: down > 0 && now - down < 900, no_summary: meta_time(mut db, "summary_after")? > now, now }
         match servitor.store.take_work(mut db, offer)? {
             .Some(w) => do_work(mut db, c, bot, w)?,
-            .None => std.sys.Clock.sleep(std.time.millis(250)),
+            .None => rest(c.db, seen, 2000),
         }
     }
 }
