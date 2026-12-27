@@ -228,6 +228,7 @@ pub fn state_text(mut db: bsqlite.Database, c: Config, now: i64) -> str needs { 
     let down = servitor.store.get_meta(mut db, "brain_down")?
     out.push(if down.is_empty() { "✅ Claude\n" } else { pick(c.english, "❌ Claude : $down\n", "❌ Claude: logged out\n") })
     for q in servitor.store.quotas(mut db, now)? { out.push("- ${pick(c.english, "Abonnement", "Subscription")}, ${if q.0 == "five_hour" { pick(c.english, "fenêtre de 5 heures", "5-hour window") } else if q.0 == "seven_day" { pick(c.english, "fenêtre de 7 jours", "7-day window") } else { q.0 }}${pick(c.english, " :", ":")} ${q.1} % ${pick(c.english, "utilisés, remise à zéro", "used, resets")} ${servitor.agenda.say_date(tz, q.2, c.english)}\n") }
+    match servitor.store.cache_share(mut db, now - 7 * 86400)? { .Some(n) => out.push("- ${pick(c.english, "Relu depuis le cache de Claude en 7 jours : $n %", "Read from Claude's cache in 7 days: $n %")}\n"), .None => {} }
     out.push("- ${pick(c.english, "Tours en cours :", "Turns running:")} ${servitor.store.active_turns(mut db)?}, ${pick(c.english, "messages à envoyer :", "messages to send:")} ${servitor.store.outbox_left(mut db)?}\n")
     out
 }

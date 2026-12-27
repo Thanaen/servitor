@@ -30,7 +30,7 @@ test "a place has one turn at a time and conversations come first" {
         assert take_work(mut db, offer("t3"))? is .None
         assert stop_turn(mut db, 1)?
         assert turn_by_token(mut db, "t1")? is .None
-        end_turn(mut db, 1, "fini", "", 0, 0, 11)?
+        end_turn(mut db, 1, "fini", "", 11)?
         assert kind(take_work(mut db, offer("t4"))?) == "Talk"
         assert requeue_taken(mut db)? == 2
         assert kind(take_work(mut db, offer("t5"))?) == "Talk"
@@ -73,13 +73,13 @@ test "several requests answered in a row wake the model once" {
             assert kind(take_work(mut db, offer("g$n"))?) == "Granted"
             wake(mut db, request(n, ""), "r", 10)?
             close_approval(mut db, n, "fait")?
-            end_turn(mut db, n, "fini", "", 0, 0, 10)?
+            end_turn(mut db, n, "fini", "", 10)?
         }
         // The third has no answer yet: a short wait, not a long one.
         assert take_work(mut db, offer("a"))? is .None
         assert kind(take_work(mut db, Offer { now: 40, ..offer("b") })?) == "Talk"
         assert int_at(db.query("SELECT count(*) FROM message WHERE state = 'pris'")?, 0, 0) == 2
-        end_turn(mut db, 3, "fini", "", 0, 0, 40)?
+        end_turn(mut db, 3, "fini", "", 40)?
         close_taken(mut db, 1)?
         // The last answer waits for nothing.
         close_approval(mut db, 3, "refuse")?
@@ -145,11 +145,11 @@ test "a run without quota waits for its hour, and only the last one waits" {
         let first = claim_run(mut db, due_jobs(mut db, 9)?[0], .Some(6), "attente", 9)? ?? 0
         assert kind(take_work(mut db, offer("a"))?) == "Task"
         wait_again(mut db, first, 50)?
-        end_turn(mut db, 1, "echec", "", 0, 0, 9)?
+        end_turn(mut db, 1, "echec", "", 9)?
         assert take_work(mut db, offer("b"))? is .None
         assert kind(take_work(mut db, Offer { now: 50, ..offer("c") })?) == "Task"
         wait_again(mut db, first, 0)?
-        end_turn(mut db, 2, "echec", "", 0, 0, 51)?
+        end_turn(mut db, 2, "echec", "", 51)?
         let _ = claim_run(mut db, due_jobs(mut db, 60)?[0], .Some(70), "attente", 60)?
         assert int_at(db.query("SELECT count(*) FROM job_run WHERE state = 'attente'")?, 0, 0) == 1
     }
@@ -165,6 +165,22 @@ test "a domain is taken back everywhere, a service in its place" {
         revoke(mut db, "domaine:a.fr", 1)?
         revoke(mut db, "service:x", 1)?
         assert permissions(mut db)?.len() == 1 && permissions(mut db)?[0].1 == 2
+    }
+}
+
+test "the cache is judged on the first request of conversations" {
+    provide { std.sys.Host } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        prepare(mut db)?
+        assert cache_share(mut db, 0)? is .None
+        for t in [("a", 7i64, 0i64), ("b", 7, 0), ("c", 7, 3), ("d", 0, 0)] { let _ = start_turn(mut db, 1, t.1, t.2, t.0, "m", 10)? }
+        end_turn(mut db, 1, "fini", "", 11, Usage { tokens_in: 900, first_in: 100, first_cached: 90 })?
+        // Nothing from the cache counts too: it is what must be seen.
+        end_turn(mut db, 2, "fini", "", 11, Usage { tokens_in: 100, first_in: 100 })?
+        end_turn(mut db, 3, "fini", "", 11, Usage { tokens_in: 500, first_in: 500 })?
+        end_turn(mut db, 4, "fini", "", 11, Usage { tokens_in: 500, first_in: 500 })?
+        assert cache_share(mut db, 0)? == .Some(45) && cache_share(mut db, 10)? is .None
     }
 }
 
@@ -187,18 +203,18 @@ test "a summary waits for more than 90 new messages where the bot takes part, an
         assert take_work(mut db, Offer { token: "b", ..late.clone() })? is .None
         assert stop_turn(mut db, 2)?
         assert take_work(mut db, Offer { token: "b", ..late.clone() })? is .None
-        end_turn(mut db, 1, "fini", "", 0, 0, now)?
+        end_turn(mut db, 1, "fini", "", now)?
         assert take_work(mut db, Offer { token: "b", ..late.clone() })? == .Some(Work.Shorten { place_id: 2, turn: 2 })
-        end_turn(mut db, 2, "fini", "", 0, 0, now)?
+        end_turn(mut db, 2, "fini", "", now)?
         // Once the bot speaks in place 1 too, the lowest number goes first.
         let _ = add_message(mut db, Message { place_id: 1, person_id: 0, author: "x", body: "b", at: 1 })?
         assert take_work(mut db, Offer { token: "b2", ..late.clone() })? == .Some(Work.Shorten { place_id: 1, turn: 3 })
         for p in [1i64, 2] { set_summary(mut db, p, "s", 9_999)? }
-        end_turn(mut db, 3, "fini", "", 0, 0, now)?
+        end_turn(mut db, 3, "fini", "", now)?
         // Talks of an hour ago and more are read again once a day, not those of the day before.
-        for t in [(4i64, now - 3600), (5, now - 3601), (6, now - 86400)] { end_turn(mut db, start_turn(mut db, t.0, 7, 0, "r${t.0}", "m", t.1)?, "fini", "", 0, 0, now)? }
+        for t in [(4i64, now - 3600), (5, now - 3601), (6, now - 86400)] { end_turn(mut db, start_turn(mut db, t.0, 7, 0, "r${t.0}", "m", t.1)?, "fini", "", now)? }
         assert take_work(mut db, Offer { token: "c", ..late.clone() })? == .Some(Work.Review { place_id: 5, turn: 7 })
-        end_turn(mut db, 7, "fini", "", 0, 0, now)?
+        end_turn(mut db, 7, "fini", "", now)?
         assert take_work(mut db, Offer { token: "d", ..late.clone() })? is .None
     }
 }
@@ -230,12 +246,12 @@ test "a database of an older version gets every index, and a second start change
         defer bsqlite.Database.close(move new)
         prepare(mut new)?
         let all = text_at(new.query(names)?, 0, 0)
-        for from in [4i64, 5] {
+        for from in [5i64, 6] {
             let db = bsqlite.Database.open_memory_rw()?
             defer bsqlite.Database.close(move db)
             prepare(mut db)?
             for i in ["message_at", "tool_call_at"] { let _ = db.exec("DROP INDEX $i")? }
-            if from == 4 { for i in ["turn_live", "turn_started", "message_own"] { let _ = db.exec("DROP INDEX $i")? } }
+            if from == 5 { for i in ["turn_live", "turn_started", "message_own"] { let _ = db.exec("DROP INDEX $i")? } }
             set_meta(mut db, "schema", "$from")?
             for _ in 0..2 { prepare(mut db)? }
             assert text_at(db.query(names)?, 0, 0) == all && get_meta(mut db, "schema")? == "$SCHEMA_VERSION"
