@@ -15,7 +15,7 @@ Avec un agent comme Claude Code, colle : « Installe servitor sur mon serveur en
    sudo deploy/install.sh
    ```
 
-3. Mets ton identifiant Discord dans `owner`, dans `/etc/servitor/servitor.conf`.
+3. Mets ton identifiant Discord dans `owner`, dans `/etc/servitor/servitor.conf`. `lang = en` fait parler le bot en anglais.
 4. Range les deux secrets. Rien ne s'affiche quand tu les colles.
 
    ```sh
@@ -43,6 +43,8 @@ Le bot répond en message privé aux membres des serveurs qu'il sert, quand on l
 | `/effacer-historique`, `/confidentialite` | Effacer sa copie de la conversation, savoir ce qu'il garde |
 | `/etat` | Voir si tout va bien et le quota restant |
 | `/autorisations` | Voir et retirer les accords durables : domaines, sites, services (propriétaire) |
+
+Chacun voit les commandes dans la langue de son Discord, en français ou en anglais (`/memory`, `/tasks`, `/status`…), et reçoit la réponse dans cette langue. Les avis, les demandes d'accord et les boutons suivent `lang`, puisque tout le monde les lit.
 
 ## Exploiter
 

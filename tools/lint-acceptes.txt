@@ -1,3 +1,4 @@
+1 bool_param_flag servitor.store.add_feedback
 1 bool_param_flag servitor.store.decide_approval
 1 clone_in_loop servitor.app.readable
 1 empty_catch_swallow servitor.app.Link.close

@@ -37,7 +37,7 @@
         <p id="prompt">Install servitor on my server by following <span>https://servitor.thanaen.dev<wbr>/en/install.md</span></p>
         <button type="button" data-copy="prompt" data-done="copied">copy</button>
       </div>
-      <p class="note">Paste this into Claude Code or Codex. The bot replies in your language, but its commands, buttons and settings are in <strong>French</strong>.</p>
+      <p class="note">Paste this into Claude Code or Codex.</p>
     </div>
     <div class="regard" aria-hidden="true"></div>
   </header>
@@ -71,20 +71,20 @@
         <h2>It asks</h2>
         <p>Before a sensitive action, it shows exactly what it is about to do and waits for approval.</p>
       </div>
-      <div class="chat" lang="fr">
-        <p class="bot"><b>servitor</b> <strong>Accord demandé</strong><br>Ouvrir data.gouv.fr à mes conteneurs.</p>
-        <p class="choices"><span>Accepter</span><span>Refuser</span></p>
+      <div class="chat">
+        <p class="bot"><b>servitor</b> <strong>Approval needed</strong><br>Open data.gov.uk to my containers.</p>
+        <p class="choices"><span>Accept</span><span>Refuse</span></p>
       </div>
     </article>
     <article>
       <img class="pose" src="/assets/tait.png" alt="" width="128" height="128" loading="lazy">
       <div>
         <h2>It stays quiet</h2>
-        <p>When nobody is talking to it anymore, it lets go. <code>/chut</code> silences it for a few hours, <code>stop</code> ends what it is doing.</p>
+        <p>When nobody is talking to it anymore, it lets go. <code>/hush</code> silences it for a few hours, <code>stop</code> ends what it is doing.</p>
       </div>
-      <div class="chat" lang="fr">
-        <p><b>Léa</b> /chut</p>
-        <p class="bot"><b>servitor</b> Silence ici pendant 4 h. Une mention me réveille.</p>
+      <div class="chat">
+        <p><b>Léa</b> /hush</p>
+        <p class="bot"><b>servitor</b> Silence here for 4 h. A mention wakes me up.</p>
       </div>
     </article>
   </section>
@@ -105,7 +105,7 @@
 <pre id="commands" tabindex="0" aria-label="Install commands"><i># in the archive of the <a href="https://github.com/Thanaen/servitor/releases/latest">latest version</a>, once unpacked</i>
 sudo deploy/install.sh
 
-<i># your Discord ID, on the “owner” line, and your time zone, on “tz”</i>
+<i># your Discord ID, on the “owner” line, your time zone, on “tz”, and “lang = en”</i>
 sudoedit /etc/servitor/servitor.conf
 
 <i># the two secrets. “claude setup-token”, on a machine</i>

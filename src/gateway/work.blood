@@ -93,7 +93,7 @@ priv fn put_off(mut db: bsqlite.Database, c: Config, place_id: i64, f: Fault, sp
     let now = wall()
     if f.kind == .Broken {
         if spent < 600 && !servitor.store.already_tried(mut db, place_id)? { servitor.store.answer_later(mut db, place_id, now, now, true)?; return "" }
-        return "J'ai planté en te répondant, désolé. Je l'ai signalé pour que ce soit corrigé. Dis-moi « continue » et je reprends où j'en étais."
+        return pick(c.english, "J'ai planté en te répondant, désolé. Je l'ai signalé pour que ce soit corrigé. Dis-moi « continue » et je reprends où j'en étais.", "I crashed while answering you, sorry. I reported it so it gets fixed. Say “continue” and I will pick up where I left off.")
     }
     let until = if f.kind == .NoQuota { std.num.max(meta_time(mut db, "quota_until")?, now + 300) } else { now + 300 }
     servitor.store.answer_later(mut db, place_id, until, now, false)?
@@ -103,15 +103,16 @@ priv fn put_off(mut db: bsqlite.Database, c: Config, place_id: i64, f: Fault, sp
     let key = "absent:$place_id"
     if !servitor.store.get_meta(mut db, key)?.is_empty() { return "" }
     servitor.store.set_meta(mut db, key, "$until")?
-    if f.kind == .LoggedOut { return "Je suis coupé de mon cerveau pour l'instant. Mon propriétaire est prévenu, et je te réponds dès que ça revient." }
-    "J'ai trop parlé, je dois faire une pause. Je te réponds dès que je reviens, normalement ${servitor.agenda.say_date(servitor.agenda.zone_or_utc(c.tz), back)}."
+    if f.kind == .LoggedOut { return pick(c.english, "Je suis coupé de mon cerveau pour l'instant. Mon propriétaire est prévenu, et je te réponds dès que ça revient.", "I am cut off from my brain for now. My owner knows, and I will answer you as soon as it is back.") }
+    let when = servitor.agenda.say_date(servitor.agenda.zone_or_utc(c.tz), back, c.english)
+    pick(c.english, "J'ai trop parlé, je dois faire une pause. Je te réponds dès que je reviens, normalement $when.", "I talked too much, I have to take a break. I will answer you as soon as I am back, normally $when.")
 }
 
 /// Remembers whether Claude works, and warns the owner once when it stops.
 priv fn settle_brain(mut db: bsqlite.Database, c: Config, bot: Bot, o: Outcome) -> (str, str) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { bsqlite.Error } {
     match o {
         .Said(_) => {
-            if !servitor.store.get_meta(mut db, "brain_down")?.is_empty() { servitor.store.set_meta(mut db, "brain_down", "")?; servitor.store.set_meta(mut db, "brain_down_at", "0")?; tell_owner(mut db, c, bot, "Claude répond de nouveau. Les automatisations en attente repartent.")? }
+            if !servitor.store.get_meta(mut db, "brain_down")?.is_empty() { servitor.store.set_meta(mut db, "brain_down", "")?; servitor.store.set_meta(mut db, "brain_down_at", "0")?; tell_owner(mut db, c, bot, pick(c.english, "Claude répond de nouveau. Les automatisations en attente repartent.", "Claude is answering again. The waiting automations are resuming."))? }
             ("fini", "")
         }
         .Stopped => ("arrete", ""),
@@ -120,7 +121,7 @@ priv fn settle_brain(mut db: bsqlite.Database, c: Config, bot: Bot, o: Outcome) 
                 let known = !servitor.store.get_meta(mut db, "brain_down")?.is_empty()
                 servitor.store.set_meta(mut db, "brain_down", "déconnecté")?
                 servitor.store.set_meta(mut db, "brain_down_at", "${wall()}")?
-                if !known { tell_owner(mut db, c, bot, "⚠️ Je suis déconnecté de Claude. Les automatisations attendent, rien n'est perdu.\nSur ma machine : `claude setup-token`, puis `sudo servitor-secret claude_token`.")? }
+                if !known { tell_owner(mut db, c, bot, pick(c.english, "⚠️ Je suis déconnecté de Claude. Les automatisations attendent, rien n'est perdu.\nSur ma machine : `claude setup-token`, puis `sudo servitor-secret claude_token`.", "⚠️ I am logged out of Claude. Automations are waiting, nothing is lost.\nRun `claude setup-token`, then `sudo servitor-secret claude_token` on my machine."))? }
             }
             if f.kind == .NoQuota {
                 // Asked again at the announced end, and at least every six hours: the window that is full is not always the one shown.
@@ -129,7 +130,7 @@ priv fn settle_brain(mut db: bsqlite.Database, c: Config, bot: Bot, o: Outcome) 
                 for q in servitor.store.quotas(mut db, now)? { if q.1 >= 95 { until = std.num.max(until, std.num.min(q.2 + 60, now + 6 * 3600)) } }
                 servitor.store.set_meta(mut db, "quota_until", "$until")?
             }
-            if f.kind == .Broken { report(mut db, c, bot, "Un tour a échoué : ${f.why}", "Erreur du cerveau pendant une réponse.", false)? }
+            if f.kind == .Broken { report(mut db, c, bot, pick(c.english, "Un tour a échoué : ${f.why}", "A turn failed: ${f.why}"), pick(c.english, "Erreur du cerveau pendant une réponse.", "Brain error during an answer."), false)? }
             ("echec", f.why.clone())
         }
     }
@@ -139,8 +140,8 @@ priv fn run_task(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.s
     // What somebody set up stops with their place in the group.
     if !t.person.discord_id.is_empty() && !admits(mut db, c, bot, t.person.discord_id)? {
         servitor.store.save_job(mut db, servitor.store.Job { state: "suspendue", ..j.clone() })?
-        end_task(mut db, turn, run_id, j, "arretee", "son auteur n'est plus membre", Told { outcome: .Stopped })?
-        tell_owner(mut db, c, bot, "${flat(t.person.name)} n'est plus dans le groupe : j'ai suspendu sa tâche ${j.id}, « ${j.title} ».")?
+        end_task(mut db, c, turn, run_id, j, "arretee", pick(c.english, "son auteur n'est plus membre", "its author is no longer a member"), Told { outcome: .Stopped })?
+        tell_owner(mut db, c, bot, pick(c.english, "${flat(t.person.name)} n'est plus dans le groupe : j'ai suspendu sa tâche ${j.id}, « ${j.title} ».", "${flat(t.person.name)} is no longer in the group: I suspended their task ${j.id}, “${j.title}”."))?
         return
     }
     let command = if j.kind == "script" { j.payload.clone() } else { j.script.clone() }
@@ -148,13 +149,13 @@ priv fn run_task(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.s
     if !command.is_empty() {
         let r = use_hands(mut db, c, turn.id, jobj([("op", js("run")), ("place", jn(t.place.id)), ("turn", jn(turn.id)), ("command", js(command)), ("secs", jn(600))]))?
         let still = match servitor.store.turn(mut db, turn.id)? { .Some(x) => x.state == "actif", .None => false }
-        if !still { end_task(mut db, turn, run_id, j, "arretee", "arrêtée par quelqu'un", Told { outcome: .Stopped })?; return }
+        if !still { end_task(mut db, c, turn, run_id, j, "arretee", pick(c.english, "arrêtée par quelqu'un", "stopped by someone"), Told { outcome: .Stopped })?; return }
         checked = std.text.trim(jtext(r, "out"))
-        if jint(r, "code") != 0 { end_task(mut db, turn, run_id, j, "echec", "code ${jint(r, "code")} : ${servitor.domain.clip(checked, 300)}", Told { outcome: .Stopped })?; return }
-        if checked.is_empty() { end_task(mut db, turn, run_id, j, "rien_a_dire", "", Told { outcome: .Stopped })?; return }
+        if jint(r, "code") != 0 { end_task(mut db, c, turn, run_id, j, "echec", "code ${jint(r, "code")} : ${servitor.domain.clip(checked, 300)}", Told { outcome: .Stopped })?; return }
+        if checked.is_empty() { end_task(mut db, c, turn, run_id, j, "rien_a_dire", "", Told { outcome: .Stopped })?; return }
         if j.kind == "script" {
             say(mut db, t.place.id, servitor.domain.clip(checked, 7000), "", "j$run_id", j.id, run_id)?
-            end_task(mut db, turn, run_id, j, "", "", Told { outcome: .Stopped })?
+            end_task(mut db, c, turn, run_id, j, "", "", Told { outcome: .Stopped })?
             return
         }
     }
@@ -164,34 +165,34 @@ priv fn run_task(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.s
     let (_, error) = settle_brain(mut db, c, bot, told.outcome)?
     match told.outcome {
         .Said(text) => {
-            if silent || text.is_empty() { end_task(mut db, turn, run_id, j, if silent { "rien_a_dire" } else { "echec" }, if silent { "" } else { "réponse vide" }, told)?; return }
+            if silent || text.is_empty() { end_task(mut db, c, turn, run_id, j, if silent { "rien_a_dire" } else { "echec" }, if silent { "" } else { pick(c.english, "réponse vide", "empty answer") }, told)?; return }
             say(mut db, t.place.id, text, "", "j$run_id", j.id, run_id)?
             // The run becomes « livree » when Discord has the message.
-            end_task(mut db, turn, run_id, j, "", "", told)?
+            end_task(mut db, c, turn, run_id, j, "", "", told)?
         }
-        .Stopped => end_task(mut db, turn, run_id, j, "arretee", "arrêtée par quelqu'un", told)?,
+        .Stopped => end_task(mut db, c, turn, run_id, j, "arretee", pick(c.english, "arrêtée par quelqu'un", "stopped by someone"), told)?,
         .Failed(f) => {
             // Claude is away: the run waits instead of failing.
             if f.kind != .Broken { servitor.store.wait_again(mut db, run_id, if f.kind == .NoQuota { meta_time(mut db, "quota_until")? } else { wall() + 60 })?; servitor.store.end_turn(mut db, turn.id, "echec", error, told.tokens_in, told.tokens_out, wall())?; return }
             // One more chance ten minutes later. The trace of what was done is in the context of the next try.
             // A frequent job simply waits for its next date, and its failures count.
             if (j.cron.is_empty() || j.next_at > wall() + 1200) && servitor.store.retry_run(mut db, run_id, wall() + 600)? { servitor.store.end_turn(mut db, turn.id, "echec", error, told.tokens_in, told.tokens_out, wall())?; return }
-            end_task(mut db, turn, run_id, j, "echec", error, told)?
+            end_task(mut db, c, turn, run_id, j, "echec", error, told)?
         }
     }
 }
 
-priv fn end_task(mut db: bsqlite.Database, turn: servitor.store.Turn, run_id: i64, j: servitor.store.Job, state: str, detail: str, told: Told) needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
-    if !state.is_empty() { let _ = close_run(mut db, run_id, j, state, detail)? }
+priv fn end_task(mut db: bsqlite.Database, c: Config, turn: servitor.store.Turn, run_id: i64, j: servitor.store.Job, state: str, detail: str, told: Told) needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    if !state.is_empty() { let _ = close_run(mut db, run_id, j, state, detail, c.english)? }
     servitor.store.end_turn(mut db, turn.id, if state == "echec" { "echec" } else { "fini" }, detail, told.tokens_in, told.tokens_out, wall())?
 }
 
 /// Ends a run and tells its author when it was suspended after three failures, or when a one-shot failed.
-pub fn close_run(mut db: bsqlite.Database, run_id: i64, j: servitor.store.Job, state: str, detail: str) -> bool needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+pub fn close_run(mut db: bsqlite.Database, run_id: i64, j: servitor.store.Job, state: str, detail: str, english: bool) -> bool needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
     let suspended = servitor.store.end_run(mut db, run_id, state, detail, wall())?
     if suspended || (state == "echec" && j.cron.is_empty()) {
-        servitor.store.enqueue(mut db, servitor.store.Outgoing { place_id: j.place_id, body: "⚠️ La tâche ${j.id}, « ${j.title} », ${if suspended { "a échoué trois fois de suite. Je la suspends." } else { "a échoué." }}\n-# ${servitor.domain.clip(detail, 300)}", job_id: j.id, nonce: "x$run_id" }, wall())?
-        let _ = servitor.store.add_feedback(mut db, clean("Une automatisation ${j.kind} échoue : ${servitor.domain.clip(detail, 60)}"), clean(detail), false, wall())?
+        servitor.store.enqueue(mut db, servitor.store.Outgoing { place_id: j.place_id, body: "⚠️ ${pick(english, "La tâche ${j.id}, « ${j.title} »,", "Task ${j.id}, “${j.title}”,")} ${if suspended { pick(english, "a échoué trois fois de suite. Je la suspends.", "failed three times in a row. I am suspending it.") } else { pick(english, "a échoué.", "failed.") }}\n-# ${servitor.domain.clip(detail, 300)}", job_id: j.id, nonce: "x$run_id" }, wall())?
+        let _ = servitor.store.add_feedback(mut db, clean("${pick(english, "Une automatisation ${j.kind} échoue :", "An automation (${j.kind}) fails:")} ${servitor.domain.clip(detail, 60)}", english), clean(detail, english), false, wall(), english)?
     }
     suspended
 }
@@ -255,11 +256,11 @@ priv fn review(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.sto
     for m in servitor.store.recent(mut db, t.place.id, 0, 150)? { if m.at > now - 86400 { text.push(line_of(tz, m, c.name, "")) } }
     let known: str = ""
     for x in servitor.store.open_reports(mut db)? { known.push("- ${inert(x, 200)}\n") }
-    let body = "<deja_signale>\n$known</deja_signale>\n<journee>\n${servitor.domain.clip(text, 60_000)}\n</journee>\n${done_lately(mut db, tz, t.place.id, now)?}\nQuels problèmes ?"
+    let body = "<deja_signale>\n$known</deja_signale>\n<journee>\n${servitor.domain.clip(text, 60_000)}\n</journee>\n${done_lately(mut db, tz, t.place.id, now)?}\nQuels problèmes ?${pick(c.english, "", " Écris-les en anglais.")}"
     let told = ask_model(mut db, c, bot, Question { turn: turn.id, token: turn.token.clone(), model: c.judge_model.clone(), system: REVIEW, content: [text_block(body)], tools: false, limit_secs: 180 }, 0)?
     let _ = settle_brain(mut db, c, bot, told.outcome)?
     match told.outcome {
-        .Said(s) => for p in problems(s) { report(mut db, c, bot, p.0, "${p.1}\n\nTrouvé par ma relecture du jour.", false)? },
+        .Said(s) => for p in problems(s) { report(mut db, c, bot, p.0, "${p.1}\n\n${pick(c.english, "Trouvé par ma relecture du jour.", "Found by my daily review.")}", false)? },
         _ => {}
     }
     servitor.store.end_turn(mut db, turn.id, "fini", "", told.tokens_in, told.tokens_out, wall())?

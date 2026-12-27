@@ -18,7 +18,8 @@ or in French.
   the last commit. Every conversation must be resolved.
 - Squash-merge: GitHub then signs the commit, and `main` only takes signed commits.
 - Commit messages and the comments in `src/` are in English. What people read in
-  Discord or in a terminal is in French.
+  Discord is in both languages: write each text with `pick(english, fr, en)`. What
+  only the model reads, and what a terminal shows, is in French.
 - The commands that build and test are in the
   [README](README.md#développer). Run at least the first three before you open the
   pull request; the CI runs them too.

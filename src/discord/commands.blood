@@ -1,32 +1,56 @@
 namespace servitor.app
 
-priv fn opt(name: str, about: str, kind: i64, needed: bool) -> std.json.Value {
-    jobj([("name", js(name)), ("description", js(about)), ("type", jn(kind)), ("required", jb(needed))])
+priv fn both(fr: str, en: str) -> std.json.Value { jobj([("fr", js(fr)), ("en-US", js(en)), ("en-GB", js(en))]) }
+
+/// A name and a description in both languages. The bot's own language is what Discord shows to everybody else.
+priv fn named(c: Config, fr: (str, str), en: (str, str), more: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let own = if c.english { en } else { fr }
+    let all: Vec<(str, std.json.Value)> = [("name", js(own.0)), ("description", js(own.1)), ("name_localizations", both(fr.0, en.0)), ("description_localizations", both(fr.1, en.1))]
+    for x in more { all.push(x.clone()) }
+    jobj(all)
 }
 
-priv fn command(name: str, about: str, options: Vec<std.json.Value>) -> std.json.Value {
-    jobj([("name", js(name)), ("description", js(about)), ("type", jn(1)), ("options", jlist(options)), ("contexts", jlist([jn(0), jn(1)])), ("integration_types", jlist([jn(0)]))])
+priv fn opt(c: Config, fr: (str, str), en: (str, str), kind: i64, needed: bool) -> std.json.Value { named(c, fr, en, [("type", jn(kind)), ("required", jb(needed))]) }
+
+priv fn command(c: Config, fr: (str, str), en: (str, str), options: Vec<std.json.Value>) -> std.json.Value {
+    named(c, fr, en, [("type", jn(1)), ("options", jlist(options)), ("contexts", jlist([jn(0), jn(1)])), ("integration_types", jlist([jn(0)]))])
+}
+
+/// The commands, as Discord wants them.
+pub fn command_list(c: Config) -> Vec<std.json.Value> {
+    let page = opt(c, ("page", "Page à montrer"), ("page", "Page to show"), 4, false)
+    [
+        command(c, ("stop", "Arrête la tâche en cours ici"), ("stop", "Stops what I am doing here"), []),
+        command(c, ("chut", "Silence ici, sauf si on m'appelle"), ("hush", "Silence here, unless someone calls me"), [opt(c, ("heures", "Durée, 4 par défaut"), ("hours", "How long, 4 by default"), 4, false)]),
+        command(c, ("memoire", "Montre ce que je sais dans ce lieu"), ("memory", "Shows what I know in this place"), [page.clone()]),
+        command(c, ("oublier", "Efface un souvenir"), ("forget", "Erases a memory"), [opt(c, ("numero", "Numéro donné par /memoire"), ("number", "Number given by /memory"), 4, true)]),
+        command(c, ("partager", "Autorise un souvenir ailleurs qu'ici"), ("share", "Allows a memory outside this place"), [opt(c, ("numero", "Numéro donné par /memoire"), ("number", "Number given by /memory"), 4, true), opt(c, ("partout", "Partout, et pas seulement sur ce serveur"), ("everywhere", "Everywhere, not only on this server"), 5, false)]),
+        command(c, ("effacer-historique", "Efface ma copie de cette conversation"), ("clear-history", "Erases my copy of this conversation"), []),
+        command(c, ("taches", "Liste les automatisations d'ici"), ("tasks", "Lists the automations of this place"), [page.clone()]),
+        command(c, ("supprimer-tache", "Supprime une automatisation"), ("delete-task", "Deletes an automation"), [opt(c, ("numero", "Numéro donné par /taches"), ("number", "Number given by /tasks"), 4, true)]),
+        command(c, ("fuseau", "Règle ton fuseau horaire"), ("timezone", "Sets your time zone"), [opt(c, ("nom", "Par exemple Europe/Paris"), ("name", "For example Europe/London"), 3, true)]),
+        command(c, ("mode-libre", "Me laisse intervenir sans être appelé"), ("free-mode", "Lets me join in without being called"), [opt(c, ("actif", "Oui ou non"), ("active", "Yes or no"), 5, true)]),
+        command(c, ("personnalite", "Règle mon caractère dans ce lieu"), ("personality", "Sets my character in this place"), [opt(c, ("texte", "Vide pour revenir au caractère normal"), ("text", "Empty to go back to my usual self"), 3, false)]),
+        command(c, ("autorisations", "Liste ou retire les accords durables"), ("permissions", "Lists or removes lasting permissions"), [opt(c, ("retirer", "Numéro de l'accord à retirer"), ("remove", "Number of the permission to remove"), 4, false), page.clone()]),
+        command(c, ("etat", "Montre si tout va bien"), ("status", "Shows whether everything is fine"), []),
+        command(c, ("confidentialite", "Explique ce que je garde"), ("privacy", "Explains what I keep"), []),
+    ]
+}
+
+/// The name of a command or of an option in `language`, from its name in either one. Discord sends the name in the
+/// language the bot had when it registered them.
+pub fn called(name: str, language: str) -> str {
+    for x in command_list(Config {}) {
+        let all: Vec<std.json.Value> = [x.clone()]
+        for o in jitems(x, "options") { all.push(o.clone()) }
+        for y in all { if jtext(y, "name_localizations.fr") == name || jtext(y, "name_localizations.en-US") == name { return jtext(y, "name_localizations.$language") } }
+    }
+    name.clone()
 }
 
 /// Registers the slash commands when they changed. Discord replaces the whole list, and limits how often it may be sent.
 pub fn register_commands(mut db: bsqlite.Database, c: Config, bot: Bot) -> bool needs { http.Client, std.sys.Fs } fails { bsqlite.Error } {
-    let all: Vec<std.json.Value> = [
-        command("stop", "Arrête la tâche en cours ici", []),
-        command("chut", "Silence ici, sauf si on m'appelle", [opt("heures", "Durée, 4 par défaut", 4, false)]),
-        command("memoire", "Montre ce que je sais dans ce lieu", [opt("page", "Page à montrer", 4, false)]),
-        command("oublier", "Efface un souvenir", [opt("numero", "Numéro donné par /memoire", 4, true)]),
-        command("partager", "Autorise un souvenir ailleurs qu'ici", [opt("numero", "Numéro donné par /memoire", 4, true), opt("partout", "Partout, et pas seulement sur ce serveur", 5, false)]),
-        command("effacer-historique", "Efface ma copie de cette conversation", []),
-        command("taches", "Liste les automatisations d'ici", [opt("page", "Page à montrer", 4, false)]),
-        command("supprimer-tache", "Supprime une automatisation", [opt("numero", "Numéro donné par /taches", 4, true)]),
-        command("fuseau", "Règle ton fuseau horaire", [opt("nom", "Par exemple Europe/Paris", 3, true)]),
-        command("mode-libre", "Me laisse intervenir sans être appelé", [opt("actif", "Oui ou non", 5, true)]),
-        command("personnalite", "Règle mon caractère dans ce lieu", [opt("texte", "Vide pour revenir au caractère normal", 3, false)]),
-        command("autorisations", "Liste ou retire les accords durables", [opt("retirer", "Numéro de l'accord à retirer", 4, false), opt("page", "Page à montrer", 4, false)]),
-        command("etat", "Montre si tout va bien", []),
-        command("confidentialite", "Explique ce que je garde", []),
-    ]
-    let list = jlist(all).encode()
+    let list = jlist(command_list(c)).encode()
     let mark = "${bot.id} $list"
     if servitor.store.get_meta(mut db, "commands")? == mark { return true }
     let sent = try { ask(c, bot.token, .Put, "/applications/${bot.id}/commands", list)?.ok() } catch { _ => false }
@@ -34,8 +58,9 @@ pub fn register_commands(mut db: bsqlite.Database, c: Config, bot: Bot) -> bool 
     sent
 }
 
+/// The value of an option, by its French name.
 priv fn option_of(d: std.json.Value, name: str) -> std.json.Value {
-    for o in jitems(d, "data.options") { if jtext(o, "name") == name { return match jat(o, "value") { .Some(x) => x.to_owned(), .None => .Null } } }
+    for o in jitems(d, "data.options") { if called(jtext(o, "name"), "fr") == name { return match jat(o, "value") { .Some(x) => x.to_owned(), .None => .Null } } }
     .Null
 }
 
@@ -44,33 +69,35 @@ priv fn option_of(d: std.json.Value, name: str) -> std.json.Value {
 priv struct Actor { pub id: i64, pub is_owner: bool }
 
 pub fn on_interaction(mut db: bsqlite.Database, c: Config, bot: Bot, d: std.json.Value) needs { http.Client, std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    // Only the person who clicked or typed sees these answers.
+    let reader = reads_english(jtext(d, "locale"), c.english)
     let u = if jhas(d, "member.user.id") { "member.user" } else { "user" }
     let discord_id = jtext(d, "$u.id")
     let guild = jtext(d, "guild_id")
     if !guild.is_empty() && !c.guilds.is_empty() && !c.guilds.contains(guild) { return }
-    if guild.is_empty() && !admits(mut db, c, bot, discord_id)? { respond(c, d, 4, "Je ne parle en privé qu'avec les membres des serveurs où je suis.", true); return }
+    if guild.is_empty() && !admits(mut db, c, bot, discord_id)? { respond(c, d, 4, pick(reader, "Je ne parle en privé qu'avec les membres des serveurs où je suis.", "I only talk in private with members of the servers I am in."), true); return }
     let person_id = servitor.store.upsert_person(mut db, discord_id, if jhas(d, "$u.global_name") { jtext(d, "$u.global_name") } else { jtext(d, "$u.username") }, false, wall())?
     let who = Actor { id: person_id, is_owner: discord_id == c.owner }
     let place_id = if jhas(d, "channel.id") { learn_channel(mut db, match jat(d, "channel") { .Some(x) => x.to_owned(), .None => .Null }, guild, bot.id)? } else { 0 }
     match servitor.store.place(mut db, place_id)? {
-        .None => respond(c, d, 4, "Je ne connais pas ce lieu.", true),
+        .None => respond(c, d, 4, pick(reader, "Je ne connais pas ce lieu.", "I do not know this place."), true),
         .Some(p) => {
-            if jint(d, "type") == 3 { on_click(mut db, c, d, p, who)? }
+            if jint(d, "type") == 3 { on_click(mut db, c, d, who, reader)? }
             if jint(d, "type") == 2 {
-                let answer = run_command(mut db, c, d, p, who)?
+                let answer = run_command(mut db, Config { english: reader, ..c.clone() }, d, p, who)?
                 respond(c, d, 4, answer, true)
             }
         }
     }
 }
 
-priv fn on_click(mut db: bsqlite.Database, c: Config, d: std.json.Value, p: servitor.domain.Place, who: Actor) needs { http.Client, std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+priv fn on_click(mut db: bsqlite.Database, c: Config, d: std.json.Value, who: Actor, reader: bool) needs { http.Client, std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
     // `a:<approval>:<0 no, 1 yes, 2 always here>`
     let parts = std.text.split(jtext(d, "data.custom_id"), ":")
-    if parts.len() != 3 || parts[0] != "a" { respond(c, d, 4, "Ce bouton ne sert plus.", true); return }
+    if parts.len() != 3 || parts[0] != "a" { respond(c, d, 4, pick(reader, "Ce bouton ne sert plus.", "This button no longer works."), true); return }
     let id = std.num.parse_i64(parts[1]) ?? 0
     let yes = parts[2] != "0"
-    let no_way = servitor.store.decide_approval(mut db, id, who.id, who.is_owner, yes, wall())?
+    let no_way = servitor.store.decide_approval(mut db, id, who.id, who.is_owner, yes, wall(), reader)?
     if !no_way.is_empty() { respond(c, d, 4, no_way, true); return }
     if parts[2] == "2" {
         match servitor.store.approval(mut db, id)? {
@@ -80,87 +107,89 @@ priv fn on_click(mut db: bsqlite.Database, c: Config, d: std.json.Value, p: serv
     }
     if !yes { match servitor.store.approval(mut db, id)? { .Some(a) => note_refusal(mut db, a, "Refusé", a.person_id != who.id, wall())?, .None => {} } }
     let by = match servitor.store.person(mut db, who.id)? { .Some(x) => x.name, .None => "" }
-    respond(c, d, 7, "${jtext(d, "message.content")}\n${if yes { "✅ Accepté" } else { "❌ Refusé" }} par $by.", false)
+    respond(c, d, 7, "${jtext(d, "message.content")}\n${if yes { pick(c.english, "✅ Accepté par", "✅ Accepted by") } else { pick(c.english, "❌ Refusé par", "❌ Refused by") }} $by.", false)
 }
 
 pub const PRIVACY: str = "**Ce que je garde**\n- Les messages des lieux où je suis, sur la machine de mon propriétaire. Lui seul peut techniquement les lire, DM compris.\n- Les souvenirs que je note. Ils sont privés : ils restent dans la conversation où ils sont nés. Je te demande avant d'en rendre un partageable avec les autres.\n- Mes conversations, résumés compris, passent par Claude, d'Anthropic. Les messages vocaux sont transcrits par OpenAI.\n- Je relis mes journées pour m'améliorer. Quand quelque chose marche mal, j'envoie une description technique, sans nom ni citation, à mon propriétaire, sur un dépôt GitHub privé.\n\n**Ce que tu peux faire**\n- `/memoire` pour voir, `/oublier` pour effacer.\n- `/effacer-historique` pour vider ma copie de la conversation et son résumé.\n- Supprimer un message sur Discord l'efface aussi de ma copie. Il peut rester dans mon résumé, mes journaux (90 jours) et mes sauvegardes."
 
+pub const PRIVACY_EN: str = "**What I keep**\n- The messages of the places I am in, on my owner's machine. Technically, only the owner can read them, DMs included.\n- The memories I note. They are private: they stay in the conversation where they were born. I ask you before making one shareable with others.\n- My conversations, summaries included, go through Claude, by Anthropic. Voice messages are transcribed by OpenAI.\n- I review my days to improve. When something works badly, I send a technical description, without names or quotes, to my owner, on a private GitHub repository.\n\n**What you can do**\n- `/memory` to see, `/forget` to erase.\n- `/clear-history` to empty my copy of the conversation and its summary.\n- Deleting a message on Discord also erases it from my copy. It may remain in my summary, my logs (90 days) and my backups."
+
 /// One page of a long answer to a command.
-priv fn paged(d: std.json.Value, text: str) -> str {
+priv fn paged(c: Config, d: std.json.Value, name: str, text: str) -> str {
     let pages = servitor.domain.split_message(text, 1750)
     if pages.len() < 2 { return text.clone() }
     let n = std.num.clamp(option_of(d, "page").as_i64() ?? 1, 1, pages.len().to_i64())
-    "${pages[n.to_u64() - 1]}\n-# Page $n sur ${pages.len()}.${if n < pages.len().to_i64() { " Suite : `/${jtext(d, "data.name")} page:${n + 1}`" } else { "" }}"
+    "${pages[n.to_u64() - 1]}\n-# Page $n ${pick(c.english, "sur", "of")} ${pages.len()}.${if n < pages.len().to_i64() { " ${pick(c.english, "Suite :", "Next:")} `/${called(name, if c.english { "en-US" } else { "fr" })} page:${n + 1}`" } else { "" }}"
 }
 
 priv fn run_command(mut db: bsqlite.Database, c: Config, d: std.json.Value, p: servitor.domain.Place, who: Actor) -> str needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
-    let name = jtext(d, "data.name")
+    let name = called(jtext(d, "data.name"), "fr")
     let now = wall()
     let number = option_of(d, "numero").as_i64() ?? 0
     let tz = servitor.agenda.zone_or_utc(c.tz)
-    if name == "stop" { return if servitor.store.stop_turn(mut db, p.id)? { "J'arrête." } else { "Rien n'est en cours ici." } }
+    if name == "stop" { return if servitor.store.stop_turn(mut db, p.id)? { pick(c.english, "J'arrête.", "Stopping.") } else { pick(c.english, "Rien n'est en cours ici.", "Nothing is running here.") } }
     if name == "chut" {
         let hours = std.num.clamp(option_of(d, "heures").as_i64() ?? 4, 1, 720)
         servitor.store.set_muted(mut db, p.id, now + hours * 3600)?
-        return "Silence ici pendant $hours h. Une mention me réveille."
+        return pick(c.english, "Silence ici pendant $hours h. Une mention me réveille.", "Silence here for $hours h. A mention wakes me up.")
     }
     if name == "memoire" {
         let all = servitor.store.visible_memories(mut db, p, 1000)?
-        if all.len() == 0 { return "Je n'ai aucun souvenir ici." }
+        if all.len() == 0 { return pick(c.english, "Je n'ai aucun souvenir ici.", "I have no memories here.") }
         let out: str = ""
-        for m in all { out.push("`${m.id}` ${if m.about.is_empty() { "" } else { "**${m.about}** : " }}${servitor.domain.clip(m.body, 160)}${if m.scope == "lieu" { " _(privé)_" } else { " _(partageable)_" }}\n") }
-        return paged(d, out)
+        for m in all { out.push("`${m.id}` ${if m.about.is_empty() { "" } else { "**${m.about}** : " }}${servitor.domain.clip(m.body, 160)}${if m.scope == "lieu" { pick(c.english, " _(privé)_", " _(private)_") } else { pick(c.english, " _(partageable)_", " _(shareable)_") }}\n") }
+        return paged(c, d, name, out)
     }
     if name == "oublier" || name == "partager" {
         match servitor.store.visible_memory(mut db, p, number)? {
-            .None => return "Je ne vois pas de souvenir $number ici.",
+            .None => return pick(c.english, "Je ne vois pas de souvenir $number ici.", "I see no memory $number here."),
             .Some(m) => {
                 let theirs = m.person_id == who.id || who.is_owner
                 if name == "oublier" {
-                    if !theirs && m.place_id != p.id { return "Ce souvenir vient d'ailleurs. Seul son auteur peut l'effacer." }
+                    if !theirs && m.place_id != p.id { return pick(c.english, "Ce souvenir vient d'ailleurs. Seul son auteur peut l'effacer.", "This memory comes from elsewhere. Only its author can erase it.") }
                     servitor.store.forget_memory(mut db, m.id, now)?
-                    return "Oublié : « ${servitor.domain.clip(m.body, 200)} »"
+                    return pick(c.english, "Oublié : « ${servitor.domain.clip(m.body, 200)} »", "Forgotten: “${servitor.domain.clip(m.body, 200)}”")
                 }
-                if !theirs { return "Seule la personne qui a confié ce souvenir peut le partager." }
+                if !theirs { return pick(c.english, "Seule la personne qui a confié ce souvenir peut le partager.", "Only the person who told me this can share it.") }
                 let wide = option_of(d, "partout").as_bool() ?? false
-                if !wide && p.guild_id.is_empty() { return "Un souvenir de DM se partage avec l'option « partout »." }
+                if !wide && p.guild_id.is_empty() { return pick(c.english, "Un souvenir de DM se partage avec l'option « partout ».", "A memory from a DM is shared with the “everywhere” option.") }
                 servitor.store.share_memory(mut db, m.id, if wide { "partout" } else { "serveur" }, p.guild_id)?
-                return "Partagé ${if wide { "partout" } else { "sur ce serveur" }}, mot pour mot : ${if m.about.is_empty() { "" } else { "[${m.about}] " }}« ${m.body} »"
+                return "${if wide { pick(c.english, "Partagé partout, mot pour mot :", "Shared everywhere, word for word:") } else { pick(c.english, "Partagé sur ce serveur, mot pour mot :", "Shared on this server, word for word:") }} ${if m.about.is_empty() { "" } else { "[${m.about}] " }}${pick(c.english, "« ${m.body} »", "“${m.body}”")}"
             }
         }
     }
     if name == "effacer-historique" {
-        if !(p.kind is .Dm) && !who.is_owner { return "Dans un salon, seul le propriétaire du bot peut faire ça." }
+        if !(p.kind is .Dm) && !who.is_owner { return pick(c.english, "Dans un salon, seul le propriétaire du bot peut faire ça.", "In a channel, only the owner of the bot can do that.") }
         servitor.store.wipe_history(mut db, p.id, now)?
-        return "C'est effacé. Les messages restent visibles dans Discord."
+        return pick(c.english, "C'est effacé. Les messages restent visibles dans Discord.", "Erased. The messages remain visible in Discord.")
     }
     if name == "taches" {
         let all = servitor.store.jobs_in(mut db, p.id)?
-        if all.len() == 0 { return "Aucune automatisation ici." }
+        if all.len() == 0 { return pick(c.english, "Aucune automatisation ici.", "No automations here.") }
         let out: str = ""
-        for j in all { out.push("`${j.id}` **${servitor.domain.clip(j.title, 80)}** : ${if j.state == "active" { servitor.agenda.say_date(tz, j.next_at) } else { j.state }}${if j.cron.is_empty() { "" } else { " (`${j.cron}`)" }}\n") }
-        return paged(d, out)
+        for j in all { out.push("`${j.id}` **${servitor.domain.clip(j.title, 80)}** : ${if j.state == "active" { servitor.agenda.say_date(tz, j.next_at, c.english) } else { pick(c.english, j.state, if j.state == "suspendue" { "suspended" } else { "finished" }) }}${if j.cron.is_empty() { "" } else { " (`${j.cron}`)" }}\n") }
+        return paged(c, d, name, out)
     }
     if name == "supprimer-tache" {
         match servitor.store.job(mut db, number)? {
             .Some(j) => {
-                if j.place_id != p.id && !who.is_owner { return "Cette tâche n'est pas d'ici." }
-                if j.person_id != who.id && !who.is_owner { return "Seule la personne qui l'a créée peut la supprimer." }
+                if j.place_id != p.id && !who.is_owner { return pick(c.english, "Cette tâche n'est pas d'ici.", "This task is not from here.") }
+                if j.person_id != who.id && !who.is_owner { return pick(c.english, "Seule la personne qui l'a créée peut la supprimer.", "Only the person who created it can delete it.") }
                 servitor.store.delete_job(mut db, j.id)?
-                return "Supprimée : ${j.title}"
+                return pick(c.english, "Supprimée : ${j.title}", "Deleted: ${j.title}")
             }
-            .None => return "Je ne vois pas de tâche $number.",
+            .None => return pick(c.english, "Je ne vois pas de tâche $number.", "I see no task $number."),
         }
     }
     if name == "fuseau" {
         let zone_name = option_of(d, "nom").as_str() ?? ""
-        let z = servitor.agenda.zone(zone_name) catch { e => return e.why }
+        let z = servitor.agenda.zone(zone_name) catch { e => return pick(c.english, e.why, "Unknown time zone: $zone_name") }
         servitor.store.set_tz(mut db, who.id, zone_name)?
-        return "Fuseau réglé. Il est ${servitor.agenda.local_text(z, now, "%H:%M")} chez toi."
+        return pick(c.english, "Fuseau réglé. Il est ${servitor.agenda.local_text(z, now, "%H:%M")} chez toi.", "Time zone set. It is ${servitor.agenda.local_text(z, now, "%H:%M")} where you are.")
     }
     if name == "etat" { return state_text(mut db, c, now)? }
-    if name == "confidentialite" { return PRIVACY }
-    if !who.is_owner { return "Seul le propriétaire du bot peut faire ça." }
+    if name == "confidentialite" { return pick(c.english, PRIVACY, PRIVACY_EN) }
+    if !who.is_owner { return pick(c.english, "Seul le propriétaire du bot peut faire ça.", "Only the owner of the bot can do that.") }
     if name == "autorisations" {
         let gone = option_of(d, "retirer").as_i64() ?? 0
         let out: str = ""
@@ -168,41 +197,42 @@ priv fn run_command(mut db: bsqlite.Database, c: Config, d: std.json.Value, p: s
             if x.0 == gone {
                 servitor.store.revoke(mut db, x.2, x.1)?
                 let _ = write_domains(mut db, c)?
-                return "Retiré : `${x.2}`"
+                return pick(c.english, "Retiré : `${x.2}`", "Removed.")
             }
             let domain = x.2.starts_with("domaine:")
-            out.push("`${x.0}` ${x.2}${if domain { ", pour tous les lieux" } else { match servitor.store.place(mut db, x.1)? { .Some(q) => if q.kind is .Dm { ", dans un DM" } else { ", dans <#${q.discord_id}>" }, .None => "" } }}\n")
+            let shown = pick(c.english, x.2, std.text.replace(std.text.replace(x.2, "domaine:", "domain:"), "formulaire:", "form:"))
+            out.push("`${x.0}` $shown${if domain { pick(c.english, ", pour tous les lieux", ", for every place") } else { match servitor.store.place(mut db, x.1)? { .Some(q) => if q.kind is .Dm { pick(c.english, ", dans un DM", ", in a DM") } else { pick(c.english, ", dans <#${q.discord_id}>", ", in <#${q.discord_id}>") }, .None => "" } }}\n")
         }
-        return if gone > 0 { "Je ne vois pas d'accord $gone." } else if out.is_empty() { "Aucun accord durable." } else { paged(d, out) }
+        return if gone > 0 { pick(c.english, "Je ne vois pas d'accord $gone.", "I see no permission $gone.") } else if out.is_empty() { pick(c.english, "Aucun accord durable.", "No lasting permissions.") } else { paged(c, d, name, out) }
     }
     if name == "mode-libre" {
         let on = option_of(d, "actif").as_bool() ?? false
         servitor.store.set_free_mode(mut db, p.id, on)?
-        return if on { "Je peux intervenir ici sans être appelé." } else { "Je réponds seulement quand on m'appelle." }
+        return if on { pick(c.english, "Je peux intervenir ici sans être appelé.", "I can join in here without being called.") } else { pick(c.english, "Je réponds seulement quand on m'appelle.", "I only answer when called.") }
     }
     if name == "personnalite" {
         servitor.store.set_persona(mut db, p.id, option_of(d, "texte").as_str() ?? "")?
-        return "C'est noté pour ce lieu."
+        return pick(c.english, "C'est noté pour ce lieu.", "Noted for this place.")
     }
-    "Commande inconnue."
+    pick(c.english, "Commande inconnue.", "Unknown command.")
 }
 
 /// The state of the bot in a few lines, for `/etat` and `servitor doctor`.
 pub fn state_text(mut db: bsqlite.Database, c: Config, now: i64) -> str needs { std.sys.Fs } fails { bsqlite.Error } {
     let out: str = "Version $VERSION\n"
     let tz = servitor.agenda.zone_or_utc(c.tz)
-    for k in [("discord_ok", "Discord"), ("agenda_ok", "Automatisations")] {
+    for k in [("discord_ok", "Discord"), ("agenda_ok", pick(c.english, "Automatisations", "Automations"))] {
         let at = std.num.parse_i64(servitor.store.get_meta(mut db, k.0)?) ?? 0
-        out.push("${if now - at < 180 { "✅" } else { "❌" }} ${k.1} : ${if at == 0 { "jamais vu" } else { "il y a ${now - at} s" }}\n")
+        out.push("${if now - at < 180 { "✅" } else { "❌" }} ${k.1}${pick(c.english, " :", ":")} ${if at == 0 { pick(c.english, "jamais vu", "never seen") } else { pick(c.english, "il y a ${now - at} s", "${now - at} s ago") }}\n")
     }
     let down = servitor.store.get_meta(mut db, "brain_down")?
-    out.push(if down.is_empty() { "✅ Claude\n" } else { "❌ Claude : $down\n" })
-    for q in servitor.store.quotas(mut db, now)? { out.push("- Abonnement, ${if q.0 == "five_hour" { "fenêtre de 5 heures" } else if q.0 == "seven_day" { "fenêtre de 7 jours" } else { q.0 }} : ${q.1} % utilisés, remise à zéro ${servitor.agenda.say_date(tz, q.2)}\n") }
-    out.push("- Tours en cours : ${servitor.store.active_turns(mut db)?}, messages à envoyer : ${servitor.store.outbox_left(mut db)?}\n")
+    out.push(if down.is_empty() { "✅ Claude\n" } else { pick(c.english, "❌ Claude : $down\n", "❌ Claude: logged out\n") })
+    for q in servitor.store.quotas(mut db, now)? { out.push("- ${pick(c.english, "Abonnement", "Subscription")}, ${if q.0 == "five_hour" { pick(c.english, "fenêtre de 5 heures", "5-hour window") } else if q.0 == "seven_day" { pick(c.english, "fenêtre de 7 jours", "7-day window") } else { q.0 }}${pick(c.english, " :", ":")} ${q.1} % ${pick(c.english, "utilisés, remise à zéro", "used, resets")} ${servitor.agenda.say_date(tz, q.2, c.english)}\n") }
+    out.push("- ${pick(c.english, "Tours en cours :", "Turns running:")} ${servitor.store.active_turns(mut db)?}, ${pick(c.english, "messages à envoyer :", "messages to send:")} ${servitor.store.outbox_left(mut db)?}\n")
     out
 }
 
-pub const VERSION: str = "1.2.5"
+pub const VERSION: str = "1.3.0"
 
 /// The lasting permission a request may become. Empty when each request must be asked again.
 pub fn lasting(a: servitor.store.Approval) -> str {

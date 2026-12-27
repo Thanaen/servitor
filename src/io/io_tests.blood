@@ -6,6 +6,14 @@ test "a setting nobody knows is reported" {
     assert bad.len() == 1
 }
 
+test "the language comes from the reader, then from the settings" {
+    let (c, bad) = read_config("lang = en\nmcp.x = https://a.b/mcp - owner *\n")
+    assert c.english && c.mcp[0].owner_only && bad.is_empty()
+    assert read_config("lang = de\n").1.len() == 1
+    assert reads_english("en-GB", false) && !reads_english("fr", true)
+    assert reads_english("de", true) && !reads_english("de", false) && !reads_english("", false)
+}
+
 test "json paths never fail" {
     let v = jparse(r#"{"d":{"n":"12","l":[{"a":1},{"a":"é"}],"b":true}}"#)
     assert jint(v, "d.n") == 12 && jtext(v, "d.l.1.a") == "é" && jbool(v, "d.b")

@@ -6,6 +6,7 @@ test "dates and rhythms follow the local clock across a change of hour" {
         // 25 December 2026, 18:00 in Paris.
         let now: i64 = 1_798_218_000
         assert say_date(tz, now) == "vendredi 25 décembre 2026, 18:00"
+        assert say_date(tz, now, true) == "Friday 25 December 2026, 18:00"
         // At 3:30 on Saturday, « demain » is Saturday for who has not slept. In the morning it is plain again.
         assert night_note(tz, now + 9 * 3600 + 1800).contains("ce samedi")
         assert night_note(tz, now) == "" && night_note(tz, now + 11 * 3600) == ""

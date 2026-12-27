@@ -6,10 +6,14 @@ cd /
 URL=; REPO=; [ ! -f $ETC/update.conf ] || . $ETC/update.conf
 [ -n "$URL$REPO" ] || { say "Pas de source de mise à jour : rien à faire."; exit 0; }
 owner=$(sed -nE 's/^owner *= *([0-9]+).*/\1/p' $ETC/servitor.conf)
+en() { grep -qE '^lang *= *en *$' $ETC/servitor.conf; }
 tell() { sqlite3 -cmd '.timeout 20000' "$DB" "INSERT INTO outbox(place_id, body, nonce, state, at) SELECT CAST(value AS INTEGER), '$1', 'maj-$(date +%s)', 'attente', strftime('%s','now') FROM meta WHERE key = 'dm:$owner'"; }
-later() { # Two nights in a row are no longer a coincidence.
+later() { # later <reason in French> <in English>. Two nights in a row are no longer a coincidence.
   local n=$(( $(cat $OPT/reportee 2>/dev/null || echo 0) + 1 )); echo $n > $OPT/reportee
-  [ $n != 2 ] || tell "Je n''arrive pas à me mettre à jour depuis deux nuits : $1 Sur ma machine : sudo servitor-doctor." || true
+  if [ $n = 2 ]; then
+    if en; then tell "I have not been able to update myself for two nights: $2 Run this on my machine: sudo servitor-doctor." || true
+    else tell "Je n''arrive pas à me mettre à jour depuis deux nuits : $1 Sur ma machine : sudo servitor-doctor." || true; fi
+  fi
   die "$1"
 }
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
@@ -28,11 +32,11 @@ now=$(basename "$(readlink -f $OPT/current)")
 [ "$(printf '%s\n%s\n' "$now" "$v" | sort -V | tail -1)" = "$v" ] || die "$v est plus ancienne que $now : refusée."
 ! grep -qx "$v" $OPT/refusees 2>/dev/null || { say "$v a déjà échoué ici : ignorée."; exit 0; }
 # A fault that is already there must not be blamed on the new version.
-doctor court >/dev/null 2>&1 || later "quelque chose ne va pas avant la mise à jour."
+doctor court >/dev/null 2>&1 || later "quelque chose ne va pas avant la mise à jour." "something was already wrong before the update."
 f=servitor-$v-$(uname -m).tar.zst; get "$f"; echo "$sum  $t/$f" | sha256sum -c --quiet || die "Archive abîmée."
 rm -rf "$OPT/versions/$v"; install -d "$OPT/versions/$v"; tar --zstd -xf "$t/$f" -C "$OPT/versions/$v" --no-same-owner -m; chmod 755 "$OPT/versions/$v"; touch "$OPT/versions/$v"
 get_claude "$claude"
-idle || later "du travail est en cours depuis 30 minutes."
+idle || later "du travail est en cours depuis 30 minutes." "I was still busy after 30 minutes."
 # The files of the new version must be readable by the programs that will use them.
 setpriv --reuid nobody --regid nogroup --clear-groups haproxy -c -f "$OPT/versions/$v/deploy/haproxy.cfg" >/dev/null 2>&1 && squid -k parse -f "$OPT/versions/$v/deploy/squid.conf" >/dev/null 2>&1 \
   || { echo "$v" >> $OPT/refusees; rm -rf "$OPT/versions/$v"; die "Réglages de $v illisibles : refusée, rien n'a changé."; }
@@ -48,7 +52,9 @@ switch() { # switch <version folder> <claude folder>. Called in conditions, wher
 back() {
   local r=$?; trap - EXIT; trap '' INT TERM HUP
   if switch "$OPT/versions/$now" "$oldc"; then
-    tell "La version $v ne marchait pas ici. Je suis revenu à la version $now, sans rien perdre." || true; say "$v ne marche pas : retour à $now."
+    if en; then tell "Version $v did not work here. I went back to version $now, and nothing was lost." || true
+    else tell "La version $v ne marchait pas ici. Je suis revenu à la version $now, sans rien perdre." || true; fi
+    say "$v ne marche pas : retour à $now."
     # Only the new version is at fault when the old one works now. Otherwise it gets another chance.
     if [ -z "$cut" ] && doctor court >/dev/null 2>&1; then echo "$v" >> $OPT/refusees; rm -rf "$OPT/versions/$v"; fi
   else systemctl start servitor-gateway || true; say "$v ne marche pas, et $now ne repart pas : sudo servitor-doctor"; fi

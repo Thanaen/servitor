@@ -115,7 +115,7 @@ priv fn publish_post(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, args
         }
         if ids.len() > 5 { return no("Cinq étiquettes au plus.") }
         if f.must_tag && ids.is_empty() { return no("Ce forum demande une étiquette : ${tag_names(f)}.") }
-        let about = "Publier dans <#${f.id}>, mot pour mot :\n${exact("$title\n\n$text")}${if names.is_empty() { "" } else { "\nÉtiquettes : ${std.text.join(names, ", ")}" }}"
+        let about = "${pick(c.english, "Publier dans <#${f.id}>, mot pour mot :", "Publish in <#${f.id}>, word for word:")}\n${exact("$title\n\n$text")}${if names.is_empty() { "" } else { "\n${pick(c.english, "Étiquettes :", "Tags:")} ${std.text.join(names, ", ")}" }}"
         return ask_first("publier_forum", jobj([("_forum", js(f.id)), ("_serveur", js(f.guild)), ("_etiquettes", jlist(ids)), ("titre", js(title)), ("texte", js(text))]), f.closed, about, !f.closed)
     }
     let parts = servitor.domain.split_message(text, 1900)
@@ -153,11 +153,11 @@ priv fn rewrite_message(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, a
     let path = "/channels/$channel/messages/$id"
     let old = try_ask(c, bot.token, .Get, path)
     if jtext(old, "author.id") != bot.id { return no("Ce message n'est pas de moi, ou n'existe plus.") }
-    if !jitems(old, "components").is_empty() || jtext(old, "content").starts_with("**Accord demandé**") { return no("Une demande d'accord ne se modifie pas.") }
+    if !jitems(old, "components").is_empty() || jtext(old, "content").starts_with(ASKED) || jtext(old, "content").starts_with(ASKED_EN) { return no("Une demande d'accord ne se modifie pas.") }
     if channel != t.place.discord_id && !t.granted {
         let to = match servitor.store.place_by_discord(mut db, channel)? { .Some(p) => p.id, .None => 0 }
         let theirs = to != 0 && may_send(mut db, t, to)?
-        return ask_first("modifier_message", args, !theirs, "Remplacer mon message https://discord.com/channels/${std.text.split(link, "/")[4]}/$channel/$id par, mot pour mot :\n${exact(text)}", theirs)
+        return ask_first("modifier_message", args, !theirs, "${pick(c.english, "Remplacer mon message", "Replace my message")} https://discord.com/channels/${std.text.split(link, "/")[4]}/$channel/$id ${pick(c.english, "par, mot pour mot :", "with, word for word:")}\n${exact(text)}", theirs)
     }
     let sent = try ask(c, bot.token, .Patch, path, jobj([("content", js(text)), ("allowed_mentions", jparse(r#"{"parse":[]}"#)), ("flags", jn(preview_flags(mut db, t.place.id, text)?))]).encode())
     match sent {

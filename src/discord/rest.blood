@@ -76,7 +76,7 @@ pub fn send(c: Config, token: str, channel: str, m: servitor.store.Outgoing, hid
         if r.ok() { return .Done(jtext(r.json(), "id")) }
         if r.status == 429 { return .Later(std.num.max(1, int_up(r.json(), r.retry_after))) }
         if r.status >= 500 || r.status == 401 { return .Later(30) }
-        .Refused("Discord a refusé (${r.status}) : ${servitor.domain.clip(r.text(), 200)}")
+        .Refused("${pick(c.english, "Discord a refusé", "Discord refused")} (${r.status}) : ${servitor.domain.clip(r.text(), 200)}")
     } catch { _ => .Later(10) }
 }
 
