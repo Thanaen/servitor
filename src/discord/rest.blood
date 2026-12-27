@@ -9,13 +9,13 @@ pub struct Bot {
     pub token: str
 }
 
-pub fn ask(c: Config, token: str, method: http.Method, path: str, body: str = "") -> Reply needs { http.Client } fails { WebFail } {
-    call(c, method, "${c.api}$path", [("authorization", "Bot $token"), ("content-type", "application/json"), ("user-agent", "DiscordBot (https://github.com/anomalyco/blood, 1)")], std.bytes.of_str(body), 8_000_000, 30)?
+pub fn ask(c: Config, token: str, method: http.Method, path: str, body: str = "", secs: u64 = 30) -> Reply needs { http.Client } fails { WebFail } {
+    call(c, method, "${c.api}$path", [("authorization", "Bot $token"), ("content-type", "application/json"), ("user-agent", "DiscordBot (https://github.com/anomalyco/blood, 1)")], std.bytes.of_str(body), 8_000_000, secs)?
 }
 
 /// Like `ask`, for calls whose failure changes nothing for the user.
-pub fn try_ask(c: Config, token: str, method: http.Method, path: str, body: str = "") -> std.json.Value needs { http.Client } {
-    try { ask(c, token, method, path, body)?.json() } catch { _ => std.json.Value.Null }
+pub fn try_ask(c: Config, token: str, method: http.Method, path: str, body: str = "", secs: u64 = 30) -> std.json.Value needs { http.Client } {
+    try { ask(c, token, method, path, body, secs)?.json() } catch { _ => std.json.Value.Null }
 }
 
 pub fn whoami(c: Config, token: str) -> Bot needs { http.Client } fails { WebFail } {
@@ -84,8 +84,10 @@ priv fn int_up(v: std.json.Value, fallback: i64) -> i64 {
     match jat(v, "retry_after") { .Some(x) => (x.as_f64() ?? 5.0).to_i64() + 1, .None => fallback }
 }
 
+/// Shows « writes… ». The caller is following a turn, and hears neither the model nor « stop » meanwhile: a slow Discord
+/// gets one second, then the notice is given up.
 pub fn typing(c: Config, token: str, channel: str) needs { http.Client } {
-    let _ = try_ask(c, token, .Post, "/channels/$channel/typing")
+    let _ = try_ask(c, token, .Post, "/channels/$channel/typing", "", 1)
 }
 
 /// Puts a reaction, or removes ours.
