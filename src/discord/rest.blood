@@ -55,6 +55,8 @@ pub enum Sent {
     Done(str)
     /// Try again in this many seconds.
     Later(i64)
+    /// The whole bot must be silent for this many seconds.
+    Pause(i64)
     /// Discord will never accept it.
     Refused(str)
 }
@@ -74,7 +76,10 @@ pub fn send(c: Config, token: str, channel: str, m: servitor.store.Outgoing, hid
             call(c, .Post, "${c.api}/channels/$channel/messages", [("authorization", "Bot $token"), ("content-type", "multipart/form-data; boundary=$edge")], b, 8_000_000, 120)?
         }
         if r.ok() { return .Done(jtext(r.json(), "id")) }
-        if r.status == 429 { return .Later(std.num.max(1, int_up(r.json(), r.retry_after))) }
+        if r.status == 429 {
+            let secs = std.num.max(1, int_up(r.json(), r.retry_after))
+            return if jbool(r.json(), "global") { .Pause(secs) } else { .Later(secs) }
+        }
         if r.status >= 500 || r.status == 401 { return .Later(30) }
         .Refused("${pick(c.english, "Discord a refusé", "Discord refused")} (${r.status}) : ${servitor.domain.clip(r.text(), 200)}")
     } catch { _ => .Later(10) }
