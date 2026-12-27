@@ -2,7 +2,7 @@ namespace servitor.store
 
 
 /// Later versions only add things, so an older program still works after a failed update.
-pub const SCHEMA_VERSION: i64 = 4
+pub const SCHEMA_VERSION: i64 = 5
 
 priv fn schema_v1() -> Vec<str> {
     [
@@ -55,6 +55,15 @@ priv fn schema_v4() -> Vec<str> {
     [
         "ALTER TABLE message ADD COLUMN not_before INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE job_run ADD COLUMN tries INTEGER NOT NULL DEFAULT 0",
+    ]
+}
+
+/// What each worker reads at each look for work.
+priv fn schema_v5() -> Vec<str> {
+    [
+        "CREATE INDEX turn_live ON turn(state) WHERE state IN ('actif', 'stop')",
+        "CREATE INDEX turn_started ON turn(started)",
+        "CREATE INDEX message_own ON message(place_id) WHERE person_id = 0",
     ]
 }
 
@@ -112,6 +121,12 @@ pub fn prepare(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Er
     if get_meta(mut db, "schema")? == "3" {
         db.transaction_immediate { mut d =>
             for sql in schema_v4() { let _ = d.exec(sql)? }
+            set_meta(mut d, "schema", "4")?
+        }?
+    }
+    if get_meta(mut db, "schema")? == "4" {
+        db.transaction_immediate { mut d =>
+            for sql in schema_v5() { let _ = d.exec(sql)? }
             set_meta(mut d, "schema", "$SCHEMA_VERSION")?
         }?
     }

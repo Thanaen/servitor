@@ -76,13 +76,19 @@ pub struct Offer {
     pub now: i64
 }
 
-priv const BUSY: str = "SELECT place_id FROM turn WHERE state IN ('actif', 'stop')"
+// The engine uses an index for `IN`, and a partial index at all, only when the query names it.
+priv const BUSY: str = "SELECT place_id FROM turn INDEXED BY turn_live WHERE state IN ('actif', 'stop')"
 
 /// Places where the bot is answering somebody. An automation or a summary running there keeps nobody waiting.
-priv const TALKING: str = "SELECT place_id FROM turn WHERE state IN ('actif', 'stop') AND job_run_id = 0 AND person_id <> 0"
+priv const TALKING: str = "SELECT place_id FROM turn INDEXED BY turn_live WHERE state IN ('actif', 'stop') AND job_run_id = 0 AND person_id <> 0"
 
 /// Places where an accepted action has not run yet. It runs before the next answer, which then tells everything at once.
 priv const GRANTED: str = "SELECT place_id FROM approval WHERE state = 'accorde'"
+
+/// Whether the bot ever wrote in a place.
+priv fn has_spoken(mut db: bsqlite.Database, place_id: i64) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    !db.query_params("SELECT 1 FROM message INDEXED BY message_own WHERE place_id = ? AND person_id = 0 LIMIT 1", [num(place_id)])?.is_empty()
+}
 
 /// Gives one piece of work, once. A place never has two conversations at a time, nor two automations.
 pub fn take_work(mut db: bsqlite.Database, o: Offer) -> Option<Work> needs { std.sys.Fs } fails { bsqlite.Error } {
@@ -121,13 +127,19 @@ pub fn take_work(mut db: bsqlite.Database, o: Offer) -> Option<Work> needs { std
             }
         }
         if o.short_quota || o.no_brain || o.no_summary { return .None }
-        let s = d.query("SELECT m.place_id FROM message m JOIN place p ON p.id = m.place_id WHERE m.id > p.summary_upto AND m.place_id NOT IN ($BUSY) AND m.place_id IN (SELECT b.place_id FROM message b WHERE b.person_id = 0) GROUP BY m.place_id HAVING count(*) > 90 LIMIT 1")?
-        if !s.is_empty() {
-            let t = start_turn(mut d, int_at(s, 0, 0), 0, 0, o.token, o.small_model, o.now)?
-            return .Some(Work.Shorten { place_id: int_at(s, 0, 0), turn: t })
+        // One place at a time: a join on `summary_upto` reads the whole table of messages.
+        let places = d.query("SELECT id, summary_upto FROM place WHERE id NOT IN ($BUSY) ORDER BY id")?
+        for i in 0..places.len() {
+            let place_id = int_at(places, i, 0)
+            let upto = int_at(places, i, 1)
+            // Without a summary, the whole history of a place where the bot only listens would be read each time.
+            if upto == 0 && !has_spoken(mut d, place_id)? { continue }
+            if d.query_params("SELECT id FROM message WHERE place_id = ? AND id > ? LIMIT 1 OFFSET 90", [num(place_id), num(upto)])?.is_empty() || !has_spoken(mut d, place_id)? { continue }
+            let t = start_turn(mut d, place_id, 0, 0, o.token, o.small_model, o.now)?
+            return .Some(Work.Shorten { place_id, turn: t })
         }
-        // Once a day per place, an hour after the talk ended.
-        let v = d.query_params("SELECT t.place_id FROM turn t WHERE t.person_id <> 0 AND t.job_run_id = 0 AND t.model <> '' AND t.started > ?1 - 86400 AND t.place_id NOT IN ($BUSY) AND t.place_id NOT IN (SELECT CAST(substr(key, 7) AS INTEGER) FROM meta WHERE key LIKE 'revue:%' AND CAST(value AS INTEGER) > ?1 - 82800) GROUP BY t.place_id HAVING max(t.started) < ?1 - 3600 LIMIT 1", [num(o.now)])?
+        // Once a day per place, an hour after the talk ended. The index on `started` needs a bare parameter, not `?1 - 86400`.
+        let v = d.query_params("SELECT t.place_id FROM turn t WHERE t.person_id <> 0 AND t.job_run_id = 0 AND t.model <> '' AND t.started > ?2 AND t.place_id NOT IN ($BUSY) AND t.place_id NOT IN (SELECT CAST(substr(key, 7) AS INTEGER) FROM meta WHERE key LIKE 'revue:%' AND CAST(value AS INTEGER) > ?1 - 82800) GROUP BY t.place_id HAVING max(t.started) < ?1 - 3600 LIMIT 1", [num(o.now), num(o.now - 86400)])?
         if v.is_empty() { return .None }
         let place_id = int_at(v, 0, 0)
         set_meta(mut d, "revue:$place_id", "${o.now}")?
