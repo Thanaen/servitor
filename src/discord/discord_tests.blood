@@ -61,6 +61,15 @@ test "a channel is found without its emoji, unless two would fit" {
     }
 }
 
+test "a good connection ends the long waits, short ones make them grow" {
+    let waits: Vec<u64> = []
+    let pause: u64 = 0
+    for _ in 0..9u64 { pause = next_pause(pause, 0); waits.push(pause) }
+    assert waits == [1, 2, 4, 8, 16, 32, 60, 60, 60]
+    assert next_pause(60, 60) == 60 && next_pause(1, 70) == 2
+    assert next_pause(60, 7200) == 1 && next_pause(1, 0) == 2
+}
+
 test "only a clear yes lets an action go" {
     assert verdict("OUI\nDemandé.").0
     assert verdict("**OUI**").0
