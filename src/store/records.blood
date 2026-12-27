@@ -45,8 +45,24 @@ priv fn start_turn(mut db: bsqlite.Database, place_id: i64, person_id: i64, run_
     db.last_insert_rowid()
 }
 
-pub fn end_turn(mut db: bsqlite.Database, id: i64, state: str, error: str, tokens_in: i64, tokens_out: i64, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
-    let _ = db.exec_params("UPDATE turn SET state = ?, error = ?, tokens_in = ?, tokens_out = ?, ended = ? WHERE id = ?", [txt(state), txt(servitor.domain.clip(error, 500)), num(tokens_in), num(tokens_out), num(now), num(id)])?
+/// Tokens of a turn, those of the cache included. The first request is counted apart: the next ones read again what this same
+/// turn just wrote, so only the first tells what came from the turn before.
+@derive(Copy, Eq, Show)
+pub struct Usage {
+    pub tokens_in: i64 = 0
+    pub tokens_out: i64 = 0
+    pub first_in: i64 = 0
+    pub first_cached: i64 = 0
+}
+
+pub fn end_turn(mut db: bsqlite.Database, id: i64, state: str, error: str, now: i64, used: Usage = Usage {}) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("UPDATE turn SET state = ?, error = ?, tokens_in = ?, tokens_out = ?, first_in = ?, first_cached = ?, ended = ? WHERE id = ?", [txt(state), txt(servitor.domain.clip(error, 500)), num(used.tokens_in), num(used.tokens_out), num(used.first_in), num(used.first_cached), num(now), num(id)])?
+}
+
+/// Share of the first request of conversations that came from the cache, in percent. `.None` when none was measured.
+pub fn cache_share(mut db: bsqlite.Database, since: i64) -> Option<i64> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let r = db.query_params("SELECT sum(first_cached) * 100 / sum(first_in) FROM turn WHERE started > ? AND $CONVERSATION AND first_in > 0 HAVING count(*) > 0", [num(since)])?
+    if r.is_empty() { .None } else { .Some(int_at(r, 0, 0)) }
 }
 
 /// Asks the running turn of a place to stop. Returns whether there was one.
@@ -76,11 +92,14 @@ pub struct Offer {
     pub now: i64
 }
 
+/// Turns that answer somebody, unlike automations, summaries and reviews.
+priv const CONVERSATION: str = "job_run_id = 0 AND person_id <> 0"
+
 // The engine uses an index for `IN`, and a partial index at all, only when the query names it.
 priv const BUSY: str = "SELECT place_id FROM turn INDEXED BY turn_live WHERE state IN ('actif', 'stop')"
 
 /// Places where the bot is answering somebody. An automation or a summary running there keeps nobody waiting.
-priv const TALKING: str = "SELECT place_id FROM turn INDEXED BY turn_live WHERE state IN ('actif', 'stop') AND job_run_id = 0 AND person_id <> 0"
+priv const TALKING: str = "SELECT place_id FROM turn INDEXED BY turn_live WHERE state IN ('actif', 'stop') AND $CONVERSATION"
 
 /// Places where an accepted action has not run yet. It runs before the next answer, which then tells everything at once.
 priv const GRANTED: str = "SELECT place_id FROM approval WHERE state = 'accorde'"
@@ -139,7 +158,7 @@ pub fn take_work(mut db: bsqlite.Database, o: Offer) -> Option<Work> needs { std
             return .Some(Work.Shorten { place_id, turn: t })
         }
         // Once a day per place, an hour after the talk ended. The index on `started` needs a bare parameter, not `?1 - 86400`.
-        let v = d.query_params("SELECT t.place_id FROM turn t WHERE t.person_id <> 0 AND t.job_run_id = 0 AND t.model <> '' AND t.started > ?2 AND t.place_id NOT IN ($BUSY) AND t.place_id NOT IN (SELECT CAST(substr(key, 7) AS INTEGER) FROM meta WHERE key LIKE 'revue:%' AND CAST(value AS INTEGER) > ?1 - 82800) GROUP BY t.place_id HAVING max(t.started) < ?1 - 3600 LIMIT 1", [num(o.now), num(o.now - 86400)])?
+        let v = d.query_params("SELECT t.place_id FROM turn t WHERE $CONVERSATION AND t.model <> '' AND t.started > ?2 AND t.place_id NOT IN ($BUSY) AND t.place_id NOT IN (SELECT CAST(substr(key, 7) AS INTEGER) FROM meta WHERE key LIKE 'revue:%' AND CAST(value AS INTEGER) > ?1 - 82800) GROUP BY t.place_id HAVING max(t.started) < ?1 - 3600 LIMIT 1", [num(o.now), num(o.now - 86400)])?
         if v.is_empty() { return .None }
         let place_id = int_at(v, 0, 0)
         set_meta(mut d, "revue:$place_id", "${o.now}")?

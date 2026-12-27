@@ -1,16 +1,12 @@
 """Plays group talks with the real model against the fake Discord, to read how the bot sounds. Root, on a machine with servitor installed."""
-import asyncio, os, sys, urllib.parse
+import asyncio, os, sys, time, urllib.parse
 WANT = sys.argv[1] if sys.argv[1:] else ""
-sys.argv=["run.py","/home/dev/servitor/dist/servitor"]
-src=open("/home/dev/servitor/tests/e2e/run.py").read().replace("asyncio.run(main())","").replace("os.path.dirname(os.path.abspath(__file__))",'"/home/dev/servitor/tests/e2e"')
-src=src.replace('HERE + ":" + os.environ["PATH"]','"/opt/servitor/claude/current:" + os.environ["PATH"]').replace('"-E", "PATH"','"-E", "PATH", "-E", "CLAUDE_CODE_OAUTH_TOKEN", "-E", "HOME", "-E", "DISABLE_AUTOUPDATER"')
-src=src.replace('{"1": "Ana", "2": "Leo"}','{"1": "Ana", "2": "Leo", "3": "Zoe"}')
-os.environ["CLAUDE_CODE_OAUTH_TOKEN"]=open("/etc/servitor/claude_token").read().strip(); os.environ["HOME"]="/tmp"; os.environ["DISABLE_AUTOUPDATER"]="1"
-exec(compile(src,"run.py","exec"))
+HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE + "/e2e")
+from run import ME, real_world
 A,L,Z="1","2","3"
 async def play(title,steps,chan="c1"):
     if WANT not in title: return
-    w=World(); out=["\n### "+title]; print=lambda *a: out.append(" ".join(map(str,a)))
+    w=real_world(HERE + "/../dist/servitor"); out=["\n### "+title]; print=lambda *a: out.append(" ".join(map(str,a)))
     try:
         await w.start(); seen=0; hs=0
         for who,text,wait in steps:
