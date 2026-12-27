@@ -105,5 +105,11 @@ test "a very long history begins at the same message for five hundred more" {
             }
         }?
         assert first == [1, 501, 501, 1001]
+        // The one being answered stays, however old, and nothing else comes back with it.
+        set_message_state(mut db, 3, TAKEN)?
+        let all = since_summary(mut db, 1, 0)?
+        assert all.len() == 502 && all[0].id == 3 && all[1].id == 1001
+        let covered = since_summary(mut db, 1, 1501)?
+        assert covered.len() == 1 && covered[0].id == 3
     }
 }

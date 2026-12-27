@@ -55,7 +55,7 @@ while True:
         if w == "cache": w, _, rest = base64.b64decode(rest).decode().partition(" ")  # an order whose addresses nobody saw
         if w == "dis": said = rest
         elif w == "systeme": said = system[:600] + " … " + system[-1190:]
-        elif w == "taille": said = json.dumps({"taille": len(text.encode()), "fin": "bavardage 799" in text})
+        elif w == "taille": said = json.dumps({"taille": len(text.encode()), "fin": "bavardage 1199" in text})
         elif w == "prefixe":  # what the cache of the API would compare: the system prompt, then each block up to the mark
             blocks = m["message"]["content"]; short = lambda s: hashlib.sha256(s.encode()).hexdigest()[:6]
             said = json.dumps({"s": short(system), "m": [i for i, b in enumerate(blocks) if "cache_control" in b], "b": [short(json.dumps(b.get("text", "image"))) for b in blocks], "e": [k for k in os.environ if "PROMPT_CACHING" in k]})

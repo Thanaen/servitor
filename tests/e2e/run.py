@@ -702,7 +702,7 @@ async def debut_garde_en_cache(w):
 async def retour_apres_une_longue_absence(w):
     # Quota épuisé pendant des jours : le premier appel attendait, le salon a continué. La requête reste bornée.
     chan = dict(channel="c1", guild="g"); await w.ask(f"<@{ME}> dis salut", **chan); await w.ask(f"<@{ME}> epuise", **chan); place = w.sql("select id from place where discord_id = 'c1'")[0][0]
-    db = sqlite3.connect(w.dir + "/db", timeout=10); db.executemany("insert into message(place_id, person_id, author, body, state, at) values(?, 7, 'Leo', ?, 'vu', 1)", [(place, f"bavardage {i} " + "x" * 300) for i in range(800)])
+    db = sqlite3.connect(w.dir + "/db", timeout=10); db.executemany("insert into message(place_id, person_id, author, body, state, at) values(?, 7, 'Leo', ?, 'vu', 1)", [(place, f"bavardage {i} " + "x" * 300) for i in range(1200)])
     db.execute("update message set body = 'taille' where state = 'attente'"); db.execute("update message set not_before = 0"); db.execute("update meta set value = '0' where key = 'quota_until'"); db.commit(); db.close()
     r = json.loads((await w.until(lambda: [x for x in w.sent if x["content"].startswith('{"taille"')], "réponse"))[0]["content"]); assert r["taille"] < 90_000 and r["fin"], r
 
