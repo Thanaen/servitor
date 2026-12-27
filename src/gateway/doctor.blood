@@ -24,7 +24,7 @@ pub fn doctor(c: Config, short: bool) -> u8 needs { http.Client, std.sys.Fs, std
     // Turn 0 does not exist, so the watcher would stop it: a real one is opened.
     let turn = servitor.store.probe_turn(mut db, wall())?
     let told = ask_model(mut db, c, bot, Question { turn, ..q }, 0)?
-    servitor.store.end_turn(mut db, turn, "fini", "", 0, 0, wall())?
+    servitor.store.end_turn(mut db, turn, "fini", "", wall())?
     checks.push(("Claude", match told.outcome { .Said(_) => "", .Stopped => "arrêté", .Failed(f) => f.why.clone() }))
     let r = use_hands(mut db, c, 0, jobj([("op", js("run")), ("place", jn(999_999)), ("command", js("echo ok")), ("secs", jn(60))]))?
     checks.push(("conteneurs", if std.text.trim(jtext(r, "out")) == "ok" { "" } else { jtext(r, "out") }))

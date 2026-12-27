@@ -22,6 +22,10 @@ pub struct Memory {
     pub author: str = ""
 }
 
+/// Trust goes from 0 to 100. The model only sees three levels.
+pub const TRUST_FAIR: i64 = 40
+pub const TRUST_HIGH: i64 = 75
+
 priv const MEM_COLS: str = "m.id, m.place_id, m.guild_id, m.person_id, m.about, m.scope, m.body, m.trust, m.source, m.state, m.updated, (SELECT p.name FROM person p WHERE p.id = m.person_id)"
 
 /// The one rule of visibility. `?1` is the place, `?2` its parent for a thread, `?3` its server.
@@ -54,10 +58,10 @@ pub fn add_memory(mut db: bsqlite.Database, m: Memory) -> i64 needs { std.sys.Fs
     }?
 }
 
-priv fn memories_by(mut db: bsqlite.Database, p: servitor.domain.Place, order: str, limit: i64) -> Vec<Memory> needs { std.sys.Fs } fails { bsqlite.Error } {
+priv fn memories_by(mut db: bsqlite.Database, p: servitor.domain.Place, order: str, limit: i64, since: i64 = 0, before: i64 = 9_999_999_999) -> Vec<Memory> needs { std.sys.Fs } fails { bsqlite.Error } {
     let args = seen_from(p)
-    args.push(num(limit))
-    memories_of(db.query_params("SELECT $MEM_COLS FROM memory m WHERE $VISIBLE ORDER BY $order LIMIT ?4", args)?)
+    args.push(num(limit)); args.push(num(since)); args.push(num(before))
+    memories_of(db.query_params("SELECT $MEM_COLS FROM memory m WHERE $VISIBLE AND m.updated >= ?5 AND m.updated < ?6 ORDER BY $order LIMIT ?4", args)?)
 }
 
 /// What a conversation may know, for a person who looks: what was born here first, then the most recent.
@@ -65,11 +69,13 @@ pub fn visible_memories(mut db: bsqlite.Database, p: servitor.domain.Place, limi
     memories_by(mut db, p, "m.scope = 'lieu' DESC, m.updated DESC, m.id DESC", limit)?
 }
 
-/// What the model always has in mind: what it learned last, then what it trusts most. Trust alone would hide
-/// every new memory behind the old ones.
-pub fn main_memories(mut db: bsqlite.Database, p: servitor.domain.Place) -> Vec<Memory> needs { std.sys.Fs } fails { bsqlite.Error } {
-    let out = memories_by(mut db, p, "m.updated DESC, m.id DESC", 30)?
-    for m in memories_by(mut db, p, "m.trust DESC, m.updated DESC", 40)? {
+/// What the model always has in mind, seventy at most: what it learned last, then what it trusts most among the others.
+/// Trust alone would hide every new memory behind the old ones. It counts by level, so that one more mark rarely
+/// changes the choice. Only those of a period, `before` left out.
+pub fn main_memories(mut db: bsqlite.Database, p: servitor.domain.Place, since: i64, before: i64) -> Vec<Memory> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let out = memories_by(mut db, p, "m.updated DESC, m.id DESC", 30, since, before)?
+    for m in memories_by(mut db, p, "(m.trust >= $TRUST_FAIR) + (m.trust >= $TRUST_HIGH) DESC, m.updated DESC, m.id DESC", 70, since, before)? {
+        if out.len() == 70 { break }
         let known = false
         for o in out { if o.id == m.id { known = true } }
         if !known { out.push(m.clone()) }
