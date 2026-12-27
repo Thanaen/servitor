@@ -1,10 +1,12 @@
-# servitor
+<h1><a href="https://servitor.thanaen.dev"><img src="brand/logo.svg" alt="servitor" width="360"></a></h1>
 
 Un bot Discord pour un petit groupe de confiance, écrit en [Blood](https://github.com/anomalyco/blood). Il discute, se souvient, lance des automatisations, lit le web, travaille dans son propre conteneur et se met à jour seul. Son cerveau est le CLI Claude, avec un abonnement.
 
 Il lui faut une machine Ubuntu 24.04, 25.10 ou Debian 13, de préférence à lui seul, avec 2 Go de mémoire au moins, 4 Go si plusieurs personnes l'utilisent en même temps.
 
 ## Installer
+
+Avec un agent comme Claude Code, colle : « Installe servitor sur mon serveur en suivant https://servitor.thanaen.dev/installer.md ». Ou à la main :
 
 1. Crée une application sur le [portail Discord](https://discord.com/developers/applications). Active « Message Content Intent » et désactive « Public Bot », pour que toi seul puisses l'inviter. Invite le bot avec les droits : voir les salons, envoyer des messages, envoyer dans les fils, créer des fils publics, joindre des fichiers, intégrer des liens, lire l'historique, ajouter des réactions.
 2. Sur la machine, décompresse l'archive d'une version, puis lance :
@@ -81,7 +83,7 @@ Une adresse que personne n'a écrite ni affichée demande un accord avant d'êtr
 
 ## Développer
 
-Le code est dans `src/`, l'installation dans `deploy/`. Les scripts de `tools/` compilent et testent dans une machine Linux depuis Windows.
+Le code est dans `src/`, l'installation dans `deploy/`, le logo dans `brand/`, le site dans `site/` (`cd site && vercel deploy --prod` le met en ligne). Les scripts de `tools/` compilent et testent dans une machine Linux depuis Windows.
 
 ```sh
 blood check --all-errors && tools/lint.sh && blood test    # le code. `tools/lint.sh --accepter` garde une remarque relue

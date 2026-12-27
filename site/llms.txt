@@ -1,0 +1,7 @@
+# Servitor
+
+> Un bot Discord pour un petit groupe de confiance, écrit en Blood. Il discute, se souvient, lance des automatisations, lit le web, travaille dans son propre conteneur et se met à jour seul. Son cerveau est le CLI Claude, avec un abonnement. Le dépôt est privé, sur invitation.
+
+## Installer
+
+- [Guide d'installation pour un agent](https://servitor.thanaen.dev/installer.md) : à suivre étape par étape. Ne demande jamais un jeton dans la conversation.
