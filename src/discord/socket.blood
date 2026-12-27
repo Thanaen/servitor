@@ -37,8 +37,13 @@ pub fn listen_discord(mut db: bsqlite.Database, c: Config, bot: Bot) needs { std
     if cut && servitor.store.get_meta(mut db, "ws_cut")? == tried { s.skip = std.num.parse_i64(tried) ?? 0 }
     servitor.store.set_meta(mut db, "ws_cut", if cut { tried } else { "" })?
     // Stopped while it read what it missed: only a new session makes it read again. Three times at most, in case a message is the cause.
+    // Edits, deletions and reactions that the old session still held are lost.
     let missed = std.num.parse_i64(servitor.store.get_meta(mut db, "ws_missed")?) ?? 0
     if missed > 0 && missed < 3 { s = Session {} }
+    if missed >= 3 {
+        log("discord: rattrapage abandonné après $missed essais")
+        servitor.store.set_meta(mut db, "ws_missed", "")?
+    }
     let pause: u64 = 1
     while true {
         let began = wall()
@@ -251,12 +256,12 @@ priv fn catch_up(mut db: bsqlite.Database, c: Config, bot: Bot, mut w: http.WsCo
             left -= 1
             let p = places[got.place]
             let why = got.why.clone()
-            let checked = bot.id.clone()
-            let welcome = true
+            let checked = ""
+            let welcome = !p.2.is_empty()
             for m in got.said {
                 beat_if_due(mut w, s, every, mut next_beat)
                 let author = jtext(m, "author.id")
-                if p.2.is_empty() && author != checked {
+                if p.2.is_empty() && author != bot.id && author != checked {
                     // No heartbeat leaves meanwhile, hence ten seconds at most.
                     match admitted(mut db, c, bot, author, 3, std.sys.Clock.now() + 10_000_000_000)? {
                         .Some(yes) => { welcome = yes }

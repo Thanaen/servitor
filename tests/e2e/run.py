@@ -255,6 +255,7 @@ async def rattrapage_auteur_inconnu(w):  # Discord does not say who is a member:
     fresh = lambda: w.set("delete from meta where key in ('ws_id', 'ws_url', 'ws_seq') or key like 'membre:%'"); log = lambda: open(w.dir + "/gateway.log").read()
     await w.say("salut", who="2", channel="c1", guild="g"); await w.ask("dis avant", who="2"); await w.ask("dis avant", who="3"); w.kill(); fresh(); w.msg("dis enfin lu", who="3"); lookups = []
     for i in range(4): w.msg(f"connu {i}", who="2")  # already seen in a server: heard anyway, and asked about once
+    w.msg("ma réponse", who=ME, channel="dm2")  # its own message is never looked up
     w.refuse_reads = lambda p: (lookups.append(p), web.Response(status=503))[1] if "/members/" in p else None
     w.up(); await w.until(lambda: "dm3 (auteur non vérifié)" in log(), "auteur non vérifié", 20); assert sorted(lookups) == ["/guilds/g/members/2"] * 3 + ["/guilds/g/members/3"] * 3 and w.sql("select count(*) from message where body like 'connu %'") == [(4,)] and not w.sql("select 1 from message where body = 'dis enfin lu'"), lookups
     w.kill(); fresh(); w.refuse_reads = None; w.up(); await w.until(lambda: [x for x in w.sent if x["content"] == "enfin lu"], "message lu à la session suivante")
@@ -266,6 +267,8 @@ async def rattrapage_interrompu(w):  # stopped while it reads what it missed: th
     w.up(); await w.until(lambda: count() == 1, "premier lieu lu"); w.kill(); w.refuse_reads = None
     w.up(); await w.until(lambda: count() == 2, "le reste après l'arrêt"); await w.until(lambda: w.sql("select value from meta where key = 'ws_missed'") == [("",)], "rattrapage fini")
     n = w.resumed; w.kill(); w.up(); await w.until(lambda: w.resumed == n + 1, "reprise ordinaire")
+    w.kill(); w.set("update meta set value = '3' where key = 'ws_missed'"); w.up()  # given up: said once, and the next absence has its three tries again
+    await w.until(lambda: w.resumed == n + 2, "reprise après abandon"); assert w.sql("select value from meta where key = 'ws_missed'") == [("",)] and "rattrapage abandonné" in open(w.dir + "/gateway.log").read()
 
 @scenario
 async def discord_en_panne(w):
