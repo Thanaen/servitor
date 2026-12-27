@@ -26,6 +26,10 @@ test "messages are answered or only kept, as the rules say" {
         // The mention is readable and the place is known.
         let m = servitor.store.message_by_discord(mut db, "3")? ?? servitor.store.Message { place_id: 0, author: "", body: "", at: 0 }
         assert m.body == "@Moka tranche : pizza ou sushi ?" && m.author == "Léa" && m.state == servitor.store.WAITING
+        // Every address of a message may be read here: in its text, and its files.
+        let _ = hear(mut db, c, ME, jparse(r#"{"id":"7b","type":0,"channel_id":"c1","guild_id":"g","content":"https://a.fr/1 et https://a.fr/2","author":{"id":"7","username":"lea"},"attachments":[{"id":"1","filename":"f.txt","url":"https://cdn.fr/f.txt"}]}"#), 10)?
+        let c1 = (servitor.store.place_by_discord(mut db, "c1")? ?? servitor.domain.Place { id: 0, kind: .Channel, discord_id: "" }).id
+        for k in ["a.fr/1", "a.fr/2", "cdn.fr/f.txt"] { assert servitor.store.has_seen_url(mut db, c1, k)? }
         // `chut` silences the thread, a mention wakes the bot.
         assert hear(mut db, c, ME, said("8", "t1", "g", "chut"), 10)? is .Hush(_)
         assert hear(mut db, c, ME, said("9", "t1", "g", "encore"), 11)? == .Nothing
