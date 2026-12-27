@@ -9,13 +9,36 @@ pub struct Bot {
     pub token: str
 }
 
-pub fn ask(c: Config, token: str, method: http.Method, path: str, body: str = "") -> Reply needs { http.Client } fails { WebFail } {
-    call(c, method, "${c.api}$path", [("authorization", "Bot $token"), ("content-type", "application/json"), ("user-agent", "DiscordBot (https://github.com/anomalyco/blood, 1)")], std.bytes.of_str(body), 8_000_000, 30)?
+pub fn ask(c: Config, token: str, method: http.Method, path: str, body: str = "", secs: u64 = 30) -> Reply needs { http.Client } fails { WebFail } {
+    call(c, method, "${c.api}$path", [("authorization", "Bot $token"), ("content-type", "application/json"), ("user-agent", "DiscordBot (https://github.com/anomalyco/blood, 1)")], std.bytes.of_str(body), 8_000_000, secs)?
 }
 
 /// Like `ask`, for calls whose failure changes nothing for the user.
 pub fn try_ask(c: Config, token: str, method: http.Method, path: str, body: str = "") -> std.json.Value needs { http.Client } {
     try { ask(c, token, method, path, body)?.json() } catch { _ => std.json.Value.Null }
+}
+
+/// Above this many seconds, Discord does not limit us: it bans us for a while.
+pub const BAN: i64 = 60
+
+/// A reading tried again while Discord limits us, fails or does not answer. Any other answer comes back at once, and so
+/// does a ban. `until` bounds the whole, tries and waits, on the monotonic clock. 0 for no bound.
+pub fn ask_again(c: Config, token: str, path: str, tries: u64, until: u64 = 0) -> Reply needs { http.Client, std.sys.Clock } fails { WebFail } {
+    let left = tries
+    let pause: i64 = 1
+    loop {
+        let now = std.sys.Clock.now()
+        let secs: u64 = if until == 0 { 30 } else if until > now { std.num.min(30, (until - now) / 1_000_000_000 + 1) } else { 1 }
+        let got = try ask(c, token, .Get, path, "", secs)
+        let wait = match got {
+            .Ok(r) => if r.status == 429 { asked_wait(r) } else if r.status >= 500 { pause } else { return r.clone() },
+            .Err(_) => pause,
+        }
+        left -= 1
+        if left == 0 || wait > BAN || (until > 0 && std.sys.Clock.now() + wait.to_u64() * 1_000_000_000 > until) { return got? }
+        std.sys.Clock.sleep(std.time.seconds(wait))
+        pause = pause * 2
+    }
 }
 
 pub fn whoami(c: Config, token: str) -> Bot needs { http.Client } fails { WebFail } {
@@ -74,14 +97,15 @@ pub fn send(c: Config, token: str, channel: str, m: servitor.store.Outgoing, hid
             call(c, .Post, "${c.api}/channels/$channel/messages", [("authorization", "Bot $token"), ("content-type", "multipart/form-data; boundary=$edge")], b, 8_000_000, 120)?
         }
         if r.ok() { return .Done(jtext(r.json(), "id")) }
-        if r.status == 429 { return .Later(std.num.max(1, int_up(r.json(), r.retry_after))) }
+        if r.status == 429 { return .Later(asked_wait(r)) }
         if r.status >= 500 || r.status == 401 { return .Later(30) }
         .Refused("${pick(c.english, "Discord a refusé", "Discord refused")} (${r.status}) : ${servitor.domain.clip(r.text(), 200)}")
     } catch { _ => .Later(10) }
 }
 
-priv fn int_up(v: std.json.Value, fallback: i64) -> i64 {
-    match jat(v, "retry_after") { .Some(x) => (x.as_f64() ?? 5.0).to_i64() + 1, .None => fallback }
+/// The seconds to wait before another try, at least one.
+pub fn asked_wait(r: Reply) -> i64 {
+    std.num.max(1, match jat(r.json(), "retry_after") { .Some(x) => (x.as_f64() ?? 5.0).to_i64() + 1, .None => r.retry_after })
 }
 
 pub fn typing(c: Config, token: str, channel: str) needs { http.Client } {

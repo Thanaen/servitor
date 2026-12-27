@@ -10,7 +10,7 @@ def hidden(order): return "cache " + base64.b64encode(order.encode()).decode()
 class World:
     def __init__(s):
         s.dir = tempfile.mkdtemp(prefix="servitor-e2e-"); s.ws = None; s.seq = 0; s.sent = []; s.hits = []; s.commands = None
-        s.next_id = 1000; s.history = {}; s.fail = []; s.identified = 0; s.resumed = 0; s.replies = []; s.procs = []; s.gw = None; s.nonces = {}; s.beats = True; s.pages = {}; s.refused = None; s.forum = []; s.patched = []; s.repo_private = True; s.closed = []; s.locked = set(); s.open = True
+        s.next_id = 1000; s.history = {}; s.fail = []; s.identified = 0; s.resumed = 0; s.replies = []; s.procs = []; s.gw = None; s.nonces = {}; s.beats = True; s.pages = {}; s.refused = None; s.forum = []; s.patched = []; s.repo_private = True; s.closed = []; s.locked = set(); s.open = True; s.refuse_reads = None; s.pulse = []; s.reading = 0; s.peak = 0
     async def start(s):
         app = web.Application(client_max_size=50_000_000); app.router.add_route("*", "/{p:.*}", s.http)
         s.runner = web.AppRunner(app); await s.runner.setup(); site = web.TCPSite(s.runner, "127.0.0.1", 0); await site.start()
@@ -59,6 +59,11 @@ mcp.concerts = https://concerts.test/mcp x-api-key:concerts lister
         assert p.startswith("/api/v10"), p
         p = p[8:]
         if not p.startswith("/interactions"): assert q.headers["authorization"] == "Bot jeton-test"
+        refuse = s.refuse_reads
+        if refuse and q.method == "GET" and (p.endswith("/messages") or "/members/" in p):
+            if p.endswith("/messages"): s.reading += 1; s.peak = max(s.peak, s.reading); await asyncio.sleep(.05); s.reading -= 1
+            r = refuse(p)
+            if r is not None: return r
         if p == "/users/@me": return web.json_response({"id": ME, "username": "moka"})
         if p == "/users/@me/guilds": return web.json_response([{"id": "g"}])
         if p == "/guilds/g/channels":
@@ -86,7 +91,7 @@ mcp.concerts = https://concerts.test/mcp x-api-key:concerts lister
         m = re.match(r"/channels/([^/]+)/messages$", p)
         if m and q.method == "GET":
             after = q.query.get("after", "0"); msgs = [x for x in s.history.get(m[1], []) if int(x["id"]) > int(after or 0)]
-            return web.json_response(list(reversed(msgs)))
+            return web.json_response(list(reversed(msgs[:int(q.query.get("limit", 50))])))
         if m and q.method == "POST":
             if s.fail: return s.fail.pop(0)()
             files = None
@@ -112,6 +117,7 @@ mcp.concerts = https://concerts.test/mcp x-api-key:concerts lister
         async for m in ws:
             if m.type != WSMsgType.TEXT: break
             d = json.loads(m.data)
+            if d["op"] == 1: s.pulse.append(time.time())
             if d["op"] == 1 and s.beats: await ws.send_json({"op": 11})
             if d["op"] in (2, 6) and s.refused is not None: s.refused += 1; await ws.close(code=4004); break
             if d["op"] == 2:
@@ -220,6 +226,46 @@ async def absence_longue(w):
     db = sqlite3.connect(w.dir + "/db"); db.execute("delete from meta where key like 'ws_%'"); db.commit(); db.close()
     w.up(); await w.until(lambda: [x for x in w.sent if x["content"] == "rattrapé"], "message rattrapé"); await asyncio.sleep(1)
     assert len([x for x in w.sent if x["content"] == "rattrapé"]) == 1
+
+@scenario
+async def rattrapage_refuse(w):  # Discord limits and fails while the bot reads what it missed: nothing is lost, and what cannot be read is said
+    places = [("dm1", "1", "")] + [(f"dm{i}", str(i), "") for i in range(3, 6)] + [(f"c{i}", "2", "g") for i in range(1, 9)] + [("perdu", "2", "g")]
+    for ch, who, g in places: await w.say("avant", who=who, channel=ch, guild=g)
+    await w.until(lambda: w.sql("select count(*) from message where body = 'avant'")[0][0] == len(places), "messages d'avant"); w.kill()
+    w.set("delete from meta where key like 'ws_%' or key like 'membre:%'")
+    for i in range(70): w.msg(f"raté {i}", who="2", channel="c1", guild="g")
+    for ch, who, g in places[:-1]: w.msg("raté", who=who, channel=ch, guild=g); w.msg("raté encore", who=who, channel=ch, guild=g)
+    want = {ch: [m["content"] for m in w.history[ch] if m["content"] != "avant"] for ch, _, _ in places[:-1]}
+    seen = {}
+    def refuse(p):  # every page and every member is refused twice, then given
+        if p == "/channels/perdu/messages": return web.json_response({"message": "Unknown Channel"}, status=404)
+        seen[p] = seen.get(p, 0) + 1
+        if seen[p] % 3 == 1: return web.json_response({"message": "You are being rate limited.", "retry_after": 0.3, "global": False}, status=429)
+        if seen[p] % 3 == 2: return web.Response(status=502)
+    w.refuse_reads = refuse; log = lambda: open(w.dir + "/gateway.log").read(); w.up(); await w.until(lambda: w.identified == 2, "retour"); w.pulse = [time.time()]
+    await w.until(lambda: "rattrapés" in log(), "rattrapage", 60); w.pulse.append(time.time())
+    assert max(b - a for a, b in zip(w.pulse, w.pulse[1:])) < 6, "plus de battement pendant le rattrapage"
+    got = {ch: [r[0] for r in w.sql(f"select body from message m join place p on p.id = m.place_id where p.discord_id = '{ch}' and person_id <> 0 and body <> 'avant' order by m.id")] for ch in want}
+    assert got == want, {ch: (len(got[ch]), len(want[ch])) for ch in want if got[ch] != want[ch]}
+    assert 1 < w.peak <= 6, w.peak
+    assert "perdu (404)" in log() and w.identified == 2 and w.resumed == 0, log()[-600:]
+
+@scenario
+async def rattrapage_auteur_inconnu(w):  # Discord does not say who is a member: the message waits for the next new session
+    fresh = lambda: w.set("delete from meta where key in ('ws_id', 'ws_url', 'ws_seq') or key like 'membre:%'"); log = lambda: open(w.dir + "/gateway.log").read()
+    await w.say("salut", who="2", channel="c1", guild="g"); await w.ask("dis avant", who="2"); await w.ask("dis avant", who="3"); w.kill(); fresh(); w.msg("dis enfin lu", who="3"); lookups = []
+    for i in range(4): w.msg(f"connu {i}", who="2")  # already seen in a server: heard anyway, and asked about once
+    w.refuse_reads = lambda p: (lookups.append(p), web.Response(status=503))[1] if "/members/" in p else None
+    w.up(); await w.until(lambda: "dm3 (auteur non vérifié)" in log(), "auteur non vérifié", 20); assert sorted(lookups) == ["/guilds/g/members/2"] * 3 + ["/guilds/g/members/3"] * 3 and w.sql("select count(*) from message where body like 'connu %'") == [(4,)] and not w.sql("select 1 from message where body = 'dis enfin lu'"), lookups
+    w.kill(); fresh(); w.refuse_reads = None; w.up(); await w.until(lambda: [x for x in w.sent if x["content"] == "enfin lu"], "message lu à la session suivante")
+
+@scenario
+async def rattrapage_interrompu(w):  # stopped while it reads what it missed: the next start reads the rest
+    await w.ask("dis avant"); await w.ask("dis avant", who="3"); w.kill(); w.set("delete from meta where key like 'ws_%'"); w.msg("raté"); w.msg("raté", who="3")
+    w.refuse_reads = lambda p: web.Response(status=503) if p == "/channels/dm3/messages" else None; count = lambda: w.sql("select count(*) from message where body = 'raté'")[0][0]
+    w.up(); await w.until(lambda: count() == 1, "premier lieu lu"); w.kill(); w.refuse_reads = None
+    w.up(); await w.until(lambda: count() == 2, "le reste après l'arrêt"); await w.until(lambda: w.sql("select value from meta where key = 'ws_missed'") == [("",)], "rattrapage fini")
+    n = w.resumed; w.kill(); w.up(); await w.until(lambda: w.resumed == n + 1, "reprise ordinaire")
 
 @scenario
 async def discord_en_panne(w):

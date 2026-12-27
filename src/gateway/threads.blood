@@ -2,7 +2,7 @@ namespace servitor.app
 
 /// A thread of the gateway. When one stops, the whole process must stop too: systemd starts it again, and the
 /// database says where to resume.
-priv fn thread(c: Config, bot: Bot, name: str, n: u64) needs { http.Client, http.HostLookup, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll, std.sys.Stdio } {
+priv fn thread(c: Config, bot: Bot, name: str, n: u64) needs { std.tasks.Tasks, http.Client, http.HostLookup, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll, std.sys.Stdio } {
     try {
         let db = servitor.store.join(c.db)?
         defer bsqlite.Database.close(move db)
