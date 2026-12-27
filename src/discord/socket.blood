@@ -28,7 +28,8 @@ priv fn wall() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_
 pub fn log(s: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(s) }
 
 /// Keeps the bot connected for ever.
-pub fn listen_discord(mut db: bsqlite.Database, c: Config, bot: Bot) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, http.Client, std.sys.Fs, std.sys.Stdio } fails { bsqlite.Error } {
+/// `bell` is rung when a worker may have something to do.
+pub fn listen_discord(mut db: bsqlite.Database, c: Config, bot: Bot, bell: std.sync.Channel<u8>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, http.Client, std.sys.Fs, std.sys.Stdio } fails { bsqlite.Error } {
     let s = Session { id: servitor.store.get_meta(mut db, "ws_id")?, seq: std.num.parse_i64(servitor.store.get_meta(mut db, "ws_seq")?) ?? 0, url: servitor.store.get_meta(mut db, "ws_url")? }
     // A resumed session keeps the events it asked for when it started.
     if servitor.store.get_meta(mut db, "ws_intents")? != "$INTENTS" { s = Session {}; servitor.store.set_meta(mut db, "ws_intents", "$INTENTS")? }
@@ -39,7 +40,7 @@ pub fn listen_discord(mut db: bsqlite.Database, c: Config, bot: Bot) needs { std
     let pause: u64 = 1
     while true {
         let began = wall()
-        let end = one_connection(mut db, c, bot, mut s)?
+        let end = one_connection(mut db, c, bot, bell, mut s)?
         match end {
             .Fatal(why) => {
                 // Only a person can fix it, and Discord blocks a bot that insists. A new token restarts the service.
@@ -67,13 +68,13 @@ priv fn hello_frame(bot: Bot, s: Session) -> str {
 
 priv fn beat_frame(s: Session) -> str { if s.seq == 0 { r#"{"op":1,"d":null}"# } else { "{\"op\":1,\"d\":${s.seq}}" } }
 
-priv fn one_connection(mut db: bsqlite.Database, c: Config, bot: Bot, mut s: Session) -> Ended needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, http.Client, std.sys.Fs, std.sys.Stdio } fails { bsqlite.Error } {
+priv fn one_connection(mut db: bsqlite.Database, c: Config, bot: Bot, bell: std.sync.Channel<u8>, mut s: Session) -> Ended needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, http.Client, std.sys.Fs, std.sys.Stdio } fails { bsqlite.Error } {
     let host = if s.url.is_empty() { c.gateway.clone() } else { std.text.replace(std.text.trim_matches(s.url, "/"), "wss://", "") }
     let dial = try http.WsConn.connect("ws://${c.proxy}/?v=10&encoding=json", [("x-upstream", host)], .None, http.WsDialConfig { allow_insecure: true, allow_private_ips: true, client: http.WsClientConfig { max_frame_bytes: 32_000_000, max_message_bytes: 32_000_000 } })
     match move dial {
         .Ok(conn) => {
             let w = conn
-            let end = try serve_socket(mut db, c, bot, mut s, mut w)
+            let end = try serve_socket(mut db, c, bot, bell, mut s, mut w)
             http.WsConn.abort(move w)
             end?
         }
@@ -81,7 +82,7 @@ priv fn one_connection(mut db: bsqlite.Database, c: Config, bot: Bot, mut s: Ses
     }
 }
 
-priv fn serve_socket(mut db: bsqlite.Database, c: Config, bot: Bot, mut s: Session, mut w: http.WsConn) -> Ended needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.Client, std.sys.Fs, std.sys.Stdio } fails { bsqlite.Error } {
+priv fn serve_socket(mut db: bsqlite.Database, c: Config, bot: Bot, bell: std.sync.Channel<u8>, mut s: Session, mut w: http.WsConn) -> Ended needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.Client, std.sys.Fs, std.sys.Stdio } fails { bsqlite.Error } {
     let every: u64 = 41_000_000_000
     let next_beat = std.sys.Clock.now() + 30_000_000_000
     let started = false
@@ -144,6 +145,7 @@ priv fn serve_socket(mut db: bsqlite.Database, c: Config, bot: Bot, mut s: Sessi
         // Written after the event is stored: a crash in between replays it, and storing twice is harmless.
         s.seq = jint(v, "s")
         servitor.store.set_meta(mut db, "ws_seq", "${s.seq}")?
+        if kind == "MESSAGE_CREATE" || kind == "INTERACTION_CREATE" { ring(bell) }
         if kind == "READY" || kind == "RESUMED" {
             log("discord: $kind")
             servitor.store.set_meta(mut db, "discord_ok", "${wall()}")?

@@ -2,14 +2,14 @@ namespace servitor.app
 
 /// A thread of the gateway. When one stops, the whole process must stop too: systemd starts it again, and the
 /// database says where to resume.
-priv fn thread(c: Config, bot: Bot, name: str, n: u64) needs { http.Client, http.HostLookup, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll, std.sys.Stdio } {
+priv fn thread(c: Config, bot: Bot, bells: Bells, name: str, n: u64) needs { http.Client, http.HostLookup, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll, std.sys.Stdio } {
     try {
         let db = servitor.store.join(c.db)?
         defer bsqlite.Database.close(move db)
-        if name == "travail" { work_loop(mut db, c, bot, n == 0)? }
+        if name == "travail" { work_loop(mut db, c, bot, bells, n == 0)? }
         if name == "horloge" { clock_loop(mut db, c, bot)? }
-        if name == "envoi" { send_loop(mut db, c, bot, n)? }
-        if name == "discord" { listen_discord(mut db, c, bot)? }
+        if name == "envoi" { send_loop(mut db, c, bot, n, bells.out[n])? }
+        if name == "discord" { listen_discord(mut db, c, bot, bells.work)? }
     } catch { e => log("base de données : $e") }
     log("le fil « $name » s'est arrêté")
     assert false

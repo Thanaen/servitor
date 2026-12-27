@@ -143,11 +143,11 @@ priv fn daily(mut db: bsqlite.Database, c: Config, bot: Bot, now: i64) needs { h
 pub const SENDERS: u64 = 4
 
 /// Sends the outbox, one message at a time and in order for each place. A place always belongs to the same thread.
-pub fn send_loop(mut db: bsqlite.Database, c: Config, bot: Bot, n: u64) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bsqlite.Error } {
+pub fn send_loop(mut db: bsqlite.Database, c: Config, bot: Bot, n: u64, bell: std.sync.Channel<u8>) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bsqlite.Error } {
     while true {
         let seen = servitor.store.stamp(c.db)
         match servitor.store.next_outgoing(mut db, wall(), n.to_i64(), SENDERS.to_i64())? {
-            .None => rest(c.db, seen, 1000),
+            .None => rest(c.db, seen, 1000, bell),
             .Some(m) => {
                 let to = match servitor.store.place(mut db, m.place_id)? { .Some(p) => p.discord_id, .None => "" }
                 let hide = false
