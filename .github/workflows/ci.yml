@@ -9,14 +9,7 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
-      - name: Blood, à la version fixée par package.blood
-        run: |
-          v=$(sed -nE 's/.*toolchain: "([^"]+)".*/\1/p' package.blood)
-          curl --retry 5 --retry-delay 5 -fsSLO "https://github.com/anomalyco/blood/raw/v$v/tools/install/install.sh"
-          sh install.sh; echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-          BLOOD_TOOLCHAIN=local "$HOME/.blood/bin/blood" toolchain install "$v"; echo "BLOOD_TOOLCHAIN=$v" >> "$GITHUB_ENV"
-      - run: sudo apt-get update -qq && sudo apt-get install -y -qq python3-aiohttp socat haproxy squid-openssl minisign clang lld shellcheck
-      - run: blood pkg fetch
+      - uses: ./.github/actions/blood
       - run: blood check --all-errors
       - run: tools/lint.sh
       - run: blood test
