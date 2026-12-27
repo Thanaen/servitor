@@ -97,7 +97,7 @@ sudo tests/securite.sh                    # isolation, sur une machine installé
 sudo tests/majs.sh                        # mises à jour, retour arrière, restauration
 ```
 
-Pour publier : change `VERSION` dans `src/discord/commands.blood` et `version` dans `package.blood` par une PR, puis lance `tools/release.sh` depuis `main` à jour. Il publie seulement quand la CI est verte sur ce commit.
+Chaque nuit, si `main` a changé et que sa CI est verte, GitHub publie une version, que les machines installent vers 5 h. Son numéro est `majeur.mineur` de `package.blood`, puis le nombre de commits : seul un changement de `majeur.mineur` se fait à la main, par une PR. Pour publier tout de suite : `gh workflow run release.yml`.
 
 Un problème ou une idée ? [Ouvre une issue](https://github.com/Thanaen/servitor/issues/new/choose). Les PR sont réservées aux collaborateurs : voir [CONTRIBUTING.md](CONTRIBUTING.md). Une faille se signale en privé : voir [SECURITY.md](SECURITY.md).
 

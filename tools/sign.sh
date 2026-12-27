@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Signe l'annonce de version de dist/. La clé privée ne quitte pas la machine qui signe.
+# Signe l'annonce de version de dist/. release.yml l'appelle avec la clé de l'environnement « release ».
 # Usage : tools/sign.sh <clé privée minisign>
 set -euo pipefail
 cd "$(dirname "$0")/.."; read -r v _ < dist/derniere
