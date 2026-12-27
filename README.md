@@ -95,3 +95,7 @@ sudo tests/majs.sh                        # mises à jour, retour arrière, rest
 ```
 
 Pour publier : change `VERSION` dans `src/discord/commands.blood` et `version` dans `package.blood`, puis lance `tools/release.sh`. Il publie seulement quand la CI est verte sur ce commit.
+
+## Licence
+
+[MIT](LICENSE). Les polices du site, Anton et Martian Mono, sont sous licence OFL : leurs textes sont dans `site/assets/`.
