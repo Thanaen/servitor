@@ -37,12 +37,13 @@ test "broken html never traps" (seed: u64, mut t: std.Tape) {
     assert p.text.len() <= s.len() * 8 + 8
 }
 
-test "a title without an end hides nothing" {
+test "a title without an end hides no text" {
     let b = WebUrl.parse("https://site.fr/")?
     let p = read_html("<title>un</title>a<TITLE>b<p>c<title>d</p>", b)
     assert p.title == "" && p.text == "ab\ncd"
-    // The last one that ends gives the title, whatever comes after `</title` in upper case.
+    // A title runs to the first `</title`, in any case, even over another `<title>`.
     assert read_html("<title>un<title>deux</TITLE>a", b).title == "un<title>deux"
+    assert read_html("<title>un</title><title>deux</title>", b).title == "deux"
 }
 
 test "a page full of open titles is read once" {
