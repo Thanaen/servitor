@@ -2,7 +2,7 @@
 """Fake `claude`: same stream-json protocol, no model. It obeys orders written in the last message:
   dis X | outil NOM {json} | lent N | panne X | deconnecte
 Several orders are separated by « ;; ». The relay to the tools is the real one."""
-import base64, json, os, re, subprocess, sys, threading, time, queue
+import base64, hashlib, json, os, re, subprocess, sys, threading, time, queue
 a = sys.argv[1:]
 def arg(n): return a[a.index(n) + 1] if n in a else None
 def out(o): print(json.dumps(o), flush=True)
@@ -26,6 +26,8 @@ if mcp:
     rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}})
     mcp.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n'); mcp.stdin.flush()
     tools = ["WebSearch"] + ["mcp__servitor__" + t["name"] for t in rpc("tools/list", {})["tools"]]
+def known(text): return "\n".join(re.findall(r"<souvenirs(?:_du_jour)?>\n.*?</souvenirs(?:_du_jour)?>", text, re.S))
+USAGE = {"input_tokens": 10, "cache_read_input_tokens": 80, "cache_creation_input_tokens": 10, "output_tokens": 5}
 stopped = False
 while True:
     m = lines.get()
@@ -53,9 +55,16 @@ while True:
         if w == "cache": w, _, rest = base64.b64decode(rest).decode().partition(" ")  # an order whose addresses nobody saw
         if w == "dis": said = rest
         elif w == "systeme": said = system[:600] + " … " + system[-1190:]
+        elif w == "taille": said = json.dumps({"taille": len(text.encode()), "fin": "bavardage 1199" in text})
+        elif w == "prefixe":  # what the cache of the API would compare: the system prompt, then each block up to the mark
+            blocks = m["message"]["content"]; short = lambda s: hashlib.sha256(s.encode()).hexdigest()[:6]
+            said = json.dumps({"s": short(system), "m": [i for i, b in enumerate(blocks) if "cache_control" in b], "b": [short(json.dumps(b.get("text", "image"))) for b in blocks], "e": [k for k in os.environ if "PROMPT_CACHING" in k]})
+        elif w == "refuse_marque" and any("cache_control" in b for b in m["message"]["content"]):
+            out({"type": "result", "subtype": "success", "is_error": True, "result": "API Error: 400 A maximum of 4 blocks with cache_control may be provided. Found 5."}); sys.exit(1)
         elif w == "contexte": said = text[-1800:]
         elif w == "images": said = f"{images} image(s)"
         elif w == "consignes": said = system
+        elif w == "souvenirs": said = known(text) or "aucun souvenir"
         elif w == "lent":
             end = time.time() + float(rest)
             while time.time() < end and not stopped:
@@ -83,4 +92,5 @@ while True:
         elif w == "epuise":
             out({"type": "result", "subtype": "success", "is_error": True, "result": "You've hit your limit · resets 5pm"}); sys.exit(1)
         else: said = "compris : " + o
-    out({"type": "result", "subtype": "success", "is_error": stopped, "result": said, "usage": {"input_tokens": 10, "output_tokens": 5}})
+    out({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": said}], "usage": USAGE}})
+    out({"type": "result", "subtype": "success", "is_error": stopped, "result": said, "usage": USAGE})
