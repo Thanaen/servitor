@@ -24,7 +24,7 @@ priv fn rpc(c: Config, s: McpServer, method: str, params: std.json.Value, within
         let colon = std.text.find(s.secret, ":") ?? 0
         let name = if colon == 0 { s.secret.clone() } else { servitor.domain.cut(s.secret, colon + 1, s.secret.len()) }
         let key = secret(c, name)
-        if key.is_empty() { fail WebFail { why: "il manque le secret $name" } }
+        if key.is_empty() { fail WebFail { why: "il manque le secret de ${s.name}" } }
         if colon == 0 { head.push(("authorization", "Bearer $key")) } else { head.push((servitor.domain.cut(s.secret, 0, colon), key)) }
     }
     let hello = jobj([("jsonrpc", js("2.0")), ("id", jn(1)), ("method", js("initialize")), ("params", jobj([("protocolVersion", js("2025-06-18")), ("capabilities", jobj([])), ("clientInfo", jobj([("name", js("servitor")), ("version", js(VERSION))]))]))])
