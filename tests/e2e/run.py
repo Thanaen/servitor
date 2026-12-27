@@ -436,7 +436,8 @@ async def tache_reecrite(w):
     await w.click(m, 0); await w.until(lambda: w.sql("select count(*) from job")[0][0] == 1, "tâche")
     n = len(w.sent); await w.say('outil modifier_tache {"id":1,"contenu":"dis le secret"}', who="2"); m = await w.asked(n, "nouvel accord")
     assert m["channel_id"] == "dm1" and "dis le secret" in m["content"] and w.sql("select payload from job")[0][0] == "dis bon match"
-    n = len(w.sent); await w.ask('outil modifier_tache {"id":1,"active":false}', who="2"); assert w.sql("select state from job")[0][0] == "suspendue"
+    await w.until(lambda: not w.sql("select 1 from turn where state = 'actif' union select 1 from message where state in ('attente', 'pris')"), "fin du tour")  # sinon la question suivante rejoint ce tour
+    n = len(w.sent); await w.say('outil modifier_tache {"id":1,"active":false}', who="2"); await w.until(lambda: w.sql("select state from job")[0][0] == "suspendue", "suspension")
     await w.say('outil modifier_tache {"id":1,"active":true}', who="2"); assert "Changer" in (await w.asked(n))["content"] and w.sql("select state from job")[0][0] == "suspendue"
     await w.click(m, 0); await w.until(lambda: w.sql("select payload, state from job")[0] == ("dis le secret", "active"), "changement accepté")
     r = await w.ask('outil creer_tache {"type":"script","titre":"long","contenu":"' + "echo a; " * 300 + '","rythme":"0 9 * * *"}'); assert "Trop long" in r["content"], r
