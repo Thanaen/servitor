@@ -40,7 +40,7 @@ priv fn meta_time(mut db: bsqlite.Database, key: str) -> i64 needs { std.sys.Fs 
 priv fn do_work(mut db: bsqlite.Database, c: Config, bot: Bot, w: servitor.store.Work) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
     let turn_id = match w { .Talk { turn, .. } => turn, .Task { turn, .. } => turn, .Granted { turn, .. } => turn, .Shorten { turn, .. } => turn, .Review { turn, .. } => turn }
     let turn = match servitor.store.turn(mut db, turn_id)? { .Some(t) => t, .None => return }
-    let t = match context_of(mut db, turn)? { .Some(x) => x, .None => { servitor.store.end_turn(mut db, turn_id, "echec", "lieu inconnu", 0, 0, wall())?; return } }
+    let t = match context_of(mut db, turn)? { .Some(x) => x, .None => { servitor.store.end_turn(mut db, turn_id, "echec", "lieu inconnu", wall())?; return } }
     match w {
         .Talk { .. } => talk(mut db, c, bot, turn, t)?,
         .Task { run_id, job, .. } => run_task(mut db, c, bot, turn, t, run_id, job)?,
@@ -58,10 +58,22 @@ priv fn say(mut db: bsqlite.Database, place_id: i64, text: str, reply_to: str, k
     }
 }
 
-priv fn talk(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.store.Turn, t: Ctx) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
-    let q = Question { turn: turn.id, token: turn.token.clone(), model: c.model.clone(), system: system_prompt(mut db, c, t)?, content: talk_content(mut db, c, bot, t, wall())?, place_id: t.place.id, person_id: t.person.id, channel: if servitor.store.is_called(mut db, t.place.id)? { t.place.discord_id.clone() } else { "" } }
-    let began = wall()
+/// Asks for the answer of a conversation. The cache mark is a gain, never a condition: refused, it is left out for six hours.
+priv fn answer(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.store.Turn, t: Ctx) -> Told needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
+    let (content, stable) = talk_content(mut db, c, bot, t, wall())?
+    let q = Question { turn: turn.id, token: turn.token.clone(), model: c.model.clone(), system: system_prompt(mut db, c, t)?, content, stable: if meta_time(mut db, "mark_refused_until")? > wall() { 0 } else { stable }, place_id: t.place.id, person_id: t.person.id, channel: if servitor.store.is_called(mut db, t.place.id)? { t.place.discord_id.clone() } else { "" } }
     let told = ask_model(mut db, c, bot, q, t.place.id)?
+    if q.stable == 0 || !mark_refused(told.outcome) { return told }
+    servitor.store.set_meta(mut db, "mark_refused_until", "${wall() + 6 * 3600}")?
+    match told.outcome { .Failed(f) => report(mut db, c, bot, pick(c.english, "Claude refuse ma marque de cache", "Claude refuses my cache mark"), f.why, false)?, _ => {} }
+    // Written again: a message that came during the first try is one of those to answer.
+    let (again, _) = talk_content(mut db, c, bot, t, wall())?
+    ask_model(mut db, c, bot, Question { content: again, stable: 0, ..q.clone() }, t.place.id)?
+}
+
+priv fn talk(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.store.Turn, t: Ctx) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
+    let began = wall()
+    let told = answer(mut db, c, bot, turn, t)?
     let silent = servitor.store.called(mut db, turn.id, "rien_a_dire", told.since)?
     let theirs = servitor.store.last_message_of(mut db, t.place.id, t.person.id)?
     // People quote a message only when something came in between, or when they answer late.
@@ -83,7 +95,7 @@ priv fn talk(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.store
             } else { let why = put_off(mut d, c, t.place.id, f, wall() - began)?; if !why.is_empty() { servitor.store.enqueue(mut d, servitor.store.Outgoing { place_id: t.place.id, body: why, reply_to: last, nonce: "t${turn.id}-e", remember: false }, wall())? } }
         }
         servitor.store.close_taken(mut d, t.place.id)?
-        servitor.store.end_turn(mut d, turn.id, state, error, told.tokens_in, told.tokens_out, wall())?
+        servitor.store.end_turn(mut d, turn.id, state, error, wall(), told.used)?
     }?
 }
 
@@ -173,10 +185,10 @@ priv fn run_task(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.s
         .Stopped => end_task(mut db, c, turn, run_id, j, "arretee", pick(c.english, "arrêtée par quelqu'un", "stopped by someone"), told)?,
         .Failed(f) => {
             // Claude is away: the run waits instead of failing.
-            if f.kind != .Broken { servitor.store.wait_again(mut db, run_id, if f.kind == .NoQuota { meta_time(mut db, "quota_until")? } else { wall() + 60 })?; servitor.store.end_turn(mut db, turn.id, "echec", error, told.tokens_in, told.tokens_out, wall())?; return }
+            if f.kind != .Broken { servitor.store.wait_again(mut db, run_id, if f.kind == .NoQuota { meta_time(mut db, "quota_until")? } else { wall() + 60 })?; servitor.store.end_turn(mut db, turn.id, "echec", error, wall(), told.used)?; return }
             // One more chance ten minutes later. The trace of what was done is in the context of the next try.
             // A frequent job simply waits for its next date, and its failures count.
-            if (j.cron.is_empty() || j.next_at > wall() + 1200) && servitor.store.retry_run(mut db, run_id, wall() + 600)? { servitor.store.end_turn(mut db, turn.id, "echec", error, told.tokens_in, told.tokens_out, wall())?; return }
+            if (j.cron.is_empty() || j.next_at > wall() + 1200) && servitor.store.retry_run(mut db, run_id, wall() + 600)? { servitor.store.end_turn(mut db, turn.id, "echec", error, wall(), told.used)?; return }
             end_task(mut db, c, turn, run_id, j, "echec", error, told)?
         }
     }
@@ -184,7 +196,7 @@ priv fn run_task(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.s
 
 priv fn end_task(mut db: bsqlite.Database, c: Config, turn: servitor.store.Turn, run_id: i64, j: servitor.store.Job, state: str, detail: str, told: Told) needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
     if !state.is_empty() { let _ = close_run(mut db, run_id, j, state, detail, c.english)? }
-    servitor.store.end_turn(mut db, turn.id, if state == "echec" { "echec" } else { "fini" }, detail, told.tokens_in, told.tokens_out, wall())?
+    servitor.store.end_turn(mut db, turn.id, if state == "echec" { "echec" } else { "fini" }, detail, wall(), told.used)?
 }
 
 /// Ends a run and tells its author when it was suspended after three failures, or when a one-shot failed.
@@ -207,14 +219,14 @@ priv fn run_granted(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servito
         servitor.store.wake(mut db, a, "Accord donné pour « ${a.action} » (${servitor.domain.clip(a.summary, 300)}). Résultat : ${out.text}\n${if out.ok { "Continue ce que tu avais commencé, ou dis en une phrase que c'est fait." } else { "Ça n'a pas marché : dis-le simplement, et essaie autrement si tu peux." }}", wall())?
     }
     servitor.store.close_approval(mut db, a.id, if out.ok { "fait" } else { "echec" })?
-    servitor.store.end_turn(mut db, turn.id, "fini", "", 0, 0, wall())?
+    servitor.store.end_turn(mut db, turn.id, "fini", "", wall())?
 }
 
 /// Folds the older messages of a place into its summary. The last forty stay word for word.
 priv fn shorten(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.store.Turn, t: Ctx) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
     let (old, upto) = servitor.store.summary(mut db, t.place.id)?
     let all = servitor.store.oldest(mut db, t.place.id, upto, 400)?
-    if all.len() <= 40 { servitor.store.end_turn(mut db, turn.id, "fini", "", 0, 0, wall())?; return }
+    if all.len() <= 40 { servitor.store.end_turn(mut db, turn.id, "fini", "", wall())?; return }
     let tz = servitor.agenda.zone_or_utc(c.tz)
     let text: str = ""
     let last = upto
@@ -232,7 +244,7 @@ priv fn shorten(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.st
         _ => {}
     }
     if !done { servitor.store.set_meta(mut db, "summary_after", "${wall() + 1800}")? }
-    servitor.store.end_turn(mut db, turn.id, "fini", "", told.tokens_in, told.tokens_out, wall())?
+    servitor.store.end_turn(mut db, turn.id, "fini", "", wall(), told.used)?
 }
 
 priv const REVIEW: str = """
@@ -263,7 +275,7 @@ priv fn review(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.sto
         .Said(s) => for p in problems(s) { report(mut db, c, bot, p.0, "${p.1}\n\n${pick(c.english, "Trouvé par ma relecture du jour.", "Found by my daily review.")}", false)? },
         _ => {}
     }
-    servitor.store.end_turn(mut db, turn.id, "fini", "", told.tokens_in, told.tokens_out, wall())?
+    servitor.store.end_turn(mut db, turn.id, "fini", "", wall(), told.used)?
 }
 
 /// The lines `title | detail` of a review, three at most.
