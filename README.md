@@ -85,18 +85,21 @@ Une adresse que personne n'a écrite ni affichée demande un accord avant d'êtr
 
 ## Développer
 
-Le code est dans `src/`, l'installation dans `deploy/`, le logo dans `brand/`, le site dans `site/` (`cd site && vercel deploy --prod` le met en ligne). Les scripts de `tools/` compilent et testent dans une machine Linux depuis Windows.
+Le code est dans `src/`, l'installation dans `deploy/`, le logo dans `brand/`, le site dans `site/` (Vercel le met en ligne quand un commit de `main` y touche). Les scripts de `tools/` compilent et testent dans une machine Linux depuis Windows.
 
 ```sh
 blood check --all-errors && tools/lint.sh && blood test    # le code. `tools/lint.sh --accepter` garde une remarque relue
 tools/pack.sh                             # l'archive d'une version, dans dist/
 python3 tests/e2e/run.py dist/servitor    # scénarios avec un faux Discord et un faux Claude
+sudo python3 tests/cache.py               # sur une machine installée : ce que le cache de Claude relit à chaque tour
 tests/juge.py <hôte ssh>                  # le vrai juge face à des cas étiquetés, sur une machine installée
 sudo tests/securite.sh                    # isolation, sur une machine installée
 sudo tests/majs.sh                        # mises à jour, retour arrière, restauration
 ```
 
-Pour publier : change `VERSION` dans `src/discord/commands.blood` et `version` dans `package.blood` par une PR, puis lance `tools/release.sh` depuis `main` à jour. Il publie seulement quand la CI est verte sur ce commit.
+Chaque nuit, si `main` a changé et que sa CI est verte, GitHub publie une version, que les machines installent vers 5 h. Son numéro est `majeur.mineur` de `package.blood`, puis le nombre de commits : seul un changement de `majeur.mineur` se fait à la main, par une PR. Pour publier tout de suite : `gh workflow run release.yml`.
+
+La clé qui signe les versions est dans l'environnement GitHub `release`, que seuls les workflows de `main` lisent. C'est un choix assumé : qui fait entrer du code dans `main` peut installer ce qu'il veut sur les machines, et lire cette clé. Ce qui protège les machines, ce sont donc les règles de `main` : une PR, une CI verte et une approbation. La signature protège du reste : une version ou un fichier remplacés sans passer par `main`. Si la clé fuit, retire le secret `MINISIGN_KEY`, puis mets une nouvelle clé publique dans `deploy/update.pub` et, à la main, dans `/etc/servitor/update.pub` sur chaque machine.
 
 Un problème ou une idée ? [Ouvre une issue](https://github.com/Thanaen/servitor/issues/new/choose). Les PR sont réservées aux collaborateurs : voir [CONTRIBUTING.md](CONTRIBUTING.md). Une faille se signale en privé : voir [SECURITY.md](SECURITY.md).
 

@@ -83,8 +83,9 @@ pub fn is_member(mut db: bsqlite.Database, person_id: i64) -> bool needs { std.s
     !db.query_params("SELECT 1 FROM member JOIN place ON place.id = member.place_id WHERE member.person_id = ? AND place.guild_id <> '' LIMIT 1", [num(person_id)])?.is_empty()
 }
 
+/// The hundred who wrote here last, in the same order whoever speaks.
 pub fn members(mut db: bsqlite.Database, place_id: i64) -> Vec<servitor.domain.Person> needs { std.sys.Fs } fails { bsqlite.Error } {
-    let r = db.query_params("SELECT p.id, p.discord_id, p.name, p.tz, p.is_bot FROM member m JOIN person p ON p.id = m.person_id WHERE m.place_id = ? ORDER BY m.last_seen DESC LIMIT 40", [num(place_id)])?
+    let r = db.query_params("SELECT p.id, p.discord_id, p.name, p.tz, p.is_bot FROM person p WHERE p.id IN (SELECT person_id FROM member WHERE place_id = ? ORDER BY last_seen DESC LIMIT 100) ORDER BY p.id", [num(place_id)])?
     let out: Vec<servitor.domain.Person> = []
     for i in 0..r.len() { out.push(person_at(r, i)) }
     out
