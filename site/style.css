@@ -20,7 +20,8 @@ strong, b { color: var(--bone); font-weight: 600; }
 code { font: inherit; color: var(--bone); }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
-.hero { display: grid; grid-template-columns: minmax(0, 1fr) 512px; align-items: center; min-height: min(100svh, 820px); padding-block: 48px; }
+.hero { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) 512px; align-items: center; min-height: min(100svh, 820px); padding-block: 48px; }
+.lang { position: absolute; top: 24px; right: 0; z-index: 1; padding: 8px 0; font-size: 13px; }
 .hero h1 { line-height: 0; }
 .hero h1 img { width: min(470px, 100%); height: auto; }
 .pitch { margin-top: 40px; font-size: 19px; line-height: 1.85; color: var(--bone); max-width: 32em; }

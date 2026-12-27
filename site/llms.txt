@@ -5,3 +5,4 @@
 ## Installer
 
 - [Guide d'installation pour un agent](https://servitor.thanaen.dev/installer.md) : à suivre étape par étape. Ne demande jamais un jeton dans la conversation.
+- [Install guide in English](https://servitor.thanaen.dev/en/install.md)

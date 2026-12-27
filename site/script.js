@@ -2,16 +2,17 @@ const status = document.querySelector('[role=status]')
 
 for (const button of document.querySelectorAll('[data-copy]')) {
   const source = document.getElementById(button.dataset.copy)
+  const label = button.textContent
   let timer
   const say = (text) => {
     button.textContent = status.textContent = text
     clearTimeout(timer)
-    timer = setTimeout(() => { button.textContent = 'copier'; status.textContent = '' }, 2000)
+    timer = setTimeout(() => { button.textContent = label; status.textContent = '' }, 2000)
   }
   button.addEventListener('click', async () => {
     try {
       await navigator.clipboard.writeText(source.textContent)
-      say('copié')
+      say(button.dataset.done)
     } catch {
       getSelection().selectAllChildren(source)
       say('Ctrl+C')

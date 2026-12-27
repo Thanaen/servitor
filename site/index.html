@@ -7,6 +7,8 @@
 <meta name="description" content="Il discute, se souvient, travaille dans son conteneur et se met à jour seul. À installer sur ton serveur.">
 <meta name="theme-color" content="#090909">
 <link rel="canonical" href="https://servitor.thanaen.dev/">
+<link rel="alternate" hreflang="fr" href="https://servitor.thanaen.dev/">
+<link rel="alternate" hreflang="en" href="https://servitor.thanaen.dev/en">
 <meta property="og:type" content="website">
 <meta property="og:locale" content="fr_FR">
 <meta property="og:url" content="https://servitor.thanaen.dev/">
@@ -27,12 +29,13 @@
 <body>
 <main>
   <header class="hero">
+    <a class="lang" href="/en" hreflang="en" lang="en">English</a>
     <div class="intro">
       <h1><img src="/assets/logo.svg" alt="Servitor" width="575" height="207"></h1>
       <p class="pitch">un bot Discord pour un petit groupe de confiance. il <mark>discute</mark>, se <mark>souvient</mark>, <mark>travaille</mark> dans son conteneur et se met à jour <mark>seul</mark>.</p>
       <div class="copy">
         <p id="prompt">Installe servitor sur mon serveur en suivant <span>https://servitor.thanaen.dev<wbr>/installer.md</span></p>
-        <button type="button" data-copy="prompt">copier</button>
+        <button type="button" data-copy="prompt" data-done="copié">copier</button>
       </div>
       <p class="note">Colle ça dans Claude Code ou Codex.</p>
     </div>
@@ -111,7 +114,7 @@ sudo servitor-secret discord_token
 
 sudo systemctl start servitor-gateway
 sudo servitor-doctor</pre>
-      <button type="button" data-copy="commands">copier</button>
+      <button type="button" data-copy="commands" data-done="copié">copier</button>
     </div>
     <p class="note">Chaque étape en détail, avec la vérification de la signature : <a href="/installer.md">installer.md</a></p>
   </section>
