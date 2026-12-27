@@ -151,7 +151,7 @@ pub fn hear(mut db: bsqlite.Database, c: Config, me: str, d: std.json.Value, now
     // A message found after a long absence is context, not a question still waiting.
     let sent = try { std.time.parse_rfc3339(jtext(d, "timestamp"))?.ns / 1_000_000_000 } catch { _ => now }
     let answer = (choice == .Reply || choice == .MayReply) && now - sent < 12 * 3600
-    let is_order = answer && (order == "stop" || order == "chut")
+    let is_order = answer && (order == "stop" || order == "chut" || order == "hush")
     let added = servitor.store.add_message(mut db, servitor.store.Message {
         place_id: p.id, person_id, discord_id: jtext(d, "id"), author: name, body: std.text.trim("$body${forwarded(d)}"), files: files_json(d), reply_to: if jint(d, "message_reference.type") == 1 { "" } else { jtext(d, "message_reference.message_id") },
         state: if answer && !is_order { servitor.store.WAITING } else { servitor.store.SEEN }, called: choice == .Reply, at: now,

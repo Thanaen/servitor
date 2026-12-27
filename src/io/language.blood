@@ -1,0 +1,11 @@
+namespace servitor.app
+
+/// The text in the language of the reader. What only the model reads stays in French.
+pub fn pick(english: bool, fr: str, en: str) -> str { if english { en.clone() } else { fr.clone() } }
+
+/// Whether somebody reads English, from the language of their Discord. Any other language gets the one of the bot.
+pub fn reads_english(locale: str, english: bool) -> bool {
+    if locale.starts_with("en") { return true }
+    if locale == "fr" { return false }
+    english
+}

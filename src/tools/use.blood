@@ -80,6 +80,10 @@ pub fn note_refusal(mut db: bsqlite.Database, a: servitor.store.Approval, what: 
 /// The longest request that fits in one Discord message with its title and its answer.
 priv const MAX_ASK: u64 = 1650
 
+/// How a request for consent starts.
+priv const ASKED: str = "**Accord demandé**"
+priv const ASKED_EN: str = "**Approval needed**"
+
 /// Stops a call until it is accepted.
 priv fn ask_first(name: str, args: std.json.Value, by_owner: bool, summary: str, may_judge: bool, quiet: bool = false) -> Out {
     Out { ok: true, text: "", ask: .Some(Ask { action: name.clone(), args: args.encode(), by_owner, summary: summary.clone(), may_judge, quiet }) }
@@ -87,21 +91,21 @@ priv fn ask_first(name: str, args: std.json.Value, by_owner: bool, summary: str,
 
 /// Shows a call to the person who must accept it. What will run is stored now, word for word, and shown whole or not at all.
 priv fn ask_person(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, x: Ask, why: str) -> Out needs { std.sys.Fs, std.sys.Clock, http.Client } fails { bsqlite.Error } {
-    let summary = if why.is_empty() { x.summary.clone() } else { "${x.summary}\n-# Vérification automatique : ${std.text.replace(why, "`", "'")}" }
+    let summary = if why.is_empty() { x.summary.clone() } else { "${x.summary}\n-# ${pick(c.english, "Vérification automatique :", "Automatic check:")} ${std.text.replace(why, "`", "'")}" }
     let by_owner = x.by_owner
     let size = servitor.domain.char_count(summary)
     if size > MAX_ASK { return no("Trop long pour être montré en entier à la personne qui doit l'accepter : $size caractères, $MAX_ASK au plus. Raccourcis.") }
     let a = servitor.store.Approval { place_id: t.place.id, person_id: t.person.id, by_owner, action: x.action.clone(), args: x.args.clone(), summary: summary.clone(), expires: wall() + 86400 }
     let (id, fresh) = servitor.store.ask_approval(mut db, a, wall())?
     if fresh {
-        let choices: Vec<(str, str, i64)> = [("Accepter", "a:$id:1", 3)]
-        if !lasting(a).is_empty() { choices.push(("Toujours ici", "a:$id:2", 2)) }
-        choices.push(("Refuser", "a:$id:0", 4))
+        let choices: Vec<(str, str, i64)> = [(pick(c.english, "Accepter", "Accept"), "a:$id:1", 3)]
+        if !lasting(a).is_empty() { choices.push((pick(c.english, "Toujours ici", "Always here"), "a:$id:2", 2)) }
+        choices.push((pick(c.english, "Refuser", "Refuse"), "a:$id:0", 4))
         // The owner cannot see the direct messages of someone else.
         let elsewhere = by_owner && t.place.kind is .Dm && !is_owner(c, t.person)
         let to = if elsewhere { owner_place(mut db, c, bot)? } else { t.place.id }
-        let who = if by_owner { "Le propriétaire du bot" } else { t.person.name.clone() }
-        servitor.store.enqueue(mut db, servitor.store.Outgoing { place_id: to, body: "**Accord demandé**${if elsewhere { " pour ${flat(t.person.name)}, en DM" } else { "" }}\n${a.summary}\n-# $who peut répondre, pendant 24 h.", buttons: buttons(choices), nonce: "a$id", approval_id: id, remember: false }, wall())?
+        let who = if by_owner { pick(c.english, "Le propriétaire du bot", "The owner of the bot") } else { t.person.name.clone() }
+        servitor.store.enqueue(mut db, servitor.store.Outgoing { place_id: to, body: "${pick(c.english, ASKED, ASKED_EN)}${if elsewhere { pick(c.english, " pour ${flat(t.person.name)}, en DM", " for ${flat(t.person.name)}, in a DM") } else { "" }}\n${a.summary}\n-# $who ${pick(c.english, "peut répondre, pendant 24 h.", "can answer, for 24 h.")}", buttons: buttons(choices), nonce: "a$id", approval_id: id, remember: false }, wall())?
     }
     yes("Accord demandé par des boutons (demande $id). Rien n'est encore fait. Ne recommence pas l'appel : dis en une phrase ce que tu attends, puis termine. Tu seras réveillé avec le résultat.")
 }
@@ -165,10 +169,10 @@ priv fn may_send(mut db: bsqlite.Database, t: Ctx, to: i64) -> bool needs { std.
     servitor.store.takes_part(mut db, to, t.person.id, wall())?
 }
 
-priv fn place_label(mut db: bsqlite.Database, id: i64) -> str from {} needs { std.sys.Fs } fails { bsqlite.Error } {
+priv fn place_label(mut db: bsqlite.Database, id: i64, english: bool) -> str from {} needs { std.sys.Fs } fails { bsqlite.Error } {
     match servitor.store.place(mut db, id)? {
-        .Some(p) => if p.kind is .Dm { "en DM à **${flat(servitor.store.dm_name(mut db, id)?)}**" } else { "dans <#${p.discord_id}>" },
-        .None => "ailleurs",
+        .Some(p) => if p.kind is .Dm { "${pick(english, "en DM à", "in a DM to")} **${flat(servitor.store.dm_name(mut db, id)?)}**" } else { "${pick(english, "dans", "in")} <#${p.discord_id}>" },
+        .None => pick(english, "ailleurs", "elsewhere"),
     }
 }
 
@@ -206,7 +210,7 @@ priv fn attempt(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str
         match u {
             .None => return no("Adresse refusée : il faut une adresse publique en http ou https, sans port ni identifiant."),
             .Some(url) => {
-                if !ok { return ask_first(name, args, false, "Ouvrir une adresse que personne n'a donnée ici :\n${url.text}", true, true) }
+                if !ok { return ask_first(name, args, false, pick(c.english, "Ouvrir une adresse que personne n'a donnée ici :\n${url.text}", "Open an address nobody gave here:\n${url.text}"), true, true) }
                 if name == "lire_page" { return read_page(mut db, c, t, url, jint(args, "debut"))? }
                 let got = try fetch_url(c, url, MAX_FILE)
                 match got {
@@ -311,7 +315,7 @@ priv fn attempt(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str
         let host = std.text.lower(std.text.trim(jtext(args, "domaine")))
         let good = try servitor.domain.WebUrl.parse("https://$host/")
         if good is .Err(_) || host.contains("/") || host.contains(" ") || host.contains("\"") { return no("Domaine invalide.") }
-        if !t.granted { return ask_first(name, args, true, "Ouvrir **$host** à mes conteneurs, pour tous les lieux où je suis, en lecture et en écriture. `/autorisations` permet de le retirer.\nRaison : ${std.text.replace(servitor.domain.clip(jtext(args, "raison"), 300), "`", "'")}", false) }
+        if !t.granted { return ask_first(name, args, true, "${pick(c.english, "Ouvrir **$host** à mes conteneurs, pour tous les lieux où je suis, en lecture et en écriture. `/autorisations` permet de le retirer.\nRaison :", "Open **$host** to my containers, for every place I am in, for reading and writing. `/permissions` can remove it.\nReason:")} ${std.text.replace(servitor.domain.clip(jtext(args, "raison"), 300), "`", "'")}", false) }
         servitor.store.allow(mut db, t.place.id, "domaine:$host", t.person.id, now)?
         return write_domains(mut db, c)?
     }
@@ -334,7 +338,7 @@ priv fn attempt(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str
         if to == 0 { return no("Je ne trouve pas « ${jtext(args, "destination")} ».") }
         let text = jtext(args, "texte")
         if to == t.place.id { return no("C'est ici : réponds simplement.") }
-        if !t.granted { return ask_first(name, jobj([("_lieu", jn(to)), ("texte", js(text))]), !may_send(mut db, t, to)?, "Envoyer ${place_label(mut db, to)?}, mot pour mot :\n${exact(text)}", may_send(mut db, t, to)?) }
+        if !t.granted { return ask_first(name, jobj([("_lieu", jn(to)), ("texte", js(text))]), !may_send(mut db, t, to)?, "${pick(c.english, "Envoyer", "Send")} ${place_label(mut db, to, c.english)?}, ${pick(c.english, "mot pour mot :", "word for word:")}\n${exact(text)}", may_send(mut db, t, to)?) }
         return write_there(mut db, to, text, "Envoyé.")?
     }
     if name == "voir_forum" { return see_forum(mut db, c, bot, t, args)? }
@@ -419,21 +423,21 @@ pub fn offer_issue(mut db: bsqlite.Database, c: Config, bot: Bot, id: i64) needs
     if to == 0 { return }
     for f in servitor.store.feedbacks(mut db, "nouveau")? {
         if f.id != id { continue }
-        let body = "**${f.title}**\n${f.body}\nVu ${f.seen} fois, version $VERSION."
-        if c.repo.is_empty() { tell_owner(mut db, c, bot, "Problème signalé :\n$body")?; servitor.store.set_feedback(mut db, id, "vu", "")?; return }
+        let body = "**${f.title}**\n${f.body}\n${pick(c.english, "Vu ${f.seen} fois", "Seen ${f.seen} times")}, version $VERSION."
+        if c.repo.is_empty() { tell_owner(mut db, c, bot, "${pick(c.english, "Problème signalé :", "Problem reported:")}\n$body")?; servitor.store.set_feedback(mut db, id, "vu", "")?; return }
         let who = servitor.store.upsert_person(mut db, c.owner, "", false, wall())?
         let a = servitor.store.Approval { place_id: to, person_id: who, by_owner: true, action: "publier_probleme", args: jobj([("id", jn(id)), ("titre", js(f.title)), ("texte", js("${f.body}\n\nVu ${f.seen} fois. Version $VERSION."))]).encode(), summary: body.clone(), expires: wall() + 7 * 86400 }
         let (ask_id, fresh) = servitor.store.ask_approval(mut db, a, wall())?
-        if fresh { servitor.store.enqueue(mut db, servitor.store.Outgoing { place_id: to, body: "**Publier ce problème sur GitHub (${c.repo}) ?**\n$body", buttons: buttons([("Publier", "a:$ask_id:1", 3), ("Ignorer", "a:$ask_id:0", 4)]), nonce: "a$ask_id", approval_id: ask_id, remember: false }, wall())? }
+        if fresh { servitor.store.enqueue(mut db, servitor.store.Outgoing { place_id: to, body: "**${pick(c.english, "Publier ce problème sur GitHub (${c.repo}) ?", "Publish this problem on GitHub (${c.repo})?")}**\n$body", buttons: buttons([(pick(c.english, "Publier", "Publish"), "a:$ask_id:1", 3), (pick(c.english, "Ignorer", "Ignore"), "a:$ask_id:0", 4)]), nonce: "a$ask_id", approval_id: ask_id, remember: false }, wall())? }
     }
 }
 
 /// Creates an issue and gives its address.
 priv fn create_issue(c: Config, title: str, body: str) -> Out needs { std.sys.Fs, http.Client } {
     let key = secret(c, "github_token")
-    if key.is_empty() { return no("Il manque le secret github_token.") }
-    let sent = try { call(c, .Post, "${c.github}/repos/${c.repo}/issues", github_headers(key), std.bytes.of_str(jobj([("title", js(title)), ("body", js(body))]).encode()), 1_000_000, 30)? } catch { e => return no("GitHub : ${e.why}") }
-    if !sent.ok() { return no("GitHub refuse (${sent.status}).") }
+    if key.is_empty() { return no(pick(c.english, "Il manque le secret github_token.", "The github_token secret is missing.")) }
+    let sent = try { call(c, .Post, "${c.github}/repos/${c.repo}/issues", github_headers(key), std.bytes.of_str(jobj([("title", js(title)), ("body", js(body))]).encode()), 1_000_000, 30)? } catch { e => return no(pick(c.english, "GitHub : ${e.why}", "GitHub: ${e.why}")) }
+    if !sent.ok() { return no(pick(c.english, "GitHub refuse (${sent.status}).", "GitHub refuses (${sent.status}).")) }
     yes(jtext(sent.json(), "html_url"))
 }
 
@@ -446,7 +450,7 @@ pub fn publish_issue(mut db: bsqlite.Database, c: Config, args: std.json.Value) 
     let made = create_issue(c, jtext(args, "titre"), jtext(args, "texte"))
     if !made.ok { return made }
     servitor.store.set_feedback(mut db, jint(args, "id"), "publie", made.text)?
-    yes("Publié : ${made.text}")
+    yes(pick(c.english, "Publié : ${made.text}", "Published: ${made.text}"))
 }
 
 /// Learns which reports were fixed, from the issues that were closed.
@@ -470,7 +474,7 @@ pub fn publish_reports(mut db: bsqlite.Database, c: Config, bot: Bot) -> str nee
         let made = create_issue(c, f.title, "${f.body}\n\nVu ${f.seen} fois. Version $VERSION.")
         if !made.ok { return made.text }
         servitor.store.set_feedback(mut db, f.id, "publie", made.text)?
-        if f.grave { tell_owner(mut db, c, bot, "Problème signalé : ${f.title}\n${made.text}")? }
+        if f.grave { tell_owner(mut db, c, bot, "${pick(c.english, "Problème signalé :", "Problem reported:")} ${f.title}\n${made.text}")? }
     }
     ""
 }

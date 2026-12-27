@@ -215,14 +215,14 @@ pub fn approval(mut db: bsqlite.Database, id: i64) -> Option<Approval> needs { s
 }
 
 /// Answers a request, once and before it expires. `is_owner` and `person_id` are those of the click.
-pub fn decide_approval(mut db: bsqlite.Database, id: i64, person_id: i64, is_owner: bool, yes: bool, now: i64) -> str from {} needs { std.sys.Fs } fails { bsqlite.Error } {
+pub fn decide_approval(mut db: bsqlite.Database, id: i64, person_id: i64, is_owner: bool, yes: bool, now: i64, english: bool = false) -> str from {} needs { std.sys.Fs } fails { bsqlite.Error } {
     match approval(mut db, id)? {
-        .None => "Cette demande n'existe plus.",
+        .None => if english { "This request no longer exists." } else { "Cette demande n'existe plus." },
         .Some(a) => {
-            if a.state != "attente" { return "Cette demande a déjà reçu une réponse." }
-            if a.expires <= now { return "Cette demande a expiré." }
-            if a.by_owner && !is_owner { return "Seul le propriétaire du bot peut répondre à cette demande." }
-            if !a.by_owner && !is_owner && a.person_id != person_id { return "Seule la personne concernée peut répondre à cette demande." }
+            if a.state != "attente" { return if english { "This request has already been answered." } else { "Cette demande a déjà reçu une réponse." } }
+            if a.expires <= now { return if english { "This request has expired." } else { "Cette demande a expiré." } }
+            if a.by_owner && !is_owner { return if english { "Only the owner of the bot can answer this request." } else { "Seul le propriétaire du bot peut répondre à cette demande." } }
+            if !a.by_owner && !is_owner && a.person_id != person_id { return if english { "Only the person concerned can answer this request." } else { "Seule la personne concernée peut répondre à cette demande." } }
             let _ = db.exec_params("UPDATE approval SET state = ?, decided_by = ? WHERE id = ? AND state = 'attente'", [txt(if yes { "accorde" } else { "refuse" }), num(person_id), num(id)])?
             ""
         }

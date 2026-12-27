@@ -32,6 +32,7 @@ test "messages are answered or only kept, as the rules say" {
         assert hear(mut db, c, ME, said("10", "t1", "g", "<@900> reviens"), 12)? == .ToAnswer
         assert hear(mut db, c, ME, said("11", "t1", "g", "encore"), 13)? == .ToAnswer
         assert hear(mut db, c, ME, said("12", "t1", "g", "Stop !"), 14)? is .Stop(_)
+        assert hear(mut db, c, ME, said("12b", "t1", "g", "Hush!"), 14)? is .Hush(_)
         // Found long after: kept, not answered.
         assert hear(mut db, c, ME, said("13", "dm", "", "vieux", r#","timestamp":"2026-12-20T10:00:00.000000+00:00""#), 1_798_218_000)? == .Nothing
         // A server that is not admitted does not exist.
@@ -66,4 +67,23 @@ test "only a clear yes lets an action go" {
     assert !verdict("NON\nTrop large.").0 && verdict("NON\nTrop large.").1 == "Trop large."
     assert !verdict("").0 && !verdict("OUI mais il faudrait vérifier").0 && !verdict("Je dirais OUI").0
     assert only_reads("get_concert") && !only_reads("delete_concert") && !only_reads("routine")
+}
+
+test "every command has a name in both languages, and Discord accepts them" {
+    for english in [false, true] {
+        for x in command_list(Config { english }) {
+            let all: Vec<std.json.Value> = [x.clone()]
+            for o in jitems(x, "options") { all.push(o.clone()) }
+            for y in all {
+                assert jtext(y, "name") == jtext(y, if english { "name_localizations.en-US" } else { "name_localizations.fr" })
+                for l in ["fr", "en-US", "en-GB"] {
+                    let name = jtext(y, "name_localizations.$l")
+                    let about = servitor.domain.char_count(jtext(y, "description_localizations.$l"))
+                    assert !name.is_empty() && name.len() <= 32 && about > 0 && about <= 100
+                    for b in std.bytes.of_str(name) { assert b == 45 || b >= 97 && b <= 122 }
+                }
+            }
+            assert french_name(jtext(x, "name_localizations.en-US")) == jtext(x, "name_localizations.fr")
+        }
+    }
 }

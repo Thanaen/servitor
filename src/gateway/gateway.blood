@@ -8,7 +8,7 @@ pub fn gateway(c: Config) needs { std.tasks.Tasks, http.Client, http.HostLookup,
     let token = secret(c, "discord_token")
     if token.is_empty() { log("il manque le secret discord_token"); return }
     let bot = hello(c, token)
-    let again = recover(mut db, wall())?
+    let again = recover(mut db, wall(), c.english)?
     log("servitor $VERSION : ${bot.name}, $again messages repris")
     let _ = write_domains(mut db, c)?
     // The updater writes to the owner there.

@@ -139,13 +139,13 @@ mcp.concerts = https://concerts.test/mcp x-api-key:concerts lister
     async def ask(s, text, channel=None, **k):
         n = len(s.sent); d = await s.say(text, channel=channel, **k); ch = d["channel_id"]
         return (await s.until(lambda: [x for x in s.sent[n:] if x["channel_id"] == ch], "réponse à " + text))[0]
-    async def click(s, m, i, who="1"):
+    async def click(s, m, i, who="1", locale=""):
         b = json.loads(json.dumps(m["components"]))[0]["components"][i]; n = len(s.replies)
-        await s.event("INTERACTION_CREATE", {"id": "i", "token": "t", "type": 3, "user": {"id": who, "username": who}, "channel": {"id": m["channel_id"], "type": 1 if m["channel_id"].startswith("dm") else 0}, "guild_id": "" if m["channel_id"].startswith("dm") else "g", "message": {"content": m["content"]}, "data": {"custom_id": b["custom_id"]}})
+        await s.event("INTERACTION_CREATE", {"id": "i", "token": "t", "type": 3, "locale": locale, "user": {"id": who, "username": who}, "channel": {"id": m["channel_id"], "type": 1 if m["channel_id"].startswith("dm") else 0}, "guild_id": "" if m["channel_id"].startswith("dm") else "g", "message": {"content": m["content"]}, "data": {"custom_id": b["custom_id"]}})
         return (await s.until(lambda: s.replies[n:], "réponse au clic"))[0]
-    async def command(s, name, who="1", channel=None, **o):
+    async def command(s, name, who="1", channel=None, locale="", **o):
         n = len(s.replies); channel = channel or "dm" + who
-        await s.event("INTERACTION_CREATE", {"id": "i", "token": "t", "type": 2, "user": {"id": who, "username": who}, "channel": {"id": channel, "type": 1 if channel.startswith("dm") else 0}, "guild_id": "" if channel.startswith("dm") else "g", "data": {"name": name, "options": [{"name": k, "value": v} for k, v in o.items()]}})
+        await s.event("INTERACTION_CREATE", {"id": "i", "token": "t", "type": 2, "locale": locale, "user": {"id": who, "username": who}, "channel": {"id": channel, "type": 1 if channel.startswith("dm") else 0}, "guild_id": "" if channel.startswith("dm") else "g", "data": {"name": name, "options": [{"name": k, "value": v} for k, v in o.items()]}})
         return (await s.until(lambda: s.replies[n:], "/" + name))[0]["data"]["content"]
     def set(s, q, *a): db = sqlite3.connect(s.dir + "/db", timeout=10); db.execute(q, a); db.commit(); db.close()
     async def asked(s, n, what="demande"): return (await s.until(lambda: [x for x in s.sent[n:] if x.get("components")], what))[0]
@@ -653,6 +653,24 @@ async def relecture_du_jour(w):
     w.closed = [{"html_url": "https://github.com/moi/servitor/issues/1", "state_reason": "completed"}]; w.kill(); w.up(); await w.until(lambda: w.ws is not None, "retour")
     await w.until(lambda: w.sql("select state from feedback") == [("corrige",)], "correction apprise"); await w.ask("consignes"); await w.until(lambda: "Corrigé cette semaine" in "".join(x["content"] for x in w.sent), "correction dite")
     n = len(issues()); await w.ask('outil signaler_probleme {"titre":"Réponse trop longue","detail":"encore"}'); await w.until(lambda: len(issues()) > n, "de retour", 40); assert "de retour" in issues()[-1][2]["body"]
+
+@scenario
+async def en_anglais(w):
+    # Chacun a sa langue dans les réponses qu'il est seul à voir, sous les deux noms.
+    assert w.commands[1]["name"] == "chut" and w.commands[1]["name_localizations"]["en-US"] == "hush"
+    assert "Silence here for 2 h" in await w.command("chut", locale="en-US", heures=2) and "Silence ici" in await w.command("chut", locale="fr")
+    assert "❌" not in await w.command("etat", locale="en-GB") and "Automations" in await w.command("etat", locale="en-GB")
+    assert "/memory" in await w.command("confidentialite", locale="en-US") and "Unknown time zone" in await w.command("fuseau", locale="en-US", nom="Mars/Base")
+    # Avec « lang = en », le bot parle anglais de lui-même.
+    w.kill(); open(w.dir + "/conf", "a").write("\nlang = en\n"); w.up(); await w.until(lambda: w.ws is not None, "retour"); await w.until(lambda: w.commands[1]["name"] == "hush", "commandes")
+    assert "Silence here for 3 h" in await w.command("hush", hours=3) and "Silence ici" in await w.command("hush", locale="fr")
+    n = len(w.sent); await w.ask('outil demander_domaine {"domaine":"api.example.com","raison":"test"}', who="2"); m = await w.asked(n)
+    b = [x["label"] for x in json.loads(json.dumps(m["components"]))[0]["components"]]
+    assert m["content"].startswith("**Approval needed**") and "to my containers" in m["content"] and "/permissions" in m["content"] and b == ["Accept", "Refuse"], (m["content"], b)
+    r = (await w.click(m, 0, locale="fr"))["data"]["content"]; assert "✅ Accepted by" in r, r
+    assert "déjà" in (await w.click(m, 0, locale="fr"))["data"]["content"] and "already" in (await w.click(m, 0))["data"]["content"]
+    await w.until(lambda: w.sql("select 1 from approval where state = 'fait'"), "domaine ouvert")
+    assert "Removed" in await w.command("permissions", remove=int(re.findall(r"`(\d+)`", await w.command("permissions"))[0]))
 
 @scenario
 async def longues_listes(w):

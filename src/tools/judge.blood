@@ -138,7 +138,7 @@ priv fn kept_text(args: std.json.Value) -> str {
 pub fn use_tool(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str, args: std.json.Value) -> Out needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
     // The one rule against a page that would like to be remembered.
     if !t.granted && keeps(name, args) && read_outside(mut db, t.turn)? {
-        let check = Ask { action: name.clone(), args: args.encode(), by_owner: false, summary: "Garder ce texte, après avoir lu un contenu extérieur (`$name`) :\n${exact(kept_text(args))}", may_judge: true, quiet: true }
+        let check = Ask { action: name.clone(), args: args.encode(), by_owner: false, summary: "${pick(c.english, "Garder ce texte, après avoir lu un contenu extérieur (`$name`) :", "Keep this text, after reading outside content (`$name`):")}\n${exact(kept_text(args))}", may_judge: true, quiet: true }
         match checked(mut db, c, bot, t, check)? { .Some(o) => return o, .None => {} }
     }
     let out = attempt(mut db, c, bot, t, name, args)?

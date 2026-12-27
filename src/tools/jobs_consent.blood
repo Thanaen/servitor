@@ -29,11 +29,12 @@ priv fn consent(mut db: bsqlite.Database, t: Ctx, j: servitor.store.Job) -> (boo
 
 /// Asks for a job, described entirely. `before` is what it replaces.
 priv fn ask_job(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str, before: servitor.store.Job, j: servitor.store.Job, by_owner: bool, tz: time.TimeZone) -> Out needs { std.sys.Fs } fails { bsqlite.Error } {
-    let kind = if j.kind == "rappel" { "Rappel" } else if j.kind == "agent" { "Consigne que j'exécuterai" } else { "Commande dans mon conteneur, dont je publierai la sortie" }
-    let whither = if j.place_id == t.place.id { "" } else { ", ${place_label(mut db, j.place_id)?}" }
-    let when = if j.cron.is_empty() { servitor.agenda.say_date(tz, j.next_at) } else { "au rythme `${j.cron}`, à partir de ${servitor.agenda.say_date(tz, j.next_at)}" }
-    let check = if j.script.is_empty() { "" } else { "\nCommande de contrôle, lancée d'abord :\n${exact(j.script)}" }
-    ask_first(name, jobj([("id", jn(j.id)), ("_tache", job_json(j)), ("_avant", job_json(before))]), by_owner, "${if j.id == 0 { "Créer" } else { "Changer la tâche ${j.id} :" }} « ${j.title} »$whither, $when${if j.urgent { ", même quand le quota est presque épuisé" } else { "" }}.\n$kind :\n${exact(j.payload)}$check", !by_owner && j.script.is_empty() && j.kind != "script" && !j.urgent)
+    let kind = if j.kind == "rappel" { pick(c.english, "Rappel :", "Reminder:") } else if j.kind == "agent" { pick(c.english, "Consigne que j'exécuterai :", "Instruction I will carry out:") } else { pick(c.english, "Commande dans mon conteneur, dont je publierai la sortie :", "Command in my container, whose output I will post:") }
+    let whither = if j.place_id == t.place.id { "" } else { ", ${place_label(mut db, j.place_id, c.english)?}" }
+    let date = servitor.agenda.say_date(tz, j.next_at, c.english)
+    let when = if j.cron.is_empty() { date } else { pick(c.english, "au rythme `${j.cron}`, à partir de $date", "on the schedule `${j.cron}`, starting $date") }
+    let check = if j.script.is_empty() { "" } else { "\n${pick(c.english, "Commande de contrôle, lancée d'abord :", "Check command, run first:")}\n${exact(j.script)}" }
+    ask_first(name, jobj([("id", jn(j.id)), ("_tache", job_json(j)), ("_avant", job_json(before))]), by_owner, "${if j.id == 0 { pick(c.english, "Créer", "Create") } else { pick(c.english, "Changer la tâche ${j.id} :", "Change task ${j.id}:") }} « ${j.title} »$whither, $when${if j.urgent { pick(c.english, ", même quand le quota est presque épuisé", ", even when the quota is almost used up") } else { "" }}.\n$kind\n${exact(j.payload)}$check", !by_owner && j.script.is_empty() && j.kind != "script" && !j.urgent)
 }
 
 /// The automation somebody accepted, or why it can no longer run.

@@ -6,6 +6,8 @@ pub struct BadWhen { pub why: str }
 
 priv const DAYS: [str; 7] = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"]
 priv const MONTHS: [str; 12] = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"]
+priv const DAYS_EN: [str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+priv const MONTHS_EN: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
 
 pub fn zone(name: str) -> time.TimeZone needs { std.sys.Fs } fails { BadWhen } {
     if !time.is_valid_zone_name(name) { fail BadWhen { why: "fuseau inconnu : $name" } }
@@ -98,14 +100,14 @@ pub fn night_note(tz: time.TimeZone, at: i64) -> str from {} {
     " La nuit n'est pas finie : pour qui n'a pas dormi, « demain » veut dire ce $day et « ce soir » ou « aujourd'hui » peut encore vouloir dire la veille. Nomme le jour que tu retiens."
 }
 
-/// `vendredi 25 décembre 2026, 18:40`.
-pub fn say_date(tz: time.TimeZone, at: i64) -> str from {} {
+/// `vendredi 25 décembre 2026, 18:40`, or `Friday 25 December 2026, 18:40`.
+pub fn say_date(tz: time.TimeZone, at: i64, english: bool = false) -> str from {} {
     let local = at + tz.offset_at(at).offset_secs.to_i64()
     // 1 January 1970 was a Thursday.
     let dow = ((local / 86400 + 3) % 7).to_u64()
     let month = std.num.parse_u64(local_text(tz, at, "%m")) ?? 1
     let day = std.num.parse_u64(local_text(tz, at, "%d")) ?? 1
-    "${DAYS[dow]} $day ${MONTHS[month - 1]} ${local_text(tz, at, "%Y, %H:%M")}"
+    "${if english { DAYS_EN[dow] } else { DAYS[dow] }} $day ${if english { MONTHS_EN[month - 1] } else { MONTHS[month - 1] }} ${local_text(tz, at, "%Y, %H:%M")}"
 }
 
 /// For display only: a zone that cannot be read shows universal time.

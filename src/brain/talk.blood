@@ -90,7 +90,7 @@ pub fn ask_model(mut db: bsqlite.Database, c: Config, bot: Bot, q: Question, sea
             Link.close(move link)
             told?
         }
-        .Err(_) => broken("le service du cerveau ne répond pas"),
+        .Err(_) => broken(pick(c.english, "le service du cerveau ne répond pas", "the brain service does not answer")),
     }
 }
 
@@ -98,9 +98,9 @@ priv fn broken(why: str) -> Told { Told { outcome: .Failed(Fault { kind: .Broken
 
 priv fn follow(mut db: bsqlite.Database, c: Config, bot: Bot, q: Question, search_place: i64, mut link: Link) -> Told needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, http.Client } fails { bsqlite.Error } {
     let start = jobj([("model", js(q.model)), ("system", js(q.system)), ("tools", jb(q.tools)), ("token", js(q.token)), ("socket", js(c.tools))]).encode()
-    let first = try { link.send(start)?; link.next(20_000)? } catch { _ => return broken("le service du cerveau a coupé") }
-    match first { .Line(s) => { if jtext(jparse(s), "type") != "ready" { return broken("le cerveau n'a pas démarré") } }, _ => return broken("le cerveau n'a pas démarré") }
-    try { link.send(user_line(q.content))? } catch { _ => return broken("le cerveau a coupé") }
+    let first = try { link.send(start)?; link.next(20_000)? } catch { _ => return broken(pick(c.english, "le service du cerveau a coupé", "the brain service hung up")) }
+    match first { .Line(s) => { if jtext(jparse(s), "type") != "ready" { return broken(pick(c.english, "le cerveau n'a pas démarré", "the brain did not start")) } }, _ => return broken(pick(c.english, "le cerveau n'a pas démarré", "the brain did not start")) }
+    try { link.send(user_line(q.content))? } catch { _ => return broken(pick(c.english, "le cerveau a coupé", "the brain hung up")) }
     let began = wall()
     let sent: i64 = 1
     let since: i64 = 0
@@ -112,7 +112,7 @@ priv fn follow(mut db: bsqlite.Database, c: Config, bot: Bot, q: Question, searc
     loop {
         let now = wall()
         if stopping > 0 && now - stopping > 8 { return Told { outcome: .Stopped } }
-        if now - began > q.limit_secs && stopping == 0 { return broken("la tâche a dépassé ${q.limit_secs / 60} minutes") }
+        if now - began > q.limit_secs && stopping == 0 { return broken(pick(c.english, "la tâche a dépassé ${q.limit_secs / 60} minutes", "the task went over ${q.limit_secs / 60} minutes")) }
         let got = try { link.next(500)? } catch { _ => .End }
         match got {
             .Quiet => {
@@ -130,7 +130,7 @@ priv fn follow(mut db: bsqlite.Database, c: Config, bot: Bot, q: Question, searc
                             let t: Option<Ctx> = match servitor.store.turn(mut db, q.turn)? { .Some(x) => context_of(mut db, x)?, .None => .None }
                             let more = match t { .Some(x) => added_content(mut db, c, bot, x, m)?, .None => break }
                             servitor.store.set_message_state(mut db, m.id, servitor.store.TAKEN)?
-                            try { link.send(user_line(more))? } catch { _ => return broken("le cerveau a coupé") }
+                            try { link.send(user_line(more))? } catch { _ => return broken(pick(c.english, "le cerveau a coupé", "the brain hung up")) }
                             sent += 1
                             since = servitor.store.last_call(mut db)?
                         }
@@ -138,15 +138,15 @@ priv fn follow(mut db: bsqlite.Database, c: Config, bot: Bot, q: Question, searc
                     if !q.channel.is_empty() && now - last_typing >= 8 { typing(c, bot.token, q.channel); last_typing = now }
                 }
             }
-            .End => return if stopping > 0 { Told { outcome: .Stopped } } else if last_error.is_empty() { broken("Claude s'est arrêté sans répondre") } else { Told { outcome: .Failed(fault_of(last_error)) } },
+            .End => return if stopping > 0 { Told { outcome: .Stopped } } else if last_error.is_empty() { broken(pick(c.english, "Claude s'est arrêté sans répondre", "Claude stopped without answering")) } else { Told { outcome: .Failed(fault_of(last_error)) } },
             .Line(s) => {
                 let v = jparse(s)
                 let kind = jtext(v, "type")
                 if kind == "" && !s.starts_with("{") { last_error = s.clone() }
                 if kind == "system" && jtext(v, "subtype") == "init" && q.tools {
                     let odd = stray_tool(v)
-                    if !odd.is_empty() { return broken("outil inattendu dans Claude : $odd") }
-                    for m in jitems(v, "mcp_servers") { if jtext(m, "status") == "failed" { return broken("Claude ne joint pas mes outils") } }
+                    if !odd.is_empty() { return broken(pick(c.english, "outil inattendu dans Claude : $odd", "unexpected tool in Claude: $odd")) }
+                    for m in jitems(v, "mcp_servers") { if jtext(m, "status") == "failed" { return broken(pick(c.english, "Claude ne joint pas mes outils", "Claude cannot reach my tools")) } }
                 }
                 if kind == "user" && jbool(v, "isReplay") { taken += 1 }
                 if kind == "user" { note_search(mut db, q.turn, search_place, v)? }

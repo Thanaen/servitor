@@ -2,7 +2,7 @@
 
 A guide for an agent (Claude Code, Codex…) installing [servitor](https://servitor.thanaen.dev/en), a Discord bot for a small group, on someone's own server. A person can also follow it by hand.
 
-The bot replies in the language people write to it. The installer, its settings file, the bot's commands and its buttons are in French: translate them for the person when needed.
+The bot speaks English: step 4 sets it. The installer and the checks still print French in the terminal: translate for the person when needed.
 
 ## Rules for the agent
 
@@ -68,7 +68,7 @@ The person does this in their browser, on the [Discord portal](https://discord.c
    https://discord.com/oauth2/authorize?client_id=ID&scope=bot+applications.commands&permissions=309237763136
    ```
 
-Then ask the person for their Discord user ID: developer mode, right-click on their name, "Copy User ID". It is not a secret. Write it in `/etc/servitor/servitor.conf`, on the `owner =` line. In the same file, set `tz =` to their time zone, for example `Europe/London`.
+Then ask the person for their Discord user ID: developer mode, right-click on their name, "Copy User ID". It is not a secret. Write it in `/etc/servitor/servitor.conf`, on the `owner =` line. In the same file, set `tz =` to their time zone, for example `Europe/London`, and `lang = en`.
 
 ## 5. Store the two secrets
 

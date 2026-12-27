@@ -1,13 +1,13 @@
 namespace servitor.app
 
-/// One external MCP server: `mcp.<name> = <https url> <secret, header:secret or -> [proprietaire] <tool,tool or *>`.
+/// One external MCP server: `mcp.<name> = <https url> <secret, header:secret or -> [proprietaire|owner] <tool,tool or *>`.
 @derive(Eq, Show)
 pub struct McpServer {
     pub name: str
     pub url: str
     pub secret: str
     pub tools: Vec<str>
-    /// Only the owner may use it, wherever they are. Written `proprietaire` before the tools.
+    /// Only the owner may use it, wherever they are. Written `proprietaire` or `owner` before the tools.
     pub owner_only: bool = false
 }
 
@@ -24,6 +24,8 @@ pub struct Config {
     pub job_model: str = "sonnet"
     pub small_model: str = "haiku"
     pub tz: str = "Europe/Paris"
+    /// Writes notices, requests and buttons in English instead of French.
+    pub english: bool = false
     pub db: str = "/var/lib/servitor/servitor.db"
     /// What precedes the name of a secret in its path.
     pub secrets: str = "/run/credentials/servitor-gateway.service/secrets_"
@@ -74,6 +76,7 @@ pub fn read_config(text: str) -> (Config, Vec<str>) {
         else if k == "job_model" { c.job_model = v }
         else if k == "small_model" { c.small_model = v }
         else if k == "tz" { c.tz = v }
+        else if k == "lang" && (v == "fr" || v == "en") { c.english = v == "en" }
         else if k == "db" { c.db = v }
         else if k == "secrets" { c.secrets = v }
         else if k == "proxy" { c.proxy = v }
@@ -95,7 +98,7 @@ pub fn read_config(text: str) -> (Config, Vec<str>) {
         else if k.starts_with("mcp.") {
             let w = words(v)
             if w.len() < 3 { bad.push(line); continue }
-            let mine = w[2] == "proprietaire"
+            let mine = w[2] == "proprietaire" || w[2] == "owner"
             if mine && w.len() < 4 { bad.push(line); continue }
             c.mcp.push(McpServer { name: servitor.domain.cut(k, 4, k.len()), url: w[0].clone(), secret: w[1].clone(), tools: w.slice(if mine { 3 } else { 2 }, w.len()).clone(), owner_only: mine })
         }

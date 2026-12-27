@@ -19,7 +19,7 @@ test "a month with stops: each date runs once, reminders are never lost" {
         while now < start + 30 * 86400 {
             // Stopped from day 5 to day 7, noon.
             let off = now > start + 5 * 86400 && now < start + 7 * 86400 + 4 * 3600
-            if !off { run_due(mut db, now)? }
+            if !off { run_due(mut db, now, false)? }
             now += 600
         }
         // 31 mornings, three of them during the stop: they count for one, too late to be useful. Nobody runs
@@ -66,7 +66,7 @@ test "a sudden stop loses no message, no reminder and hides no failure" {
         let _ = db.exec("UPDATE approval SET state = 'en_cours'")?
         assert ask == 1
         for j in servitor.store.due_jobs(mut db, 9)? { let _ = servitor.store.claim_run(mut db, j, .None, "en_cours", 9)? }
-        assert recover(mut db, 10)? == 1
+        assert recover(mut db, 10, false)? == 1
         // The reminder, the one-shot that was cut, and the action that may be half done.
         assert state_of(mut db, "SELECT count(*) FROM outbox")? == "3"
         assert state_of(mut db, "SELECT count(*) FROM outbox WHERE body LIKE '%interrompue%' OR body LIKE '%envoyer ceci%'")? == "2"
@@ -81,8 +81,8 @@ test "a job whose next date cannot be found ends, and says so once" {
         defer bsqlite.Database.close(move db)
         servitor.store.prepare(mut db)?
         let _ = servitor.store.add_job(mut db, servitor.store.Job { place_id: 1, person_id: 1, kind: "agent", title: "t", payload: "p", cron: "pas un rythme", next_at: 5 }, 1)?
-        run_due(mut db, 9)?
-        run_due(mut db, 20)?
+        run_due(mut db, 9, false)?
+        run_due(mut db, 20, false)?
         assert state_of(mut db, "SELECT state FROM job")? == "finie"
         assert state_of(mut db, "SELECT count(*) FROM outbox WHERE body LIKE '%rythme illisible%'")? == "1"
     }
