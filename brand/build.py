@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
 """Fabrique le logo, les images de marque et les visuels du site.
 
-    python brand/build.py <rendus de capuche.js> <Anton-Regular.ttf>
+    python brand/build.py <rendus de capuche.js>
 
-Il faut numpy, pillow, fonttools, et Chrome (variable CHROME s'il n'est pas à sa place habituelle).
+Il faut numpy, pillow, fonttools, brotli, et Chrome (variable CHROME s'il n'est pas à sa place habituelle).
+
+Les polices du site viennent de Google Fonts (ofl/anton, ofl/martianmono), réduites aux signes utiles :
+
+    python -m fontTools.subset <police.ttf> --flavor=woff2 --layout-features='*' \
+        --unicodes=U+0020-007E,U+00A0,U+00AB,U+00B0,U+00B7,U+00BB,U+00C0-00FF,U+0152,U+0153,U+2013,U+2014,U+2018,U+2019,U+201C,U+201D,U+2026,U+2192,U+2197,U+202F
 """
 import math, os, pathlib, subprocess, sys, tempfile
 import numpy as np
@@ -37,7 +42,7 @@ def noise(x, y, seed):
     i, j = math.floor(x), math.floor(y)
     u, v = x - i, y - j
     u, v = u * u * (3 - 2 * u), v * v * (3 - 2 * v)
-    return (h(i, j) * (1 - u) + h(i + 1, j) * u) * (1 - v) + (h(i, j + 1) * (1 - u) + h(i + 1, j + 1) * u) * v * 1.0 - 0.5
+    return (h(i, j) * (1 - u) + h(i + 1, j) * u) * (1 - v) + (h(i, j + 1) * (1 - u) + h(i + 1, j + 1) * u) * v - 0.5
 
 
 def push(x, y):
@@ -56,8 +61,9 @@ def simplify(p, tol):
 
 
 def word(font, text, height, track=2):
-    f = TTFont(font); gs, cm = f.getGlyphSet(), f.getBestCmap()
-    s = height / f['OS/2'].sCapHeight if getattr(f['OS/2'], 'sCapHeight', 0) else height / f['head'].unitsPerEm
+    f = TTFont(font)
+    gs, cm = f.getGlyphSet(), f.getBestCmap()
+    s = height / f['OS/2'].sCapHeight
     x0, out = 0, []
     for ch in text:
         g = gs[cm[ord(ch)]]; pen = DecomposingRecordingPen(gs); g.draw(pen)
@@ -73,9 +79,6 @@ def word(font, text, height, track=2):
                 for i, c in enumerate(pts[:-1]):
                     e = pts[-1] if i == len(pts) - 2 else ((c[0] + pts[i + 1][0]) / 2, (c[1] + pts[i + 1][1]) / 2)
                     ring.extend(tuple((1 - t) ** 2 * cur[k] + 2 * t * (1 - t) * c[k] + t * t * e[k] for k in (0, 1)) for t in (j / 12 for j in range(1, 13))); cur = e
-            elif op == 'curveTo':
-                a, b, e = pts
-                ring.extend(tuple((1 - t) ** 3 * cur[k] + 3 * t * (1 - t) ** 2 * a[k] + 3 * t * t * (1 - t) * b[k] + t ** 3 * e[k] for k in (0, 1)) for t in (j / 16 for j in range(1, 17))); cur = e
             elif op == 'closePath':
                 line(cur, ring[0]); q = [push(*p) for p in ring]; m = len(q) // 2
                 q = simplify(q[:m + 1], 0.09)[:-1] + simplify(q[m:], 0.09)[:-1]
@@ -84,8 +87,8 @@ def word(font, text, height, track=2):
     return ''.join(out), x0 - track
 
 
-def svg(body, box, title='Servitor'):
-    return f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{" ".join(f"{v:g}" for v in box)}"><title>{title}</title>{body}</svg>\n'
+def svg(body, box):
+    return f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{" ".join(f"{v:g}" for v in box)}"><title>Servitor</title>{body}</svg>\n'
 
 
 # ---- The 3D drop, reduced to six inks by an ordered pattern.
@@ -102,8 +105,8 @@ def dither(path, n):
     return np.where(a[..., 3] > .5, k + 1, 0).astype(np.uint8)
 
 
-def save(index, path, scale=1):
-    im = Image.fromarray(np.kron(index, np.ones((scale, scale), np.uint8)), 'P')
+def save(index, path):
+    im = Image.fromarray(index, 'P')
     im.putpalette([0, 0, 0] + INKS.flatten().tolist()); im.save(path, transparency=0, optimize=True)
 
 
@@ -115,9 +118,9 @@ def shoot(html, path, w, h):
     Image.open(path).convert('RGB').quantize(128, dither=Image.Dither.NONE).save(path, optimize=True)
 
 
-def main(frames, font):
+def main(frames):
     frames = pathlib.Path(frames)
-    d, w = word(font, 'SERVITOR', 132)
+    d, w = word(ASSETS / 'anton.woff2', 'SERVITOR', 132)
     logo = f'{mark()}<path fill="{RED}" d="{d}" transform="translate(206 55)"/>'
     logo_box = (27, 7, 206 + w - 27 + 2, 207)
     (HERE / 'mark.svg').write_text(svg(mark(), BOX), encoding='utf-8')

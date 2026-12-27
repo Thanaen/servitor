@@ -33,24 +33,27 @@ On the server, in an empty folder:
 
 ```sh
 sudo apt-get update && sudo apt-get install -y curl minisign zstd
+(
+set -e
 url=https://github.com/Thanaen/servitor/releases/latest/download
 curl -fLO "$url/derniere" -fLO "$url/derniere.minisig"
 minisign -Vm derniere -P RWRxvT5UaZFd+nck3+03qhom2H98+z8LTxIVo5x8C9uOVVZur8pc2YJt
 read -r version checksum _ < derniere
 curl -fLO "$url/servitor-$version-x86_64.tar.zst"
-echo "$checksum  servitor-$version-x86_64.tar.zst" | sha256sum -c
+echo "$checksum  servitor-$version-x86_64.tar.zst" | LC_ALL=C sha256sum -c
+)
 ```
 
-You must see `Signature and comment signature verified`, then `OK`.
+You must see `Signature and comment signature verified`, then `OK`. The block stops at the first error: in that case, install nothing.
 
 ## 3. Install
 
 ```sh
-mkdir servitor && tar --zstd -xf "servitor-$version-x86_64.tar.zst" -C servitor
-sudo servitor/deploy/install.sh
+read -r version _ < derniere
+mkdir -p servitor && tar --zstd -xf "servitor-$version-x86_64.tar.zst" -C servitor && sudo servitor/deploy/install.sh
 ```
 
-Allow a few minutes for the container images to build. The command is safe to run again.
+In the same folder. Allow a few minutes for the container images to build. The command is safe to run again.
 
 ## 4. Create the bot on Discord
 
@@ -86,7 +89,7 @@ sudo systemctl start servitor-gateway
 sudo servitor-doctor
 ```
 
-Every line must start with ✅. Right after an installation, "pas de sauvegarde depuis deux jours" (no backup for two days) is normal: `sudo servitor-backup` makes one right away. Finally, the person mentions the bot on Discord, and it replies.
+No line may start with ❌. Lines starting with "Version", `-` or `➖` are only information. Right after an installation, "pas de sauvegarde depuis deux jours" (no backup for two days) is normal: `sudo servitor-backup` makes one right away. Finally, the person mentions the bot on Discord, and it replies.
 
 ## 7. Automatic updates, if the person wants them
 

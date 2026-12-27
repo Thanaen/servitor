@@ -30,7 +30,7 @@ mark { background: var(--blood); color: #fff; font-weight: 700; padding: 2px 8px
 /* 128 px frames, always shown at a whole multiple so the pixels stay square. */
 .regard { --s: 4; width: calc(128px * var(--s)); aspect-ratio: 1; background: url("/assets/regard.png") calc(var(--x, 7) * -128px * var(--s)) calc(var(--y, 2) * -128px * var(--s)) / calc(1408px * var(--s)) auto; image-rendering: pixelated; margin-right: -40px; }
 
-.copy { position: relative; margin-top: 36px; background: var(--soot); display: flex; align-items: center; gap: 16px; padding: 8px 8px 8px 20px; }
+.copy { margin-top: 36px; background: var(--soot); display: flex; align-items: center; gap: 16px; padding: 8px 8px 8px 20px; }
 .copy p { flex: 1; min-width: 0; padding-block: 8px; color: var(--bone); font-size: 14px; overflow-wrap: anywhere; }
 .copy p span { color: var(--glow); }
 button { flex: none; min-height: 44px; min-width: 88px; padding: 0 16px; border: 0; border-radius: 0; background: var(--blood); color: #fff; font: inherit; font-size: 13px; font-weight: 700; cursor: pointer; transition: background-color .15s; }

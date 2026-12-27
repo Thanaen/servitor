@@ -31,24 +31,27 @@ Sur le serveur, dans un dossier vide :
 
 ```sh
 sudo apt-get update && sudo apt-get install -y curl minisign zstd
+(
+set -e
 url=https://github.com/Thanaen/servitor/releases/latest/download
 curl -fLO "$url/derniere" -fLO "$url/derniere.minisig"
 minisign -Vm derniere -P RWRxvT5UaZFd+nck3+03qhom2H98+z8LTxIVo5x8C9uOVVZur8pc2YJt
 read -r version empreinte _ < derniere
 curl -fLO "$url/servitor-$version-x86_64.tar.zst"
-echo "$empreinte  servitor-$version-x86_64.tar.zst" | sha256sum -c
+echo "$empreinte  servitor-$version-x86_64.tar.zst" | LC_ALL=C sha256sum -c
+)
 ```
 
-Il faut lire `Signature and comment signature verified`, puis `OK`.
+Il faut lire `Signature and comment signature verified`, puis `OK`. Le bloc s'arrête à la première erreur : dans ce cas, n'installe rien.
 
 ## 3. Installer
 
 ```sh
-mkdir servitor && tar --zstd -xf "servitor-$version-x86_64.tar.zst" -C servitor
-sudo servitor/deploy/install.sh
+read -r version _ < derniere
+mkdir -p servitor && tar --zstd -xf "servitor-$version-x86_64.tar.zst" -C servitor && sudo servitor/deploy/install.sh
 ```
 
-Compte quelques minutes, le temps de construire les images des conteneurs. La commande peut être relancée sans risque.
+Dans le même dossier. Compte quelques minutes, le temps de construire les images des conteneurs. La commande peut être relancée sans risque.
 
 ## 4. Créer le bot sur Discord
 
@@ -63,7 +66,7 @@ La personne le fait dans son navigateur, sur le [portail Discord](https://discor
    https://discord.com/oauth2/authorize?client_id=ID&scope=bot+applications.commands&permissions=309237763136
    ```
 
-Demande ensuite à la personne son identifiant Discord : mode développeur, clic droit sur son nom, « Copier l'identifiant ». Ce n'est pas un secret. Écris-le dans `/etc/servitor/servitor.conf`, à la ligne `owner =`.
+Demande ensuite à la personne son identifiant Discord : mode développeur, clic droit sur son nom, « Copier l'identifiant ». Ce n'est pas un secret. Écris-le dans `/etc/servitor/servitor.conf`, à la ligne `owner =`. Dans le même fichier, règle `tz =` si la personne ne vit pas à l'heure de Paris.
 
 ## 5. Ranger les deux secrets
 
@@ -84,7 +87,7 @@ sudo systemctl start servitor-gateway
 sudo servitor-doctor
 ```
 
-Chaque ligne doit commencer par ✅. Juste après une installation, « pas de sauvegarde depuis deux jours » est normal : `sudo servitor-backup` en fait une tout de suite. Pour finir, la personne mentionne le bot sur Discord, et il répond.
+Aucune ligne ne doit commencer par ❌. Les lignes « Version », `-` et `➖` ne sont que des informations. Juste après une installation, « pas de sauvegarde depuis deux jours » est normal : `sudo servitor-backup` en fait une tout de suite. Pour finir, la personne mentionne le bot sur Discord, et il répond.
 
 ## 7. Mises à jour automatiques, si la personne les veut
 

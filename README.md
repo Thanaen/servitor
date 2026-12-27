@@ -8,7 +8,7 @@ Il lui faut une machine Ubuntu 24.04, 25.10 ou Debian 13, de préférence à lui
 
 Avec un agent comme Claude Code, colle : « Installe servitor sur mon serveur en suivant https://servitor.thanaen.dev/installer.md ». Ou à la main :
 
-1. Crée une application sur le [portail Discord](https://discord.com/developers/applications). Active « Message Content Intent » et désactive « Public Bot », pour que toi seul puisses l'inviter. Invite le bot avec les droits : voir les salons, envoyer des messages, envoyer dans les fils, créer des fils publics, joindre des fichiers, intégrer des liens, lire l'historique, ajouter des réactions.
+1. Crée une application sur le [portail Discord](https://discord.com/developers/applications). Dans « Installation », mets « Install Link » sur « None ». Dans « Bot », active « Message Content Intent » et désactive « Public Bot », pour que toi seul puisses l'inviter. Invite-le avec ce lien, où `ID` est l'identifiant de l'application : `https://discord.com/oauth2/authorize?client_id=ID&scope=bot+applications.commands&permissions=309237763136`.
 2. Sur la machine, décompresse l'archive de la [dernière version](https://github.com/Thanaen/servitor/releases/latest), puis lance :
 
    ```sh

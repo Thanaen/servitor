@@ -69,7 +69,7 @@
       <img class="pose" src="/assets/demande.png" alt="" width="128" height="128" loading="lazy">
       <div>
         <h2>Il demande</h2>
-        <p>Avant une action sensible, il montre exactement ce qu’il va faire. Par défaut, rien ne part sans un clic.</p>
+        <p>Avant une action sensible, il montre exactement ce qu’il va faire et attend un accord.</p>
       </div>
       <div class="chat">
         <p class="bot"><b>servitor</b> <strong>Accord demandé</strong><br>Ouvrir data.gouv.fr à mes conteneurs.</p>
@@ -105,12 +105,16 @@
 <pre id="commands" tabindex="0" aria-label="Commandes d’installation"><i># dans l’archive de la <a href="https://github.com/Thanaen/servitor/releases/latest">dernière version</a>, décompressée</i>
 sudo deploy/install.sh
 
-<i># ton identifiant Discord, à la ligne « owner »</i>
+<i># ton identifiant Discord, à la ligne « owner », et ton fuseau, à « tz »</i>
 sudoedit /etc/servitor/servitor.conf
 
-<i># les deux secrets, rien ne s’affiche</i>
+<i># les deux secrets. « claude setup-token », sur une machine</i>
+<i># avec un navigateur, donne le premier. Rien ne s’affiche.</i>
 sudo servitor-secret claude_token
 sudo servitor-secret discord_token
+
+<i># les mises à jour, chaque nuit</i>
+echo 'REPO=Thanaen/servitor' | sudo tee /etc/servitor/update.conf
 
 sudo systemctl start servitor-gateway
 sudo servitor-doctor</pre>
