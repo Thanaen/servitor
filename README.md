@@ -91,6 +91,7 @@ Le code est dans `src/`, l'installation dans `deploy/`, le logo dans `brand/`, l
 blood check --all-errors && tools/lint.sh && blood test    # le code. `tools/lint.sh --accepter` garde une remarque relue
 tools/pack.sh                             # l'archive d'une version, dans dist/
 python3 tests/e2e/run.py dist/servitor    # scénarios avec un faux Discord et un faux Claude
+sudo python3 tests/cache.py               # sur une machine installée : ce que le cache de Claude relit à chaque tour
 tests/juge.py <hôte ssh>                  # le vrai juge face à des cas étiquetés, sur une machine installée
 sudo tests/securite.sh                    # isolation, sur une machine installée
 sudo tests/majs.sh                        # mises à jour, retour arrière, restauration

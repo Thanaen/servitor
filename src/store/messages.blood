@@ -84,6 +84,14 @@ pub fn recent(mut db: bsqlite.Database, place_id: i64, after: i64, limit: i64) -
     v
 }
 
+/// The messages of a place after its summary, oldest first. Past a thousand, the oldest leave five hundred at a time, so
+/// that the first one rarely changes: the history sent to the model begins there.
+pub fn since_summary(mut db: bsqlite.Database, place_id: i64, upto: i64) -> Vec<Message> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let count = int_at(db.query_params("SELECT count(*) FROM message WHERE place_id = ? AND id > ?", [num(place_id), num(upto)])?, 0, 0)
+    let skip = if count > 1000 { (count - 501) / 500 * 500 } else { 0 }
+    messages_of(db.query_params("SELECT $MSG_COLS FROM message WHERE place_id = ? AND id > ? ORDER BY id LIMIT 1000 OFFSET ?", [num(place_id), num(upto), num(skip)])?)
+}
+
 pub fn waiting(mut db: bsqlite.Database, place_id: i64) -> Vec<Message> needs { std.sys.Fs } fails { bsqlite.Error } {
     messages_of(db.query_params("SELECT $MSG_COLS FROM message WHERE place_id = ? AND state = '$WAITING' ORDER BY id", [num(place_id)])?)
 }
