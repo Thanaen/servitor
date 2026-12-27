@@ -9,7 +9,7 @@ Il lui faut une machine Ubuntu 24.04, 25.10 ou Debian 13, de préférence à lui
 Avec un agent comme Claude Code, colle : « Installe servitor sur mon serveur en suivant https://servitor.thanaen.dev/installer.md ». Ou à la main :
 
 1. Crée une application sur le [portail Discord](https://discord.com/developers/applications). Active « Message Content Intent » et désactive « Public Bot », pour que toi seul puisses l'inviter. Invite le bot avec les droits : voir les salons, envoyer des messages, envoyer dans les fils, créer des fils publics, joindre des fichiers, intégrer des liens, lire l'historique, ajouter des réactions.
-2. Sur la machine, décompresse l'archive d'une version, puis lance :
+2. Sur la machine, décompresse l'archive de la [dernière version](https://github.com/Thanaen/servitor/releases/latest), puis lance :
 
    ```sh
    sudo deploy/install.sh
@@ -56,7 +56,7 @@ Le bot répond en message privé aux membres des serveurs qu'il sert, quand on l
 | Reprendre un profil Hermes | `sudo servitor-import --help` |
 | Lire le journal | `journalctl -u servitor-gateway` |
 
-**Mises à jour.** Écris `REPO=<owner>/<repo>` dans `/etc/servitor/update.conf`. Pour un dépôt privé, mets un jeton GitHub en lecture seule dans `/etc/servitor/update_token` (droits 600). Chaque nuit, la machine vérifie la signature, attend que le bot soit libre, sauvegarde, bascule, puis teste Discord, Claude et les conteneurs. Une version qui échoue est annulée et n'est plus retentée. Il ne dit rien quand tout s'est bien passé. Il te prévient d'un retour en arrière, ou après deux nuits sans pouvoir se mettre à jour.
+**Mises à jour.** Écris `REPO=Thanaen/servitor` dans `/etc/servitor/update.conf`. Pour une copie dans un dépôt privé, mets un jeton GitHub en lecture seule dans `/etc/servitor/update_token` (droits 600). Chaque nuit, la machine vérifie la signature, attend que le bot soit libre, sauvegarde, bascule, puis teste Discord, Claude et les conteneurs. Une version qui échoue est annulée et n'est plus retentée. Il ne dit rien quand tout s'est bien passé. Il te prévient d'un retour en arrière, ou après deux nuits sans pouvoir se mettre à jour.
 
 **Moins de demandes d'accord.** Avec `approvals = auto` dans `/etc/servitor/servitor.conf`, un modèle relit chaque action sensible et accepte celles qui suivent une demande normale. Les autres passent par les boutons, avec la raison. Un modèle peut se tromper : garde `demander` si une erreur coûterait cher.
 
