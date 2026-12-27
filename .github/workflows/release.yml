@@ -19,30 +19,29 @@ jobs:
     permissions: { contents: read, actions: read }
     outputs:
       version: ${{ steps.plan.outputs.version }}
-      sha: ${{ steps.plan.outputs.sha }}
       build: ${{ steps.plan.outputs.build }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { ref: "${{ github.event_name == 'pull_request' && github.sha || 'main' }}", fetch-depth: 0, persist-credentials: false }
+        with: { fetch-depth: 0, persist-credentials: false }
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           EVENT: ${{ github.event_name }}
         run: |
-          v=$(tools/version.sh); sha=$(git rev-parse HEAD); build=true
+          v=$(tools/version.sh); build=true
           if [ "$EVENT" != pull_request ]; then
             # Une lecture ratée arrête tout : elle ne vaut jamais « pas encore publiée ».
             tags=$(gh release list --exclude-drafts --limit 1000 --json tagName --jq '.[].tagName')
             if grep -qxF "v$v" <<< "$tags"; then
               build=false; echo "$v est déjà publiée." >> "$GITHUB_STEP_SUMMARY"
             else
-              # Une version s'installe seule partout : jamais sans une CI verte sur ce commit exact.
-              green=$(gh run list -w ci.yml -e push -c "$sha" -s success --json databaseId --jq length)
-              [ "$green" != 0 ] || { echo "::error::La CI de $sha n'est pas verte : rien n'est publié."; exit 1; }
+              # Une version s'installe seule partout : jamais sans une CI verte sur ce commit exact de main.
+              green=$(gh run list -w ci.yml -b main -e push -c "$GITHUB_SHA" -s success --json databaseId --jq length)
+              [ "$green" != 0 ] || { echo "::error::La CI de $GITHUB_SHA n'est pas verte : rien n'est publié."; exit 1; }
             fi
           fi
-          printf '%s\n' "version=$v" "sha=$sha" "build=$build" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "version=$v" "build=$build" >> "$GITHUB_OUTPUT"
 
   build:
     needs: plan
@@ -51,7 +50,7 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { ref: "${{ needs.plan.outputs.sha }}", fetch-depth: 0, persist-credentials: false }
+        with: { fetch-depth: 0, persist-credentials: false }
       - uses: ./.github/actions/blood
       - run: tools/version.sh --ecrire
       - run: tools/pack.sh
@@ -77,7 +76,7 @@ jobs:
     permissions: { contents: write }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { ref: "${{ needs.plan.outputs.sha }}", persist-credentials: false }
+        with: { persist-credentials: false }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: servitor, path: dist }
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq minisign
@@ -95,10 +94,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.plan.outputs.version }}
-          SHA: ${{ needs.plan.outputs.sha }}
         run: |
           # Un brouillon resté d'une publication interrompue est refait.
           draft=$(gh release list --limit 1000 --json tagName,isDraft --jq "any(.[]; .isDraft and .tagName == \"v$VERSION\")")
           [ "$draft" = false ] || gh release delete "v$VERSION" --yes
-          gh release create "v$VERSION" dist/* --draft --target "$SHA" --title "servitor $VERSION" --generate-notes
+          gh release create "v$VERSION" dist/* --draft --target "$GITHUB_SHA" --title "servitor $VERSION" --generate-notes
           gh release edit "v$VERSION" --draft=false --latest
