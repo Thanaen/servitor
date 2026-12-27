@@ -68,11 +68,20 @@ pub fn open(path: str) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.
 
 /// One more connection to a database that `open` prepared. Preparing takes the whole file for a moment, and
 /// connections that try it together refuse each other, so only the start of the service does it.
-pub fn join(path: str) -> bsqlite.Database needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+///
+/// Only `open` and `prove` walk the whole file: doing it again after each write of another thread costs more than the
+/// work itself. So this connection takes the indexes as right, and does not look for damage.
+pub fn join(path: str) -> bsqlite.Database needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } { connect(path, true)? }
+
+/// Fails when the structure of the file was damaged since `open`. It does not compare the indexes with their tables: the
+/// check of the nightly backup does.
+pub fn prove(path: str) needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } { bsqlite.Database.close(connect(path, false)?) }
+
+priv fn connect(path: str, trusted: bool) -> bsqlite.Database needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
     // The wait for a lock is a setting of an open connection, so opening itself never waits.
     let tries: u64 = 0
     loop {
-        let got = try bsqlite.Database.open_rw(path)
+        let got = if trusted { try bsqlite.Database.open_rw_trusted(path) } else { try bsqlite.Database.open_rw(path) }
         match move got {
             .Ok(d) => { let db = d; db.set_busy_timeout(std.time.seconds(20)); return move db }
             .Err(e) => if tries >= 400 || !(e is .Busy) { fail e },
