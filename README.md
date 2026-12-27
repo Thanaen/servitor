@@ -94,7 +94,9 @@ sudo tests/securite.sh                    # isolation, sur une machine installé
 sudo tests/majs.sh                        # mises à jour, retour arrière, restauration
 ```
 
-Pour publier : change `VERSION` dans `src/discord/commands.blood` et `version` dans `package.blood`, puis lance `tools/release.sh`. Il publie seulement quand la CI est verte sur ce commit.
+Pour publier : change `VERSION` dans `src/discord/commands.blood` et `version` dans `package.blood` par une PR, puis lance `tools/release.sh` depuis `main` à jour. Il publie seulement quand la CI est verte sur ce commit.
+
+Un problème ou une idée ? [Ouvre une issue](https://github.com/Thanaen/servitor/issues/new/choose). Les PR sont réservées aux collaborateurs : voir [CONTRIBUTING.md](CONTRIBUTING.md). Une faille se signale en privé : voir [SECURITY.md](SECURITY.md).
 
 ## Licence
 

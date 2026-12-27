@@ -1,0 +1,59 @@
+name: Bug report
+description: Something in servitor does not work as expected.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a problem. You can write in English or in French.
+        For a security issue, do not open a public issue: follow [SECURITY.md](https://github.com/Thanaen/servitor/blob/main/SECURITY.md).
+
+        This page is public. Never paste a token, and remove names and private messages from what you share.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what servitor did instead.
+      placeholder: |
+        1. I asked for a reminder every Monday at 9:00.
+        2. I expected one message a week.
+        3. The bot sent it twice.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: servitor version
+      description: Shown by `sudo servitor-doctor`. If it does not run, give the number in the archive name.
+      placeholder: 1.2.5
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Server
+      description: The system, and whether it is a real machine, a virtual machine or a container.
+      placeholder: Ubuntu 24.04, rented virtual machine
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of servitor-doctor
+      description: Run `sudo servitor-doctor` and read the output before you paste it.
+      render: text
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: The useful lines of `journalctl -u servitor-gateway`, if any. Read them before you paste them.
+      render: text
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you submit
+      options:
+        - label: I searched the existing issues and found no report of this problem.
+          required: true
+        - label: What I share contains no token and no private conversation.
+          required: true
