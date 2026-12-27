@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/Thanaen/servitor/security/advisories/new
+    about: Report it privately, not in a public issue.
+  - name: Install guide
+    url: https://servitor.thanaen.dev/en
+    about: What servitor does, and how to install it.
