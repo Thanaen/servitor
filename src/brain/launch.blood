@@ -14,7 +14,7 @@ pub fn brain_main() -> u8 needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, st
         std.sys.Fs.create_dir(dir)?
         std.sys.Fs.write_atomic("$dir/system.txt", std.bytes.of_str(jtext(v, "system")))?
         let args: Vec<str> = [
-            "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--replay-user-messages", "--no-session-persistence", "--strict-mcp-config", "--no-chrome", "--setting-sources", "",
+            "claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--replay-user-messages", "--no-session-persistence", "--strict-mcp-config", "--no-chrome", "--setting-sources", "",
             "--model", jtext(v, "model"), "--system-prompt-file", "$dir/system.txt",
         ]
         if jbool(v, "tools") {
@@ -23,7 +23,10 @@ pub fn brain_main() -> u8 needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, st
         } else {
             for a in ["--tools", ""] { args.push(a.clone()) }
         }
-        let cmd = std.sys.command("claude")
+        let setting = cache_setting(jtext(v, "cache"))
+        if !setting.is_empty() { args.insert(0, setting)? }
+        // `env` adds the setting to those of the service, then becomes `claude`.
+        let cmd = std.sys.command("env")
         cmd.args = args
         cmd.cwd = dir
         // The gateway sends nothing more before this line, so nothing meant for `claude` was read here.
