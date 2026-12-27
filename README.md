@@ -85,7 +85,7 @@ Une adresse que personne n'a écrite ni affichée demande un accord avant d'êtr
 
 ## Développer
 
-Le code est dans `src/`, l'installation dans `deploy/`, le logo dans `brand/`, le site dans `site/` (`cd site && vercel deploy --prod` le met en ligne). Les scripts de `tools/` compilent et testent dans une machine Linux depuis Windows.
+Le code est dans `src/`, l'installation dans `deploy/`, le logo dans `brand/`, le site dans `site/` (Vercel le met en ligne quand un commit de `main` y touche). Les scripts de `tools/` compilent et testent dans une machine Linux depuis Windows.
 
 ```sh
 blood check --all-errors && tools/lint.sh && blood test    # le code. `tools/lint.sh --accepter` garde une remarque relue
