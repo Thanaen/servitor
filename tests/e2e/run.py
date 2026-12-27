@@ -253,14 +253,14 @@ async def rattrapage_refuse(w):  # Discord limits and fails while the bot reads 
     assert "perdu (404)" in log() and w.identified == 2 and w.resumed == 0, log()[-600:]
 
 @scenario
-async def rattrapage_auteur_inconnu(w):  # Discord does not say who is a member: the message waits for the next new session
+async def rattrapage_auteur_inconnu(w):  # Discord does not say who is a member: the message waits until it does
     fresh = lambda: w.set("delete from meta where key in ('ws_id', 'ws_url', 'ws_seq') or key like 'membre:%'"); log = lambda: open(w.dir + "/gateway.log").read()
     await w.say("salut", who="2", channel="c1", guild="g"); await w.ask("dis avant", who="2"); await w.ask("dis avant", who="3"); w.kill(); fresh(); w.msg("dis enfin lu", who="3"); lookups = []
     for i in range(4): w.msg(f"connu {i}", who="2")  # already seen in a server: heard anyway, and asked about once
     w.msg("ma réponse", who=ME, channel="dm2")  # its own message is never looked up
     w.refuse_reads = lambda p: (lookups.append(p), web.Response(status=503))[1] if "/members/" in p else None
-    w.up(); await w.until(lambda: "dm3 (auteur non vérifié)" in log(), "auteur non vérifié", 20); assert sorted(lookups) == ["/guilds/g/members/2"] * 3 + ["/guilds/g/members/3"] * 3 and w.sql("select count(*) from message where body like 'connu %'") == [(4,)] and not w.sql("select 1 from message where body = 'dis enfin lu'"), lookups
-    w.kill(); fresh(); w.refuse_reads = None; w.up(); await w.until(lambda: [x for x in w.sent if x["content"] == "enfin lu"], "message lu à la session suivante")
+    w.up(); await w.until(lambda: "dm3 (auteur non vérifié)" in log(), "auteur non vérifié", 20); assert sorted(lookups) == ["/guilds/g/members/2"] * 3 + ["/guilds/g/members/3"] * len(lookups[3:]) and 6 <= len(lookups) <= 8 and w.sql("select count(*) from message where body like 'connu %'") == [(4,)] and not w.sql("select 1 from message where body = 'dis enfin lu'"), lookups
+    n = w.identified; w.refuse_reads = None; await w.until(lambda: [x for x in w.sent if x["content"] == "enfin lu"], "message lu sans nouvelle session"); assert w.identified == n and w.resumed == 0
 
 @scenario
 async def rattrapage_interrompu(w):  # stopped while it reads what it missed: the next start reads the rest
@@ -271,6 +271,21 @@ async def rattrapage_interrompu(w):  # stopped while it reads what it missed: th
     n = w.resumed; w.kill(); w.up(); await w.until(lambda: w.resumed == n + 1, "reprise ordinaire")
     w.kill(); w.set("update meta set value = '3' where key = 'ws_missed'"); w.up()  # given up: said once, and the next absence has its three tries again
     await w.until(lambda: w.resumed == n + 2, "reprise après abandon"); assert w.sql("select value from meta where key = 'ws_missed'") == [("",)] and "rattrapage abandonné" in open(w.dir + "/gateway.log").read()
+
+@scenario
+async def rattrapage_en_panne(w):  # Discord refuses every reading: the bot soon hears people again, and reads what it missed later in the same session
+    places = [f"c{i}" for i in range(1, 31)]; log = lambda: open(w.dir + "/gateway.log").read(); count = lambda q: w.sql("select count(*) from message where body " + q)[0][0]
+    for ch in places: await w.say("avant", who="2", channel=ch, guild="g")
+    await w.say("avant", who="4"); await w.until(lambda: count("= 'avant'") == 31, "messages d'avant"); w.kill(); w.set("delete from meta where key like 'ws_%'"); asked = []
+    for ch in places: w.msg("raté 1", who="2", channel=ch, guild="g"); w.msg("raté 2", who="2", channel=ch, guild="g")
+    w.msg("raté effacé", who="4"); bad = places
+    w.refuse_reads = lambda p: (asked.append(p), web.Response(status=503))[1] if p.split("/")[2] in [*bad, "dm4"] and p.endswith("/messages") else None
+    w.up(); await w.until(lambda: w.identified == 2, "retour"); t = time.time(); await w.ask("dis je t'entends"); assert time.time() - t < 8 and len(asked) <= 60, (time.time() - t, len(asked))
+    assert count("like 'raté%'") == 0; await w.command("effacer-historique", who="4")
+    bad = places[:7]; await w.until(lambda: count("like 'raté%'") == 46, "les lieux sains, derrière sept lieux refusés", 30)
+    w.refuse_reads = None; await w.until(lambda: count("like 'raté%'") == 60, "relecture dans la même session", 30); assert w.identified == 2 and w.resumed == 0
+    for ch in places: assert [r[0] for r in w.sql(f"select body from message m join place p on p.id = m.place_id where p.discord_id = '{ch}' and body like 'raté%' order by m.id")] == ["raté 1", "raté 2"], ch
+    await w.until(lambda: w.sql("select value from meta where key = 'ws_missed'") == [("",)], "rattrapage fini"); assert "nouvel essai bientôt" in log() and count("= 'raté effacé'") == 0
 
 @scenario
 async def discord_en_panne(w):

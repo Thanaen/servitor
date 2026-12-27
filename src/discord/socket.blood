@@ -7,6 +7,10 @@ priv struct Session {
     pub url: str = ""
     /// An event that stopped the process twice. It is not handled again.
     pub skip: i64 = 0
+    /// Discord ids of the places that an absence left unread.
+    pub unread: Vec<str> = []
+    /// How many times places were read since the session began.
+    pub reads: i64 = 0
 }
 
 /// Why a connection ended.
@@ -114,6 +118,7 @@ priv fn serve_socket(mut db: bsqlite.Database, c: Config, bot: Bot, mut s: Sessi
                 if !beat(mut w, s) { return .Retry }
                 acked = false
                 next_beat = std.sys.Clock.now() + every
+                if !s.unread.is_empty() { catch_up(mut db, c, bot, mut w, mut s, every, mut next_beat)? }
                 continue
             }
             _ => return .Retry
@@ -168,7 +173,10 @@ priv fn serve_socket(mut db: bsqlite.Database, c: Config, bot: Bot, mut s: Sessi
         if kind == "READY" || kind == "RESUMED" {
             log("discord: $kind")
             servitor.store.set_meta(mut db, "discord_ok", "${wall()}")?
-            if kind == "READY" { catch_up(mut db, c, bot, mut w, s, every, mut next_beat)? }
+            if kind == "READY" {
+                s.reads = 0
+                catch_up(mut db, c, bot, mut w, mut s, every, mut next_beat)?
+            }
         }
     }
 }
@@ -203,30 +211,45 @@ priv fn on_message(mut db: bsqlite.Database, c: Config, bot: Bot, d: std.json.Va
 /// answers in less than 120 ms, and then wait as long as it asks.
 priv const READERS: u64 = 6
 
+/// Times the places that Discord refused are read again, one heartbeat apart, before the bot gives up: about ten minutes.
+priv const READS: i64 = 15
+
+priv const NOT_ASKED: str = "pas demandé"
+
 /// What was said in one place while the bot was away, oldest first.
 priv struct Missed {
     place: u64
     said: Vec<std.json.Value> = []
     /// Why the rest could not be read. Empty when all of it was.
     why: str = ""
+    /// Whether another try may get it.
+    again: bool = false
 }
 
-/// `banned` is shared by the readers: after a ban, the places left are not asked for.
-priv fn read_missed(c: Config, bot: Bot, i: u64, place: str, since: str, banned: std.sync.Atomic<bool>) -> Missed needs { http.Client, std.sys.Clock } {
+/// Shared by the readers: `refused`, the places refused in a row, and `banned`. When each reader may have been refused,
+/// or after a ban, the places left are not asked for.
+priv fn read_missed(c: Config, bot: Bot, i: u64, place: str, since: str, tries: u64, refused: std.sync.Atomic<u64>, banned: std.sync.Atomic<bool>) -> Missed needs { http.Client, std.sys.Clock } {
     let out = Missed { place: i }
     let after = since.clone()
     for _ in 0..20u64 {
-        if banned.load(.Relaxed) { out.why = "Discord nous bloque"; return out }
-        let got = try ask_again(c, bot.token, "/channels/$place/messages?limit=50&after=$after", 3)
+        if banned.load(.Relaxed) || refused.load(.Relaxed) >= READERS { out.why = NOT_ASKED; out.again = true; return out }
+        let got = try ask_again(c, bot.token, "/channels/$place/messages?limit=50&after=$after", tries, std.sys.Clock.now() + 10_000_000_000)
         let page = match got {
             .Ok(r) => {
-                if r.status == 429 && asked_wait(r) > BAN { banned.store(true, .Relaxed) }
+                if r.status == 429 || r.status >= 500 {
+                    if r.status == 429 && asked_wait(r) > BAN { banned.store(true, .Relaxed) }
+                    let _ = refused.fetch_add(1, .Relaxed)
+                    out.why = "${r.status}"
+                    out.again = true
+                    return out
+                }
+                refused.store(0, .Relaxed)
                 if !r.ok() { out.why = "${r.status}"; return out }
                 let v = r.json()
                 if !v.is_array() { out.why = "réponse illisible"; return out }
                 jelems(v)
             }
-            .Err(e) => { out.why = e.why.clone(); return out }
+            .Err(e) => { let _ = refused.fetch_add(1, .Relaxed); out.why = e.why.clone(); out.again = true; return out }
         }
         page.reverse()
         for m in page { after = jtext(m, "id"); out.said.push(m.clone()) }
@@ -237,16 +260,27 @@ priv fn read_missed(c: Config, bot: Bot, i: u64, place: str, since: str, banned:
 }
 
 /// Reads what was said while the bot was away, when Discord could not replay it. The socket waits meanwhile, so the
-/// heartbeats leave from here.
-priv fn catch_up(mut db: bsqlite.Database, c: Config, bot: Bot, mut w: http.WsConn, s: Session, every: u64, mut next_beat: u64) needs { std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Random, http.Client, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bsqlite.Error } {
+/// heartbeats leave from here. What Discord refused stays in `s.unread`, for the next heartbeat:
+/// it is read again from the last message stored there, so never behind a newer order or an erased history.
+priv fn catch_up(mut db: bsqlite.Database, c: Config, bot: Bot, mut w: http.WsConn, mut s: Session, every: u64, mut next_beat: u64) needs { std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Random, http.Client, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bsqlite.Error } {
     let missed: i64 = 0
     let unread: Vec<str> = []
-    let places = servitor.store.last_heard(mut db)?
+    let heard = servitor.store.last_heard(mut db)?
+    let places: Vec<(str, str, str)> = if s.reads == 0 { heard.clone() } else { [] }
+    if s.reads > 0 { for id in s.unread { for p in heard { if p.0 == id { places.push(p.clone()) } } } }
+    s.reads += 1
+    // The next heartbeat is another try.
+    let tries: u64 = if s.reads == 1 { 3 } else { 1 }
+    let refused = std.sync.Atomic.new(0u64)
     let banned = std.sync.Atomic.new(false)
+    // The places that were not asked for come first next time.
+    let first: Vec<str> = []
+    let last: Vec<str> = []
+    let unsure: i64 = 0
     let ch: std.sync.Channel<Missed> = std.sync.Channel.new(1)
     defer std.sync.Channel.release(move ch)
     scope {
-        let readers = fork { std.tasks.for_n_unordered(places.len(), READERS, { i => let _ = ch.send(read_missed(c, bot, i, places[i].0, places[i].1, banned)) }) }
+        let readers = fork { std.tasks.for_n_unordered(places.len(), READERS, { i => let _ = ch.send(read_missed(c, bot, i, places[i].0, places[i].1, tries, refused, banned)) }) }
         errdefer std.tasks.Task.cancel(move readers)
         let left = places.len()
         while left > 0 {
@@ -256,18 +290,19 @@ priv fn catch_up(mut db: bsqlite.Database, c: Config, bot: Bot, mut w: http.WsCo
             left -= 1
             let p = places[got.place]
             let why = got.why.clone()
+            let again = got.again
             let checked = ""
             let welcome = !p.2.is_empty()
             for m in got.said {
                 beat_if_due(mut w, s, every, mut next_beat)
                 let author = jtext(m, "author.id")
                 if p.2.is_empty() && author != bot.id && author != checked {
-                    // No heartbeat leaves meanwhile, hence ten seconds at most.
-                    match admitted(mut db, c, bot, author, 3, std.sys.Clock.now() + 10_000_000_000)? {
+                    // No heartbeat leaves meanwhile, hence ten seconds at most, and three such waits.
+                    let known: Option<bool> = if unsure < 3 { admitted(mut db, c, bot, author, tries, std.sys.Clock.now() + 10_000_000_000)? } else { .None }
+                    match known {
                         .Some(yes) => { welcome = yes }
-                        // Left unread rather than taken for a stranger's: the next new session starts from here again, unless
-                        // somebody writes here before.
-                        .None => { why = "auteur non vérifié"; break }
+                        // Left unread rather than taken for a stranger's.
+                        .None => { unsure += 1; why = "auteur non vérifié"; again = true; break }
                     }
                     checked = author.clone()
                 }
@@ -282,11 +317,15 @@ priv fn catch_up(mut db: bsqlite.Database, c: Config, bot: Bot, mut w: http.WsCo
                 missed += 1
             }
             if !why.is_empty() { unread.push("${p.0} ($why)") }
+            if again { if why == NOT_ASKED { first.push(p.0.clone()) } else { last.push(p.0.clone()) } }
         }
         std.tasks.Task.join_ok(move readers)
     }
-    servitor.store.set_meta(mut db, "ws_missed", "")?
+    for id in last { first.push(id.clone()) }
+    s.unread = if banned.load(.Relaxed) || s.reads > READS { [] } else { first }
+    // While places are left, a stop makes the next start read again.
+    servitor.store.set_meta(mut db, "ws_missed", if s.unread.is_empty() { "" } else { "1" })?
     beat_if_due(mut w, s, every, mut next_beat)
     if missed > 0 { log("discord: $missed messages rattrapés") }
-    if !unread.is_empty() { log("discord: lieux non relus en entier : ${std.text.join(unread, ", ")}") }
+    if !unread.is_empty() && (s.reads == 1 || s.unread.is_empty()) { log("discord: lieux non relus en entier${if s.unread.is_empty() { "" } else { ", nouvel essai bientôt" }} : ${std.text.join(unread, ", ")}") }
 }

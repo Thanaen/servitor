@@ -28,7 +28,8 @@ pub fn ask_again(c: Config, token: str, path: str, tries: u64, until: u64 = 0) -
     let pause: i64 = 1
     loop {
         let now = std.sys.Clock.now()
-        let secs: u64 = if until == 0 { 30 } else if until > now { std.num.min(30, (until - now) / 1_000_000_000 + 1) } else { 1 }
+        if until > 0 && now >= until { fail WebFail { why: "Discord tarde trop" } }
+        let secs: u64 = if until == 0 { 30 } else { std.num.min(30, (until - now) / 1_000_000_000 + 1) }
         let got = try ask(c, token, .Get, path, "", secs)
         let wait = match got {
             .Ok(r) => if r.status == 429 { asked_wait(r) } else if r.status >= 500 { pause } else { return r.clone() },
