@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Fake `claude`: same stream-json protocol, no model. It obeys orders written in the last message:
-  dis X | outil NOM {json} | lent N | panne X | deconnecte
+  dis X | outil NOM {json} | lent N | panne X | deconnecte | outils
 Several orders are separated by « ;; ». The relay to the tools is the real one."""
 import base64, json, os, re, subprocess, sys, threading, time, queue
 a = sys.argv[1:]
@@ -54,6 +54,7 @@ while True:
         if w == "dis": said = rest
         elif w == "systeme": said = system[:600] + " … " + system[-1190:]
         elif w == "contexte": said = text[-1800:]
+        elif w == "outils": said = " ".join(tools)
         elif w == "images": said = f"{images} image(s)"
         elif w == "consignes": said = system
         elif w == "lent":
