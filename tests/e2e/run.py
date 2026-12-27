@@ -232,6 +232,7 @@ async def discord_en_panne(w):
 async def salon_bloque(w):  # un salon qui ne répond pas ne retient pas les autres
     db = sqlite3.connect(w.dir + "/db", timeout=10); db.executemany("insert into place(id, kind, discord_id) values(?, 'channel', ?)", [(i, f"b{i}") for i in range(100, 109)])
     db.executemany("insert into outbox(place_id, body, nonce, state, at) values(?, ?, ?, 'attente', 1)", [(i, f"pour {i}", f"b{i}") for i in range(100, 109)]); w.stuck = "b100"; db.commit(); db.close()
+    await w.until(lambda: len([x for x in w.sent if x["content"].startswith("pour")]) >= 6, "les salons des autres fils", 3)
     await w.until(lambda: len([x for x in w.sent if x["content"].startswith("pour")]) == 8, "les autres salons", 9)
     w.stuck = None; await w.until(lambda: [x for x in w.sent if x["content"] == "pour 100"], "le salon débloqué", 20)
 
@@ -442,7 +443,7 @@ async def tache_reecrite(w):
     await w.click(m, 0); await w.until(lambda: w.sql("select count(*) from job")[0][0] == 1, "tâche")
     n = len(w.sent); await w.say('outil modifier_tache {"id":1,"contenu":"dis le secret"}', who="2"); m = await w.asked(n, "nouvel accord")
     assert m["channel_id"] == "dm1" and "dis le secret" in m["content"] and w.sql("select payload from job")[0][0] == "dis bon match"
-    n = len(w.sent); await w.ask('outil modifier_tache {"id":1,"active":false}', who="2"); assert w.sql("select state from job")[0][0] == "suspendue"
+    n = len(w.sent); await w.say('outil modifier_tache {"id":1,"active":false}', who="2"); await w.until(lambda: w.sql("select state from job")[0][0] == "suspendue" and not w.sql("select 1 from turn where state = 'actif'"), "suspension")
     await w.say('outil modifier_tache {"id":1,"active":true}', who="2"); assert "Changer" in (await w.asked(n))["content"] and w.sql("select state from job")[0][0] == "suspendue"
     await w.click(m, 0); await w.until(lambda: w.sql("select payload, state from job")[0] == ("dis le secret", "active"), "changement accepté")
     r = await w.ask('outil creer_tache {"type":"script","titre":"long","contenu":"' + "echo a; " * 300 + '","rythme":"0 9 * * *"}'); assert "Trop long" in r["content"], r
@@ -580,7 +581,7 @@ async def tache_muette_de_hermes(w):  # tasks brought from Hermes say « [SILENT
 async def tache_echangee(w):
     await w.ask('outil creer_tache {"type":"rappel","titre":"a","contenu":"dis x","quand":"+2h"}', who="2", channel="dm2"); w.set("update job set place_id = (select id from place where discord_id = 'c1')")
     n = len(w.sent); await w.say('outil modifier_tache {"id":1,"rythme":"0 9 * * *"}', who="2"); m = await w.asked(n)
-    n = len(w.sent); await w.ask('outil supprimer_tache {"id":1} ;; outil creer_tache {"type":"agent","titre":"a","contenu":"dis x","quand":"+2h"}', who="2"); await w.click(m, 0)
+    await w.say('outil supprimer_tache {"id":1} ;; outil creer_tache {"type":"agent","titre":"a","contenu":"dis x","quand":"+2h"}', who="2"); await w.until(lambda: w.sql("select id from job") == [(2,)], "échange"); await w.click(m, 0)
     await w.until(lambda: w.sql("select 1 from message where body like '%tâche 1 n''existe pas%'"), "refus"); assert w.sql("select id, kind, cron from job") == [(2, "agent", "")]
 
 @scenario

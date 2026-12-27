@@ -8,7 +8,7 @@ priv fn thread(c: Config, bot: Bot, name: str, n: u64) needs { http.Client, http
         defer bsqlite.Database.close(move db)
         if name == "travail" { work_loop(mut db, c, bot, n == 0)? }
         if name == "horloge" { clock_loop(mut db, c, bot)? }
-        if name == "envoi" { send_loop(mut db, c, bot)? }
+        if name == "envoi" { send_loop(mut db, c, bot, n)? }
         if name == "discord" { listen_discord(mut db, c, bot)? }
     } catch { e => log("base de données : $e") }
     log("le fil « $name » s'est arrêté")

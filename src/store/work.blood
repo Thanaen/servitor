@@ -141,8 +141,9 @@ pub fn enqueue(mut db: bsqlite.Database, m: Outgoing, now: i64) needs { std.sys.
 }
 
 /// The oldest message to send. A place whose first message waits for a retry blocks its later ones, to keep order.
-pub fn next_outgoing(mut db: bsqlite.Database, now: i64) -> Option<Outgoing> needs { std.sys.Fs } fails { bsqlite.Error } {
-    let heads = db.query("SELECT min(id) FROM outbox WHERE state = 'attente' GROUP BY place_id ORDER BY 1")?
+/// Only looks at the places whose number modulo `parts` is `part`.
+pub fn next_outgoing(mut db: bsqlite.Database, now: i64, part: i64 = 0, parts: i64 = 1) -> Option<Outgoing> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let heads = db.query_params("SELECT min(id) FROM outbox WHERE state = 'attente' AND place_id % ? = ? GROUP BY place_id ORDER BY 1", [num(parts), num(part)])?
     for i in 0..heads.len() {
         let r = db.query_params("SELECT id, place_id, body, reply_to, buttons, file_name, file, job_id, job_run_id, approval_id, remember, nonce, tries FROM outbox WHERE id = ? AND next_try <= ?", [num(int_at(heads, i, 0)), num(now)])?
         if r.is_empty() { continue }

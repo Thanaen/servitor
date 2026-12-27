@@ -70,3 +70,28 @@ priv fn start_writing(path: str) -> str needs { std.sys.Fs, std.sys.Clock } {
         ""
     } catch { e => "écrivain : $e" }
 }
+
+priv fn complain(path: str, start: u64) -> str needs { std.sys.Fs, std.sys.Clock } {
+    try {
+        let db = join(path)?
+        defer bsqlite.Database.close(move db)
+        // All together, each time.
+        for n in 0..20u64 {
+            while std.sys.Clock.now() < start + n * 40_000_000 { std.sys.Clock.sleep(std.time.millis(1)) }
+            let _ = add_feedback(mut db, "la même panne $n", "x", false, 1, false)?
+        }
+        ""
+    } catch { e => "$e" }
+}
+
+test "the same problem seen by several threads at once is one report" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let path = "/tmp/servitor-feedback-${std.text.to_hex(std.sys.Random.bytes(6)?)}.db"
+        let db = open(path)?
+        defer bsqlite.Database.close(move db)
+        let start = std.sys.Clock.now() + 300_000_000
+        std.tasks.for_n_unordered(8, 8, { _ => let bad = complain(path, start); if !bad.is_empty() { std.sys.Stdio.eprintln(bad) } })
+        assert int_at(db.query("SELECT count(*) FROM feedback WHERE seen = 8")?, 0, 0) == 20
+        for end in ["", "-wal", "-shm"] { let _ = try std.sys.Fs.remove("$path$end") }
+    }
+}

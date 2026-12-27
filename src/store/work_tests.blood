@@ -38,3 +38,25 @@ test "the outbox keeps order inside a place and never sends twice" {
         assert recent(mut db, 1, 0, 10)?.len() == 1
     }
 }
+
+test "each sender sees only its places, and together they see them all" {
+    provide { std.sys.Host } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        prepare(mut db)?
+        // Place 0 is what a message without a known place has.
+        for p in 0i64..9 { for b in ["a", "b"] { enqueue(mut db, Outgoing { place_id: p, body: b.clone(), nonce: "$b$p" }, 1)? } }
+        for part in 0i64..4 {
+            let seen: Vec<str> = []
+            loop {
+                match next_outgoing(mut db, 10, part, 4)? {
+                    .Some(m) => { assert m.place_id % 4 == part; seen.push(m.nonce.clone()); sent_outgoing(mut db, m, "d${m.nonce}", "Servitor", 10)? }
+                    .None => break,
+                }
+            }
+            assert seen.len() == if part == 0 { 6 } else { 4 }
+            assert seen[0] == "a$part" && seen[1] == "b$part"
+        }
+        assert outbox_left(mut db)? == 0
+    }
+}
