@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Servitor, a Discord bot for a small group</title>
+<meta name="description" content="It chats, remembers, works in its own container and updates itself. Runs on your server.">
+<meta name="theme-color" content="#090909">
+<link rel="canonical" href="https://servitor.thanaen.dev/en">
+<link rel="alternate" hreflang="fr" href="https://servitor.thanaen.dev/">
+<link rel="alternate" hreflang="en" href="https://servitor.thanaen.dev/en">
+<meta property="og:type" content="website">
+<meta property="og:locale" content="en_US">
+<meta property="og:url" content="https://servitor.thanaen.dev/en">
+<meta property="og:title" content="Servitor, a Discord bot for a small group">
+<meta property="og:description" content="It chats, remembers, works in its own container and updates itself.">
+<meta property="og:image" content="https://servitor.thanaen.dev/assets/carte.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Servitor: a hooded drop of blood with one optical eye">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
+<link rel="alternate" type="text/plain" href="/llms.txt">
+<link rel="preload" href="/assets/martian-mono.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/style.css">
+<script src="/script.js" defer></script>
+</head>
+<body>
+<main>
+  <header class="hero">
+    <a class="lang" href="/" hreflang="fr" lang="fr">Français</a>
+    <div class="intro">
+      <h1><img src="/assets/logo.svg" alt="Servitor" width="575" height="207"></h1>
+      <p class="pitch">a Discord bot for a small group you trust. it <mark>chats</mark>, <mark>remembers</mark>, <mark>works</mark> in its own container and updates <mark>itself</mark>.</p>
+      <div class="copy">
+        <p id="prompt">Install servitor on my server by following <span>https://servitor.thanaen.dev<wbr>/en/install.md</span></p>
+        <button type="button" data-copy="prompt" data-done="copied">copy</button>
+      </div>
+      <p class="note">Paste this into Claude Code or Codex. The bot replies in your language, but its commands, buttons and settings are in <strong>French</strong>.</p>
+    </div>
+    <div class="regard" aria-hidden="true"></div>
+  </header>
+
+  <section aria-label="What it does">
+    <article>
+      <img class="pose" src="/assets/repond.png" alt="" width="128" height="128">
+      <div>
+        <h2>It answers</h2>
+        <p>In direct messages, when mentioned, and in its threads. It remembers what you tell it, and a memory stays in the conversation where it was born.</p>
+      </div>
+      <div class="chat">
+        <p><b>Léa</b> servitor, remember that Sam doesn’t eat meat</p>
+        <p class="bot"><b>servitor</b> Got it, for this channel.</p>
+      </div>
+    </article>
+    <article>
+      <img class="pose" src="/assets/travaille.png" alt="" width="128" height="128" loading="lazy">
+      <div>
+        <h2>It works</h2>
+        <p>It reads the web, makes files and runs commands, all inside its own container. Once, or every Monday at 9.</p>
+      </div>
+      <div class="chat">
+        <p><b>Sam</b> servitor, put these three screenshots in a PDF</p>
+        <p class="bot"><b>servitor</b> Here you go. <span class="file">screenshots.pdf</span></p>
+      </div>
+    </article>
+    <article>
+      <img class="pose" src="/assets/demande.png" alt="" width="128" height="128" loading="lazy">
+      <div>
+        <h2>It asks</h2>
+        <p>Before a sensitive action, it shows exactly what it is about to do and waits for approval.</p>
+      </div>
+      <div class="chat" lang="fr">
+        <p class="bot"><b>servitor</b> <strong>Accord demandé</strong><br>Ouvrir data.gouv.fr à mes conteneurs.</p>
+        <p class="choices"><span>Accepter</span><span>Refuser</span></p>
+      </div>
+    </article>
+    <article>
+      <img class="pose" src="/assets/tait.png" alt="" width="128" height="128" loading="lazy">
+      <div>
+        <h2>It stays quiet</h2>
+        <p>When nobody is talking to it anymore, it lets go. <code>/chut</code> silences it for a few hours, <code>stop</code> ends what it is doing.</p>
+      </div>
+      <div class="chat" lang="fr">
+        <p><b>Léa</b> /chut</p>
+        <p class="bot"><b>servitor</b> Silence ici pendant 4 h. Une mention me réveille.</p>
+      </div>
+    </article>
+  </section>
+
+  <section class="limits">
+    <h2>What it cannot do</h2>
+    <ul>
+      <li><b>Read your secrets.</b> The brain only has the Claude token. The containers have none.</li>
+      <li><b>Search your machine.</b> Its containers cannot see the server, the local network or the other channels.</li>
+      <li><b>Stay broken.</b> An update that fails is undone, and the previous version comes back.</li>
+    </ul>
+  </section>
+
+  <section class="install" id="install">
+    <h2>Install it by hand</h2>
+    <p>You need a server running Ubuntu 24.04, 25.10 or Debian 13, 2 GB of memory, a Claude subscription and a bot created on the <a href="https://discord.com/developers/applications">Discord portal</a>.</p>
+    <div class="copy">
+<pre id="commands" tabindex="0" aria-label="Install commands"><i># in the archive of the <a href="https://github.com/Thanaen/servitor/releases/latest">latest version</a>, once unpacked</i>
+sudo deploy/install.sh
+
+<i># your Discord ID, on the “owner” line, and your time zone, on “tz”</i>
+sudoedit /etc/servitor/servitor.conf
+
+<i># the two secrets. “claude setup-token”, on a machine</i>
+<i># with a browser, gives the first. Nothing is displayed.</i>
+sudo servitor-secret claude_token
+sudo servitor-secret discord_token
+
+<i># updates, every night</i>
+echo 'REPO=Thanaen/servitor' | sudo tee /etc/servitor/update.conf
+
+sudo systemctl start servitor-gateway
+sudo servitor-doctor</pre>
+      <button type="button" data-copy="commands" data-done="copied">copy</button>
+    </div>
+    <p class="note">Every step in detail, including the signature check: <a href="/en/install.md">install.md</a></p>
+  </section>
+</main>
+<footer>
+  <p><a href="https://github.com/Thanaen/servitor">Code on GitHub</a>. Written in <a href="https://blood-lang.org">Blood</a> by <a href="https://thanaen.dev">Thanaen</a>.</p>
+</footer>
+<p class="sr" role="status"></p>
+</body>
+</html>

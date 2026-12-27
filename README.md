@@ -1,4 +1,4 @@
-# servitor
+<h1><a href="https://servitor.thanaen.dev"><img src="brand/logo.svg" alt="servitor" width="360"></a></h1>
 
 Un bot Discord pour un petit groupe de confiance, écrit en [Blood](https://github.com/anomalyco/blood). Il discute, se souvient, lance des automatisations, lit le web, travaille dans son propre conteneur et se met à jour seul. Son cerveau est le CLI Claude, avec un abonnement.
 
@@ -6,8 +6,10 @@ Il lui faut une machine Ubuntu 24.04, 25.10 ou Debian 13, de préférence à lui
 
 ## Installer
 
-1. Crée une application sur le [portail Discord](https://discord.com/developers/applications). Active « Message Content Intent » et désactive « Public Bot », pour que toi seul puisses l'inviter. Invite le bot avec les droits : voir les salons, envoyer des messages, envoyer dans les fils, créer des fils publics, joindre des fichiers, intégrer des liens, lire l'historique, ajouter des réactions.
-2. Sur la machine, décompresse l'archive d'une version, puis lance :
+Avec un agent comme Claude Code, colle : « Installe servitor sur mon serveur en suivant https://servitor.thanaen.dev/installer.md ». Ou à la main :
+
+1. Crée une application sur le [portail Discord](https://discord.com/developers/applications). Dans « Installation », mets « Install Link » sur « None ». Dans « Bot », active « Message Content Intent » et désactive « Public Bot », pour que toi seul puisses l'inviter. Invite-le avec ce lien, où `ID` est l'identifiant de l'application : `https://discord.com/oauth2/authorize?client_id=ID&scope=bot+applications.commands&permissions=309237763136`.
+2. Sur la machine, décompresse l'archive de la [dernière version](https://github.com/Thanaen/servitor/releases/latest), puis lance :
 
    ```sh
    sudo deploy/install.sh
@@ -54,7 +56,7 @@ Le bot répond en message privé aux membres des serveurs qu'il sert, quand on l
 | Reprendre un profil Hermes | `sudo servitor-import --help` |
 | Lire le journal | `journalctl -u servitor-gateway` |
 
-**Mises à jour.** Écris `REPO=<owner>/<repo>` dans `/etc/servitor/update.conf`. Pour un dépôt privé, mets un jeton GitHub en lecture seule dans `/etc/servitor/update_token` (droits 600). Chaque nuit, la machine vérifie la signature, attend que le bot soit libre, sauvegarde, bascule, puis teste Discord, Claude et les conteneurs. Une version qui échoue est annulée et n'est plus retentée. Il ne dit rien quand tout s'est bien passé. Il te prévient d'un retour en arrière, ou après deux nuits sans pouvoir se mettre à jour.
+**Mises à jour.** Écris `REPO=Thanaen/servitor` dans `/etc/servitor/update.conf`. Pour une copie dans un dépôt privé, mets un jeton GitHub en lecture seule dans `/etc/servitor/update_token` (droits 600). Chaque nuit, la machine vérifie la signature, attend que le bot soit libre, sauvegarde, bascule, puis teste Discord, Claude et les conteneurs. Une version qui échoue est annulée et n'est plus retentée. Il ne dit rien quand tout s'est bien passé. Il te prévient d'un retour en arrière, ou après deux nuits sans pouvoir se mettre à jour.
 
 **Moins de demandes d'accord.** Avec `approvals = auto` dans `/etc/servitor/servitor.conf`, un modèle relit chaque action sensible et accepte celles qui suivent une demande normale. Les autres passent par les boutons, avec la raison. Un modèle peut se tromper : garde `demander` si une erreur coûterait cher.
 
@@ -81,7 +83,7 @@ Une adresse que personne n'a écrite ni affichée demande un accord avant d'êtr
 
 ## Développer
 
-Le code est dans `src/`, l'installation dans `deploy/`. Les scripts de `tools/` compilent et testent dans une machine Linux depuis Windows.
+Le code est dans `src/`, l'installation dans `deploy/`, le logo dans `brand/`, le site dans `site/` (`cd site && vercel deploy --prod` le met en ligne). Les scripts de `tools/` compilent et testent dans une machine Linux depuis Windows.
 
 ```sh
 blood check --all-errors && tools/lint.sh && blood test    # le code. `tools/lint.sh --accepter` garde une remarque relue
@@ -93,3 +95,7 @@ sudo tests/majs.sh                        # mises à jour, retour arrière, rest
 ```
 
 Pour publier : change `VERSION` dans `src/discord/commands.blood` et `version` dans `package.blood`, puis lance `tools/release.sh`. Il publie seulement quand la CI est verte sur ce commit.
+
+## Licence
+
+[MIT](LICENSE). Les polices du site, Anton et Martian Mono, sont sous licence OFL : leurs textes sont dans `site/assets/`.
