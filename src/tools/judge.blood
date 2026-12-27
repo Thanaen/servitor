@@ -93,7 +93,7 @@ priv fn agreed(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, a: Ask) ->
 /// Asks a model without tools whether a call is ordinary. Anything but a clear yes goes to a person.
 priv fn judge(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, a: Ask) -> (bool, str) needs { http.Client, std.sys.Fs, std.sys.Clock, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
     // What cannot be read whole is not judged.
-    if servitor.domain.char_count(a.args) > 60_000 { return (false, "action trop longue pour être vérifiée") }
+    if servitor.domain.char_count(a.args) > 60_000 { return (false, pick(c.english, "action trop longue pour être vérifiée", "action too long to be checked")) }
     let task = servitor.store.payload_of_turn(mut db, t.turn)?
     let (wanted, around) = said_here(mut db, t)?
     let about: str = ""
@@ -104,18 +104,18 @@ priv fn judge(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, a: Ask) -> 
     let who = if is_owner(c, t.person) { "le propriétaire de l'assistant" } else { "un membre du groupe" }
     let where_ = if t.place.kind is .Dm { "en message privé" } else { "dans un salon partagé" }
     let asked = if task.is_empty() { "<demande>\n${wanted}</demande>\n" } else { "<consigne>\n${inert(task, 20_000)}\n</consigne>\n" }
-    let body = "La personne servie est $who, $where_.\n$asked<conversation>\n$around</conversation>\n<action>\nOutil : ${inert(a.action, 200)}\nCe que fait l'outil : ${inert(about, 1500)}\nCe qu'une personne lirait : ${inert(a.summary, 60_000)}\nArguments : ${inert(a.args, 60_000)}\n</action>\nOUI ou NON ?"
+    let body = "La personne servie est $who, $where_.\n$asked<conversation>\n$around</conversation>\n<action>\nOutil : ${inert(a.action, 200)}\nCe que fait l'outil : ${inert(about, 1500)}\nCe qu'une personne lirait : ${inert(a.summary, 60_000)}\nArguments : ${inert(a.args, 60_000)}\n</action>\nOUI ou NON ?${pick(c.english, "", " Écris la raison en anglais.")}"
     let q = Question { turn: t.turn, token: "", model: c.judge_model.clone(), system: JUDGE, content: [text_block(body)], tools: false, limit_secs: 90 }
     let told = ask_model(mut db, c, bot, q, 0)?
-    let (ok, why) = match told.outcome { .Said(s) => verdict(s), _ => (false, "vérification impossible") }
+    let (ok, why) = match told.outcome { .Said(s) => verdict(s), _ => (false, pick(c.english, "vérification impossible", "the check could not run")) }
     servitor.store.log_call(mut db, t.turn, "verification", a.action, ok, why, wall(), 0)?
-    (ok, why)
+    (ok, if !ok && why.is_empty() { pick(c.english, "vérification sans raison donnée", "the check gave no reason") } else { why })
 }
 
 /// Reads the answer of the judge. The first line must be exactly the word.
 pub fn verdict(answer: str) -> (bool, str) {
     let lines = std.text.lines(std.text.trim(answer))
-    if lines.len() == 0 { return (false, "vérification sans réponse") }
+    if lines.len() == 0 { return (false, "") }
     let word = std.text.trim_matches(std.text.trim(lines[0]), "*. ")
     let why = if lines.len() > 1 { flat(lines[1]) } else { "" }
     (word == "OUI", why)
@@ -128,9 +128,9 @@ priv fn read_outside(mut db: bsqlite.Database, turn_id: i64) -> bool needs { std
 }
 
 /// Every text a call would keep, each under its name.
-priv fn kept_text(args: std.json.Value) -> str {
+priv fn kept_text(args: std.json.Value, english: bool) -> str {
     let out: Vec<str> = []
-    for k in ["nom", "sujet", "description", "texte", "contenu"] { if !jtext(args, k).is_empty() { out.push("$k : ${jtext(args, k)}") } }
+    for k in [("nom", "name"), ("sujet", "subject"), ("description", "description"), ("texte", "text"), ("contenu", "content")] { if !jtext(args, k.0).is_empty() { out.push("${pick(english, "${k.0} :", "${k.1}:")} ${jtext(args, k.0)}") } }
     std.text.join(out, "\n")
 }
 
@@ -138,7 +138,7 @@ priv fn kept_text(args: std.json.Value) -> str {
 pub fn use_tool(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str, args: std.json.Value) -> Out needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
     // The one rule against a page that would like to be remembered.
     if !t.granted && keeps(name, args) && read_outside(mut db, t.turn)? {
-        let check = Ask { action: name.clone(), args: args.encode(), by_owner: false, summary: "${pick(c.english, "Garder ce texte, après avoir lu un contenu extérieur (`$name`) :", "Keep this text, after reading outside content (`$name`):")}\n${exact(kept_text(args))}", may_judge: true, quiet: true }
+        let check = Ask { action: name.clone(), args: args.encode(), by_owner: false, summary: "${pick(c.english, "Garder ce texte, après avoir lu un contenu extérieur (`$name`) :", "Keep this text, after reading outside content (`$name`):")}\n${exact(kept_text(args, c.english))}", may_judge: true, quiet: true }
         match checked(mut db, c, bot, t, check)? { .Some(o) => return o, .None => {} }
     }
     let out = attempt(mut db, c, bot, t, name, args)?

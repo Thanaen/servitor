@@ -40,7 +40,7 @@ priv fn remind(mut db: bsqlite.Database, j: servitor.store.Job, run: i64, late: 
 pub fn recover(mut db: bsqlite.Database, now: i64, english: bool) -> i64 needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
     for place_id in servitor.store.give_up(mut db)? {
         servitor.store.enqueue(mut db, servitor.store.Outgoing { place_id, body: pick(english, "⚠️ Je me suis arrêté trois fois en traitant le dernier message d'ici. Je le laisse de côté : reformule-le si tu en as encore besoin.", "⚠️ I crashed three times on the last message here. I am leaving it aside: say it another way if you still need it."), nonce: "r$place_id-$now" }, now)?
-        let _ = servitor.store.add_feedback(mut db, "Un message arrête la passerelle à chaque essai", "Trois arrêts pendant la même réponse.", true, now)?
+        let _ = servitor.store.add_feedback(mut db, pick(english, "Un message arrête la passerelle à chaque essai", "A message crashes the gateway every time"), pick(english, "Trois arrêts pendant la même réponse.", "Three crashes during the same answer."), true, now)?
     }
     let again = servitor.store.requeue_taken(mut db)?
     for run in servitor.store.open_runs(mut db)? {
@@ -91,7 +91,7 @@ pub fn clock_loop(mut db: bsqlite.Database, c: Config, bot: Bot) needs { http.Cl
         if now - last_tools >= 86400 {
             // Only since this version runs: what an older one did badly may be fixed.
             for x in servitor.store.weak_tools(mut db, last_tools)? {
-                report(mut db, c, bot, "L'outil ${x.0} échoue souvent", "${x.1} échecs sur ${x.2} appels en un jour.${reason_of(x.0, x.3)}", false)?
+                report(mut db, c, bot, pick(c.english, "L'outil ${x.0} échoue souvent", "The ${x.0} tool often fails"), "${pick(c.english, "${x.1} échecs sur ${x.2} appels en un jour.", "${x.1} failures out of ${x.2} calls in one day.")}${reason_of(x.0, x.3)}", false)?
             }
             last_tools = now
         }

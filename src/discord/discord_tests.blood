@@ -70,6 +70,7 @@ test "only a clear yes lets an action go" {
 }
 
 test "every command has a name in both languages, and Discord accepts them" {
+    assert called("number", "fr") == "numero" && called("everywhere", "fr") == "partout" && called("heures", "en-US") == "hours" && called("inconnu", "fr") == "inconnu"
     for english in [false, true] {
         for x in command_list(Config { english }) {
             let all: Vec<std.json.Value> = [x.clone()]
@@ -83,7 +84,7 @@ test "every command has a name in both languages, and Discord accepts them" {
                     for b in std.bytes.of_str(name) { assert b == 45 || b >= 97 && b <= 122 }
                 }
             }
-            assert french_name(jtext(x, "name_localizations.en-US")) == jtext(x, "name_localizations.fr")
+            assert called(jtext(x, "name_localizations.en-US"), "fr") == jtext(x, "name_localizations.fr")
         }
     }
 }

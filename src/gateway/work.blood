@@ -130,7 +130,7 @@ priv fn settle_brain(mut db: bsqlite.Database, c: Config, bot: Bot, o: Outcome) 
                 for q in servitor.store.quotas(mut db, now)? { if q.1 >= 95 { until = std.num.max(until, std.num.min(q.2 + 60, now + 6 * 3600)) } }
                 servitor.store.set_meta(mut db, "quota_until", "$until")?
             }
-            if f.kind == .Broken { report(mut db, c, bot, "Un tour a échoué : ${f.why}", "Erreur du cerveau pendant une réponse.", false)? }
+            if f.kind == .Broken { report(mut db, c, bot, pick(c.english, "Un tour a échoué : ${f.why}", "A turn failed: ${f.why}"), pick(c.english, "Erreur du cerveau pendant une réponse.", "Brain error during an answer."), false)? }
             ("echec", f.why.clone())
         }
     }
@@ -192,7 +192,7 @@ pub fn close_run(mut db: bsqlite.Database, run_id: i64, j: servitor.store.Job, s
     let suspended = servitor.store.end_run(mut db, run_id, state, detail, wall())?
     if suspended || (state == "echec" && j.cron.is_empty()) {
         servitor.store.enqueue(mut db, servitor.store.Outgoing { place_id: j.place_id, body: "⚠️ ${pick(english, "La tâche ${j.id}, « ${j.title} »,", "Task ${j.id}, “${j.title}”,")} ${if suspended { pick(english, "a échoué trois fois de suite. Je la suspends.", "failed three times in a row. I am suspending it.") } else { pick(english, "a échoué.", "failed.") }}\n-# ${servitor.domain.clip(detail, 300)}", job_id: j.id, nonce: "x$run_id" }, wall())?
-        let _ = servitor.store.add_feedback(mut db, clean("Une automatisation ${j.kind} échoue : ${servitor.domain.clip(detail, 60)}"), clean(detail), false, wall())?
+        let _ = servitor.store.add_feedback(mut db, clean("${pick(english, "Une automatisation ${j.kind} échoue :", "An automation (${j.kind}) fails:")} ${servitor.domain.clip(detail, 60)}"), clean(detail), false, wall())?
     }
     suspended
 }
@@ -256,11 +256,11 @@ priv fn review(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.sto
     for m in servitor.store.recent(mut db, t.place.id, 0, 150)? { if m.at > now - 86400 { text.push(line_of(tz, m, c.name, "")) } }
     let known: str = ""
     for x in servitor.store.open_reports(mut db)? { known.push("- ${inert(x, 200)}\n") }
-    let body = "<deja_signale>\n$known</deja_signale>\n<journee>\n${servitor.domain.clip(text, 60_000)}\n</journee>\n${done_lately(mut db, tz, t.place.id, now)?}\nQuels problèmes ?"
+    let body = "<deja_signale>\n$known</deja_signale>\n<journee>\n${servitor.domain.clip(text, 60_000)}\n</journee>\n${done_lately(mut db, tz, t.place.id, now)?}\nQuels problèmes ?${pick(c.english, "", " Écris-les en anglais.")}"
     let told = ask_model(mut db, c, bot, Question { turn: turn.id, token: turn.token.clone(), model: c.judge_model.clone(), system: REVIEW, content: [text_block(body)], tools: false, limit_secs: 180 }, 0)?
     let _ = settle_brain(mut db, c, bot, told.outcome)?
     match told.outcome {
-        .Said(s) => for p in problems(s) { report(mut db, c, bot, p.0, "${p.1}\n\nTrouvé par ma relecture du jour.", false)? },
+        .Said(s) => for p in problems(s) { report(mut db, c, bot, p.0, "${p.1}\n\n${pick(c.english, "Trouvé par ma relecture du jour.", "Found by my daily review.")}", false)? },
         _ => {}
     }
     servitor.store.end_turn(mut db, turn.id, "fini", "", told.tokens_in, told.tokens_out, wall())?

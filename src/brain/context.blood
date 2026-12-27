@@ -27,7 +27,7 @@ pub fn system_prompt(mut db: bsqlite.Database, c: Config, t: Ctx) -> str needs {
         out.push("\n")
     }
     let boss = match servitor.store.person_by_discord(mut db, c.owner)? { .Some(x) => flat(x.name), .None => "" }
-    out.push("${if boss.is_empty() { "" } else { "Ton propriétaire est $boss. " }}Les gens ont aussi des commandes, à citer seulement si elles les aident : /stop, /chut (silence), /memoire, /oublier, /taches, /fuseau, /confidentialite, /effacer-historique. Pour le propriétaire : /mode-libre, /personnalite, /autorisations, /etat.\n")
+    out.push("${if boss.is_empty() { "" } else { "Ton propriétaire est $boss. " }}Les gens ont aussi des commandes, à citer seulement si elles les aident, et seulement sous le nom de leur langue. En français : /stop, /chut (silence), /memoire, /oublier, /taches, /fuseau, /confidentialite, /effacer-historique ; pour le propriétaire : /mode-libre, /personnalite, /autorisations, /etat. Pour qui n'écrit pas en français, dans le même ordre : /stop, /hush, /memory, /forget, /tasks, /timezone, /privacy, /clear-history ; /free-mode, /personality, /permissions, /status.\n")
     let better = servitor.store.fixed_lately(mut db)?
     if !better.is_empty() {
         out.push("\n# Corrigé cette semaine grâce à tes signalements\n")

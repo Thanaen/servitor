@@ -426,7 +426,7 @@ pub fn offer_issue(mut db: bsqlite.Database, c: Config, bot: Bot, id: i64) needs
         let body = "**${f.title}**\n${f.body}\n${pick(c.english, "Vu ${f.seen} fois", "Seen ${f.seen} times")}, version $VERSION."
         if c.repo.is_empty() { tell_owner(mut db, c, bot, "${pick(c.english, "Problème signalé :", "Problem reported:")}\n$body")?; servitor.store.set_feedback(mut db, id, "vu", "")?; return }
         let who = servitor.store.upsert_person(mut db, c.owner, "", false, wall())?
-        let a = servitor.store.Approval { place_id: to, person_id: who, by_owner: true, action: "publier_probleme", args: jobj([("id", jn(id)), ("titre", js(f.title)), ("texte", js("${f.body}\n\nVu ${f.seen} fois. Version $VERSION."))]).encode(), summary: body.clone(), expires: wall() + 7 * 86400 }
+        let a = servitor.store.Approval { place_id: to, person_id: who, by_owner: true, action: "publier_probleme", args: jobj([("id", jn(id)), ("titre", js(f.title)), ("texte", js("${f.body}\n\n${pick(c.english, "Vu ${f.seen} fois.", "Seen ${f.seen} times.")} Version $VERSION."))]).encode(), summary: body.clone(), expires: wall() + 7 * 86400 }
         let (ask_id, fresh) = servitor.store.ask_approval(mut db, a, wall())?
         if fresh { servitor.store.enqueue(mut db, servitor.store.Outgoing { place_id: to, body: "**${pick(c.english, "Publier ce problème sur GitHub (${c.repo}) ?", "Publish this problem on GitHub (${c.repo})?")}**\n$body", buttons: buttons([(pick(c.english, "Publier", "Publish"), "a:$ask_id:1", 3), (pick(c.english, "Ignorer", "Ignore"), "a:$ask_id:0", 4)]), nonce: "a$ask_id", approval_id: ask_id, remember: false }, wall())? }
     }
@@ -471,7 +471,7 @@ pub fn publish_reports(mut db: bsqlite.Database, c: Config, bot: Bot) -> str nee
     if !about.ok() { return "GitHub refuse (${about.status})" }
     if !jbool(about.json(), "private") { return "le dépôt ${c.repo} n'est pas privé" }
     for f in waiting {
-        let made = create_issue(c, f.title, "${f.body}\n\nVu ${f.seen} fois. Version $VERSION.")
+        let made = create_issue(c, f.title, "${f.body}\n\n${pick(c.english, "Vu ${f.seen} fois.", "Seen ${f.seen} times.")} Version $VERSION.")
         if !made.ok { return made.text }
         servitor.store.set_feedback(mut db, f.id, "publie", made.text)?
         if f.grave { tell_owner(mut db, c, bot, "${pick(c.english, "Problème signalé :", "Problem reported:")} ${f.title}\n${made.text}")? }

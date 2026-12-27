@@ -103,7 +103,7 @@ pub enum Heard {
     ToAnswer
     /// `stop`: the running turn of this place was asked to stop.
     Stop(i64)
-    /// `chut`: silent here for a while.
+    /// `chut` or `hush`: silent here for a while.
     Hush(i64)
 }
 

@@ -36,6 +36,7 @@ pub fn doctor(c: Config, short: bool) -> u8 needs { http.Client, std.sys.Fs, std
         std.sys.Stdio.eprintln("${if x.1.is_empty() { "✅" } else { "❌" }} ${x.0}${if x.1.is_empty() { "" } else { " : ${x.1}" }}")
         if !x.1.is_empty() { bad = 1 }
     }
-    std.sys.Stdio.eprintln(state_text(mut db, c, wall())?)
+    // Like the rest of what the terminal shows.
+    std.sys.Stdio.eprintln(state_text(mut db, Config { english: false, ..c.clone() }, wall())?)
     bad
 }

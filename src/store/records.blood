@@ -215,7 +215,7 @@ pub fn approval(mut db: bsqlite.Database, id: i64) -> Option<Approval> needs { s
 }
 
 /// Answers a request, once and before it expires. `is_owner` and `person_id` are those of the click.
-pub fn decide_approval(mut db: bsqlite.Database, id: i64, person_id: i64, is_owner: bool, yes: bool, now: i64, english: bool = false) -> str from {} needs { std.sys.Fs } fails { bsqlite.Error } {
+pub fn decide_approval(mut db: bsqlite.Database, id: i64, person_id: i64, is_owner: bool, yes: bool, now: i64, english: bool) -> str from {} needs { std.sys.Fs } fails { bsqlite.Error } {
     match approval(mut db, id)? {
         .None => if english { "This request no longer exists." } else { "Cette demande n'existe plus." },
         .Some(a) => {

@@ -45,15 +45,15 @@ test "only the right person grants, once, in time" {
         let mine = Approval { place_id: 1, person_id: 7, by_owner: false, action: "x", args: "{}", summary: "s", expires: 100 }
         let (id, fresh) = ask_approval(mut db, mine, 1)?
         assert fresh && !ask_approval(mut db, mine, 1)?.1
-        assert decide_approval(mut db, id, 8, false, true, 2)? != ""
-        assert decide_approval(mut db, id, 7, false, true, 200)? != ""
-        assert decide_approval(mut db, id, 7, false, true, 2)? == ""
-        assert decide_approval(mut db, id, 7, false, false, 2)? != ""
+        assert decide_approval(mut db, id, 8, false, true, 2, false)? != ""
+        assert decide_approval(mut db, id, 7, false, true, 200, false)? != ""
+        assert decide_approval(mut db, id, 7, false, true, 2, false)? == ""
+        assert decide_approval(mut db, id, 7, false, false, 2, false)? != ""
         assert kind(take_work(mut db, offer("g"))?) == "Granted"
         assert take_work(mut db, offer("h"))? is .None
         let (own, _) = ask_approval(mut db, Approval { by_owner: true, action: "y", ..mine }, 1)?
-        assert decide_approval(mut db, own, 7, false, true, 2)? != ""
-        assert decide_approval(mut db, own, 1, true, true, 2)? == ""
+        assert decide_approval(mut db, own, 7, false, true, 2, false)? != ""
+        assert decide_approval(mut db, own, 1, true, true, 2, false)? == ""
     }
 }
 
@@ -67,7 +67,7 @@ test "several requests answered in a row wake the model once" {
         defer bsqlite.Database.close(move db)
         prepare(mut db)?
         for n in ["1", "2", "3"] { let _ = ask_approval(mut db, request(0, n), 1)? }
-        assert decide_approval(mut db, 1, 7, false, true, 2)? == "" && decide_approval(mut db, 2, 7, false, true, 2)? == ""
+        assert decide_approval(mut db, 1, 7, false, true, 2, false)? == "" && decide_approval(mut db, 2, 7, false, true, 2, false)? == ""
         // Both accepted actions run before the model speaks.
         for n in [1i64, 2] {
             assert kind(take_work(mut db, offer("g$n"))?) == "Granted"
