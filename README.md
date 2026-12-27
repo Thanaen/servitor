@@ -99,6 +99,8 @@ sudo tests/majs.sh                        # mises à jour, retour arrière, rest
 
 Chaque nuit, si `main` a changé et que sa CI est verte, GitHub publie une version, que les machines installent vers 5 h. Son numéro est `majeur.mineur` de `package.blood`, puis le nombre de commits : seul un changement de `majeur.mineur` se fait à la main, par une PR. Pour publier tout de suite : `gh workflow run release.yml`.
 
+La clé qui signe les versions est dans l'environnement GitHub `release`, que seuls les workflows de `main` lisent. C'est un choix assumé : qui fait entrer du code dans `main` peut installer ce qu'il veut sur les machines, et lire cette clé. Ce qui protège les machines, ce sont donc les règles de `main` : une PR, une CI verte et une approbation. La signature protège du reste : une version ou un fichier remplacés sans passer par `main`. Si la clé fuit, retire le secret `MINISIGN_KEY`, puis mets une nouvelle clé publique dans `deploy/update.pub` et, à la main, dans `/etc/servitor/update.pub` sur chaque machine.
+
 Un problème ou une idée ? [Ouvre une issue](https://github.com/Thanaen/servitor/issues/new/choose). Les PR sont réservées aux collaborateurs : voir [CONTRIBUTING.md](CONTRIBUTING.md). Une faille se signale en privé : voir [SECURITY.md](SECURITY.md).
 
 ## Licence

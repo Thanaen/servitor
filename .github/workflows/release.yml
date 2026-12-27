@@ -67,6 +67,7 @@ jobs:
           if-no-files-found: error
 
   # À part : seul ce job lit la clé et peut écrire dans le dépôt, et il n'exécute rien de ce qui a été compilé.
+  # Qui contrôle main contrôle ce job, donc la clé : le README dit pourquoi c'est accepté.
   publish:
     needs: [plan, build]
     if: github.event_name != 'pull_request'
