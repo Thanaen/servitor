@@ -10,7 +10,7 @@ pub fn run_due(mut db: bsqlite.Database, now: i64, english: bool) needs { std.sy
             try { .Some(servitor.agenda.next_run(j.cron, tz, now)?) } catch { e => { lost = e.why; .None } }
         }
         // Without a next date the job ends with this run, so somebody must know.
-        if !lost.is_empty() { servitor.store.enqueue(mut db, servitor.store.Outgoing { place_id: j.place_id, body: pick(english, "⚠️ Je ne sais plus quand relancer la tâche ${j.id}, « ${j.title} » : $lost. Elle s'arrête donc là : redemande-la avec un autre rythme.", "⚠️ I no longer know when to run task ${j.id}, “${j.title}”. It ends here: ask for it again with another schedule."), job_id: j.id, nonce: "c${j.id}-${j.next_at}" }, now)? }
+        if !lost.is_empty() { servitor.store.enqueue(mut db, servitor.store.Outgoing { place_id: j.place_id, body: pick(english, "⚠️ Je ne sais plus quand relancer la tâche ${j.id}, « ${j.title} » : $lost. Elle s'arrête donc là : redemande-la avec un autre rythme.", "⚠️ I no longer know when to run task ${j.id}, “${j.title}”: its schedule, `${j.cron}`, gives no next date. It ends here: ask for it again with another schedule."), job_id: j.id, nonce: "c${j.id}-${j.next_at}" }, now)? }
         let late = now - j.next_at
         if j.kind == "rappel" {
             // A reminder is always worth delivering, even late.
@@ -40,7 +40,7 @@ priv fn remind(mut db: bsqlite.Database, j: servitor.store.Job, run: i64, late: 
 pub fn recover(mut db: bsqlite.Database, now: i64, english: bool) -> i64 needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
     for place_id in servitor.store.give_up(mut db)? {
         servitor.store.enqueue(mut db, servitor.store.Outgoing { place_id, body: pick(english, "⚠️ Je me suis arrêté trois fois en traitant le dernier message d'ici. Je le laisse de côté : reformule-le si tu en as encore besoin.", "⚠️ I crashed three times on the last message here. I am leaving it aside: say it another way if you still need it."), nonce: "r$place_id-$now" }, now)?
-        let _ = servitor.store.add_feedback(mut db, pick(english, "Un message arrête la passerelle à chaque essai", "A message crashes the gateway every time"), pick(english, "Trois arrêts pendant la même réponse.", "Three crashes during the same answer."), true, now)?
+        let _ = servitor.store.add_feedback(mut db, pick(english, "Un message arrête la passerelle à chaque essai", "A message crashes the gateway every time"), pick(english, "Trois arrêts pendant la même réponse.", "Three crashes during the same answer."), true, now, english)?
     }
     let again = servitor.store.requeue_taken(mut db)?
     for run in servitor.store.open_runs(mut db)? {
@@ -91,7 +91,7 @@ pub fn clock_loop(mut db: bsqlite.Database, c: Config, bot: Bot) needs { http.Cl
         if now - last_tools >= 86400 {
             // Only since this version runs: what an older one did badly may be fixed.
             for x in servitor.store.weak_tools(mut db, last_tools)? {
-                report(mut db, c, bot, pick(c.english, "L'outil ${x.0} échoue souvent", "The ${x.0} tool often fails"), "${pick(c.english, "${x.1} échecs sur ${x.2} appels en un jour.", "${x.1} failures out of ${x.2} calls in one day.")}${reason_of(x.0, x.3)}", false)?
+                report(mut db, c, bot, pick(c.english, "L'outil ${x.0} échoue souvent", "The ${x.0} tool often fails"), "${pick(c.english, "${x.1} échecs sur ${x.2} appels en un jour.", "${x.1} failures out of ${x.2} calls in one day.")}${reason_of(x.0, x.3, c.english)}", false)?
             }
             last_tools = now
         }
@@ -105,11 +105,11 @@ pub fn clock_loop(mut db: bsqlite.Database, c: Config, bot: Bot) needs { http.Cl
 }
 
 /// The part of a failure that we wrote ourselves. What follows a colon or a quote may come from a page or a private talk.
-pub fn reason_of(tool_name: str, result: str) -> str {
+pub fn reason_of(tool_name: str, result: str, english: bool) -> str {
     if tool_name.contains("__") || tool_name == "navigateur" { return "" }
     let end = result.len()
     for mark in [":", "«", "\n", "("] { end = std.num.min(end, std.text.find(result, mark) ?? end) }
-    " Dernière raison : ${servitor.domain.clip(std.text.trim(servitor.domain.cut(result, 0, end)), 100)}"
+    " ${pick(english, "Dernière raison :", "Last reason:")} ${servitor.domain.clip(std.text.trim(servitor.domain.cut(result, 0, end)), 100)}"
 }
 
 /// Tells the owner, once per window, that automations wait for the subscription.

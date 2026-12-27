@@ -389,28 +389,28 @@ pub fn write_domains(mut db: bsqlite.Database, c: Config) -> Out needs { std.sys
 pub fn report(mut db: bsqlite.Database, c: Config, bot: Bot, title: str, detail: str, grave: bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, http.Client } fails { bsqlite.Error } {
     let names: Vec<str> = []
     for x in servitor.store.all_names(mut db)? { for w in servitor.store.fts_words(std.text.lower(x)) { if w.len() > 2 && w != std.text.lower(c.name) { names.push(w.clone()) } } }
-    let (id, fresh) = servitor.store.add_feedback(mut db, servitor.domain.clip(nameless(clean(title), names), 150), servitor.domain.clip(nameless(clean(detail), names), 1400), grave, wall())?
+    let (id, fresh) = servitor.store.add_feedback(mut db, servitor.domain.clip(nameless(clean(title, c.english), names, c.english), 150), servitor.domain.clip(nameless(clean(detail, c.english), names, c.english), 1400), grave, wall(), c.english)?
     if fresh && grave && !c.auto_reports { offer_issue(mut db, c, bot, id)? }
 }
 
 /// Removes what could identify someone: addresses, mentions and long numbers.
-pub fn clean(s: str) -> str {
+pub fn clean(s: str, english: bool) -> str {
     let out: Vec<str> = []
     for w in std.text.split(s, " ") {
         let digits: u64 = 0
         for b in std.bytes.of_str(w) { if std.text.is_ascii_digit(b) { digits += 1 } }
-        out.push(if w.contains("://") || w.contains("@") || digits > 9 { "[retiré]" } else { w.clone() })
+        out.push(if w.contains("://") || w.contains("@") || digits > 9 { pick(english, "[retiré]", "[removed]") } else { w.clone() })
     }
     std.text.join(out, " ")
 }
 
 /// Replaces the names of people. `names` are single words in lower case.
-pub fn nameless(s: str, names: Vec<str>) -> str {
+pub fn nameless(s: str, names: Vec<str>, english: bool) -> str {
     let out: str = ""
     let word: str = ""
     for ch in "$s ".chars() {
         if ch >= 128 || std.text.is_ascii_alnum(ch.to_u8()) { std.text.push_scalar(mut word, ch); continue }
-        out.push(if !word.is_empty() && names.contains(std.text.lower(word)) { "quelqu'un" } else { word.clone() })
+        out.push(if !word.is_empty() && names.contains(std.text.lower(word)) { pick(english, "quelqu'un", "someone") } else { word.clone() })
         word = ""
         std.text.push_scalar(mut out, ch)
     }

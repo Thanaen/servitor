@@ -192,7 +192,7 @@ pub fn close_run(mut db: bsqlite.Database, run_id: i64, j: servitor.store.Job, s
     let suspended = servitor.store.end_run(mut db, run_id, state, detail, wall())?
     if suspended || (state == "echec" && j.cron.is_empty()) {
         servitor.store.enqueue(mut db, servitor.store.Outgoing { place_id: j.place_id, body: "⚠️ ${pick(english, "La tâche ${j.id}, « ${j.title} »,", "Task ${j.id}, “${j.title}”,")} ${if suspended { pick(english, "a échoué trois fois de suite. Je la suspends.", "failed three times in a row. I am suspending it.") } else { pick(english, "a échoué.", "failed.") }}\n-# ${servitor.domain.clip(detail, 300)}", job_id: j.id, nonce: "x$run_id" }, wall())?
-        let _ = servitor.store.add_feedback(mut db, clean("${pick(english, "Une automatisation ${j.kind} échoue :", "An automation (${j.kind}) fails:")} ${servitor.domain.clip(detail, 60)}"), clean(detail), false, wall())?
+        let _ = servitor.store.add_feedback(mut db, clean("${pick(english, "Une automatisation ${j.kind} échoue :", "An automation (${j.kind}) fails:")} ${servitor.domain.clip(detail, 60)}", english), clean(detail, english), false, wall(), english)?
     }
     suspended
 }

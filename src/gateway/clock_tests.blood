@@ -85,16 +85,21 @@ test "a job whose next date cannot be found ends, and says so once" {
         run_due(mut db, 20, false)?
         assert state_of(mut db, "SELECT state FROM job")? == "finie"
         assert state_of(mut db, "SELECT count(*) FROM outbox WHERE body LIKE '%rythme illisible%'")? == "1"
+        let _ = servitor.store.add_job(mut db, servitor.store.Job { place_id: 1, person_id: 1, kind: "agent", title: "u", payload: "p", cron: "no schedule", next_at: 5 }, 1)?
+        run_due(mut db, 30, true)?
+        assert state_of(mut db, "SELECT count(*) FROM outbox WHERE body LIKE '%`no schedule`, gives no next date%'")? == "1"
     }
 }
 
 test "a report names nobody and quotes nothing" {
     let names: Vec<str> = ["léa", "paul"]
-    assert nameless("Léa dit à paul : Paulette, non.", names) == "quelqu'un dit à quelqu'un : Paulette, non."
-    assert reason_of("lire_page", "Le site répond 403.") == " Dernière raison : Le site répond 403."
-    assert !reason_of("memoriser", "Refusé par la vérification automatique : elle est enceinte").contains("enceinte")
-    assert !reason_of("envoyer_message", "Je ne trouve pas « Julie Martin ».").contains("Julie")
-    assert reason_of("navigateur", "texte de page") == ""
+    assert nameless("Léa dit à paul : Paulette, non.", names, false) == "quelqu'un dit à quelqu'un : Paulette, non."
+    assert reason_of("lire_page", "Le site répond 403.", false) == " Dernière raison : Le site répond 403."
+    assert !reason_of("memoriser", "Refusé par la vérification automatique : elle est enceinte", false).contains("enceinte")
+    assert !reason_of("envoyer_message", "Je ne trouve pas « Julie Martin ».", false).contains("Julie")
+    assert nameless("Léa wrote to paul.", names, true) == "someone wrote to someone."
+    assert reason_of("lire_page", "403.", true) == " Last reason: 403."
+    assert reason_of("navigateur", "texte de page", false) == ""
 }
 
 test "a review gives at most three problems, and none when all is well" {

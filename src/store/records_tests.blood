@@ -93,11 +93,14 @@ test "reports are grouped and place skills hide shared ones" {
         let db = bsqlite.Database.open_memory_rw()?
         defer bsqlite.Database.close(move db)
         prepare(mut db)?
-        assert add_feedback(mut db, "Le web échoue !", "a", false, 1)?.1
-        assert !add_feedback(mut db, "le web échoue", "b", true, 2)?.1
+        assert add_feedback(mut db, "Le web échoue !", "a", false, 1, false)?.1
+        assert !add_feedback(mut db, "le web échoue", "b", true, 2, false)?.1
         assert feedbacks(mut db, "nouveau")?[0].seen == 2 && feedbacks(mut db, "nouveau")?[0].grave
         set_feedback(mut db, 1, "ouvert", "https://x")?
         assert feedbacks(mut db, "ouvert")?.len() == 1
+        set_feedback(mut db, 1, "corrige", "")?
+        assert add_feedback(mut db, "Le web échoue", "c", false, 3, true)?.1
+        assert feedbacks(mut db, "nouveau")?[0].body == "Fixed once already, and back.\nc"
         save_skill(mut db, Skill { place_id: 0, name: "a", about: "commun", body: "" }, 1)?
         save_skill(mut db, Skill { place_id: 3, name: "a", about: "local", body: "" }, 1)?
         assert skills(mut db, 3)?.len() == 1 && skills(mut db, 3)?[0].about == "local"
