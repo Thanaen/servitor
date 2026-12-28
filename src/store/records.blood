@@ -198,8 +198,8 @@ pub fn log_call(mut db: bsqlite.Database, turn_id: i64, tool: str, args: str, ok
     let _ = db.exec_params("INSERT INTO tool_call(turn_id, tool, args, ok, result, at, ms) VALUES(?, ?, ?, ?, ?, ?, ?)", [num(turn_id), txt(tool), txt(servitor.domain.clip(args, 2000)), flag(ok), txt(servitor.domain.clip(result, 2000)), num(at), num(ms)])?
 }
 
-/// The number of the last call, to know later which ones came after now.
-pub fn last_call(mut db: bsqlite.Database) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } { int_at(db.query("SELECT max(id) FROM tool_call")?, 0, 0) }
+/// The number of the last call, to know later which ones came after now. For `max(id)` the engine reads the whole table.
+pub fn last_call(mut db: bsqlite.Database) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } { int_at(db.query("SELECT id FROM tool_call ORDER BY id DESC LIMIT 1")?, 0, 0) }
 
 /// Whether a tool succeeded during a turn, after the call `since`. Tells an explicit silence from a failure.
 pub fn called(mut db: bsqlite.Database, turn_id: i64, tool: str, since: i64) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {

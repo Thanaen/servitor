@@ -255,3 +255,43 @@ test "a turn knows since when people wait, and whether only a worker was missing
         assert db.query("SELECT 1 FROM turn WHERE token = 't4' AND state = 'perdu' AND fault = 'coupure'")?.len() == 1
     }
 }
+
+test "the last calls of a place are found by their date, in the order they were made" {
+    provide { std.sys.Host } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        prepare(mut db)?
+        assert last_call(mut db)? == 0
+        let here = start_turn(mut db, 1, 1, 0, "a", "m", "", 1)?
+        let there = start_turn(mut db, 2, 1, 0, "b", "m", "", 1)?
+        // The clock stepped back before the last one.
+        for (n, age) in [(1i64, 100i64), (2, 99), (3, 50), (4, 98), (5, 500)] { log_call(mut db, here, "shell", "$n", true, "", 1_000_000 - age, 1)? }
+        log_call(mut db, there, "shell", "6", true, "", 1_000_000, 1)?
+        log_call(mut db, here, "taches", "7", true, "", 1_000_000, 1)?
+        let found: Vec<str> = []
+        for x in past_calls(mut db, 1, 1_000_000 - 100, 2)? { found.push(x.args.clone()) }
+        assert found == ["3", "4"]
+        assert past_calls(mut db, 1, 1_000_000 - 100, 9)?.len() == 3
+        assert last_call(mut db)? == 7
+    }
+}
+
+test "a database of an older version gets every index, and a second start changes nothing" {
+    provide { std.sys.Host } {
+        let names = "SELECT group_concat(name, ' ') FROM (SELECT name FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL ORDER BY name)"
+        let new = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move new)
+        prepare(mut new)?
+        let all = text_at(new.query(names)?, 0, 0)
+        for from in [6i64, 7] {
+            let db = bsqlite.Database.open_memory_rw()?
+            defer bsqlite.Database.close(move db)
+            prepare(mut db)?
+            for i in ["message_at", "tool_call_at"] { let _ = db.exec("DROP INDEX $i")? }
+            if from == 6 { for i in ["turn_live", "turn_started", "message_own"] { let _ = db.exec("DROP INDEX $i")? } }
+            set_meta(mut db, "schema", "$from")?
+            for _ in 0..2 { prepare(mut db)? }
+            assert text_at(db.query(names)?, 0, 0) == all && get_meta(mut db, "schema")? == "$SCHEMA_VERSION"
+        }
+    }
+}
