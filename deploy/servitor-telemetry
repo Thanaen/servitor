@@ -54,14 +54,14 @@ SQL
 }
 
 host() { # Peak memory and mean CPU of the gateway since it started. Nothing in its first hour: that says nothing yet.
-  local pid stat up hz age exe
-  { read -r pid < "$ROOT/sys/fs/cgroup/system.slice/servitor-gateway.service/cgroup.procs" && read -r stat < "$ROOT/proc/$pid/stat" && read -r up _ < "$ROOT/proc/uptime" && exe=$(readlink "$ROOT/proc/$pid/exe"); } 2>/dev/null || { echo '{}'; return; }
+  local pid stat up hz age current
+  { read -r pid < "$ROOT/sys/fs/cgroup/system.slice/servitor-gateway.service/cgroup.procs" && read -r stat < "$ROOT/proc/$pid/stat" && read -r up _ < "$ROOT/proc/uptime" && current=$(readlink "$ROOT/opt/servitor/current"); } 2>/dev/null || { echo '{}'; return; }
   # After the name of the program, which may hold spaces: 12 and 13 are its CPU time, 20 its start.
   # shellcheck disable=SC2086
   set -- ${stat##*) }; hz=$(getconf CLK_TCK); age=$(( ${up%.*} - ${20} / hz ))
   [ $age -ge 3600 ] || { echo '{}'; return; }
-  # Each version is installed in a folder of its name.
-  jq -n --arg version "$(basename "$(dirname "$exe")")" --argjson kb "$(awk '/^VmHWM:/ { print $2 }' "$ROOT/proc/$pid/status")" --argjson cpu $(( ${12} + ${13} )) --argjson all $(( age * hz )) '{ version: $version, memory_mb: ($kb / 1024), cpu_pct: (100 * $cpu / $all) }'
+  # The link moves only while the gateway is stopped, and each version has a folder of its name.
+  jq -n --arg version "${current##*/}" --argjson kb "$(awk '/^VmHWM:/ { print $2 }' "$ROOT/proc/$pid/status")" --argjson cpu $(( ${12} + ${13} )) --argjson all $(( age * hz )) '{ version: $version, memory_mb: ($kb / 1024), cpu_pct: (100 * $cpu / $all) }'
 }
 
 # The report: `show` prints the very text that the service sends. Every value is one of those lists, or it is left out.
