@@ -9,6 +9,8 @@ pub struct Held {
     pub d: std.json.Value
     /// When it came, 0 when Discord sent it after an absence.
     pub heard_ms: i64
+    /// Whether Discord was told that the answer to this command or click comes later.
+    pub deferred: bool = false
 }
 
 /// Asks whether `user` may use the bot or, when it is empty, what the channel `place` is.
@@ -87,8 +89,9 @@ priv fn patiently_admits(mut db: bsqlite.Database, c: Config, bot: Bot, user: st
     let pause: i64 = 2
     loop {
         match admitted(mut db, c, bot, user, 1)? { .Some(x) => return x, .None => {} }
-        if wall() - began > PATIENCE { log("discord: impossible de savoir si quelqu'un est membre, son message privé est perdu"); return false }
-        std.sys.Clock.sleep(std.time.seconds(pause))
+        let allowed = std.num.parse_i64(servitor.store.get_meta(mut db, "membres_apres")?) ?? 0
+        if std.num.max(wall(), allowed) - began > PATIENCE { log("discord: impossible de savoir si quelqu'un est membre, son message privé est perdu"); return false }
+        std.sys.Clock.sleep(std.time.seconds(std.num.max(pause, allowed - wall())))
         pause *= 2
     }
 }

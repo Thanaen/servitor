@@ -12,7 +12,7 @@ class World:
     def __init__(s, bin, claude=HERE, keep=("PATH",)):
         s.bin = os.path.abspath(bin); s.claude = claude; s.keep = keep
         s.dir = tempfile.mkdtemp(prefix="servitor-e2e-"); s.ws = None; s.seq = 0; s.sent = []; s.hits = []; s.commands = None
-        s.next_id = 1000; s.history = {}; s.fail = []; s.identified = 0; s.resumed = 0; s.replies = []; s.procs = []; s.gw = None; s.nonces = {}; s.beats = True; s.pages = {}; s.refused = None; s.forum = []; s.patched = []; s.repo_private = True; s.closed = []; s.locked = set(); s.open = True; s.stuck = None; s.slow = {}; s.replay = []; s.mute = {}; s.silent = False; s.refuse_reads = None; s.pulse = []; s.reading = 0; s.peak = 0; s.reached = []; s.wait = lambda p: 0; s.down = lambda p: False; s.past = []; s.now = {}; s.most = {}; s.service_secs = 0
+        s.next_id = 1000; s.history = {}; s.fail = []; s.identified = 0; s.resumed = 0; s.replies = []; s.defers = {}; s.procs = []; s.gw = None; s.nonces = {}; s.beats = True; s.pages = {}; s.refused = None; s.forum = []; s.patched = []; s.repo_private = True; s.closed = []; s.locked = set(); s.open = True; s.stuck = None; s.slow = {}; s.replay = []; s.mute = {}; s.silent = False; s.refuse_reads = None; s.pulse = []; s.reading = 0; s.peak = 0; s.reached = []; s.wait = lambda p: 0; s.down = lambda p: False; s.past = []; s.now = {}; s.most = {}; s.service_secs = 0
     async def start(s):
         app = web.Application(client_max_size=50_000_000); app.router.add_route("*", "/{p:.*}", s.http)
         s.runner = web.AppRunner(app, handler_cancellation=True); await s.runner.setup(); site = web.TCPSite(s.runner, "127.0.0.1", 0); await site.start()
@@ -64,8 +64,10 @@ mcp.concerts = https://concerts.test/mcp x-api-key:concerts lister
         assert p.startswith("/api/v10"), p
         p = p[8:]
         s.reached.append(p); await asyncio.sleep(s.wait(p))
-        if s.down(p): return web.Response(status=503)
-        if not p.startswith("/interactions"): assert q.headers["authorization"] == "Bot jeton-test"
+        no = s.down(p)  # une réponse vide vaut False
+        if isinstance(no, web.Response): return no
+        if no: return web.Response(status=503)
+        if not p.startswith(("/interactions", "/webhooks")): assert q.headers["authorization"] == "Bot jeton-test"
         refuse = s.refuse_reads
         if refuse and q.method == "GET" and (p.endswith("/messages") or "/members/" in p):
             if p.endswith("/messages"): s.reading += 1; s.peak = max(s.peak, s.reading); await asyncio.sleep(.05); s.reading -= 1
@@ -91,7 +93,15 @@ mcp.concerts = https://concerts.test/mcp x-api-key:concerts lister
         if p.startswith("/guilds/"): s.hits.append(("membre", p, None)); return web.json_response({"message": "Unknown Member"}, status=404) if p.endswith("/9") else web.json_response({"user": {}})
         if p == "/users/@me/channels": return web.json_response({"id": "dm" + json.loads(body)["recipient_id"], "type": 1})
         if p.endswith("/commands"): s.commands = json.loads(body); return web.json_response([])
-        if p.startswith("/interactions"): s.replies.append(json.loads(body)); return web.Response(status=204)
+        if p.startswith("/interactions"):
+            r = json.loads(body); token = p.split("/")[3]
+            if r["type"] in (5, 6): s.defers[token] = r["type"]
+            else: s.replies.append(r)
+            return web.Response(status=204)
+        if p.startswith("/webhooks/"):  # the answer to what was deferred: an edit, or a new message
+            assert p.split("/")[2] == ME; kind = s.defers.get(p.split("/")[3])
+            if not kind: return web.json_response({"message": "Unknown Webhook"}, status=404)
+            s.replies.append({"type": 7 if q.method == "PATCH" and kind == 6 else 4, "data": json.loads(body), "late": p}); return web.json_response({})
         if p.endswith("/typing"):
             s.hits.append(("typing", p, None))
             while s.silent: await asyncio.sleep(0.1)
@@ -997,6 +1007,44 @@ async def discord_ne_dit_pas_qui_parle(w):
     await asyncio.sleep(1); await w.ws.close(); await w.until(lambda: w.resumed == 1, "reprise de session"); await w.ask("dis vite", who="2"); assert not stored(w, m)
     w.down = lambda p: False; await w.until(lambda: [x for x in w.sent if x["content"] == "enfin"], "réponse", 20); await asyncio.sleep(1)
     assert len([x for x in w.sent if x["content"] == "enfin"]) == 1 and not stored(w, refused)
+
+@scenario
+async def discord_lent_a_dire_qui_commande(w):
+    # Discord refuse une première réponse après trois secondes : il apprend tout de suite que la vraie viendra plus tard.
+    await known(w, "2"); await w.ask("outil concerts__lister {}", who="3"); m = await w.asked(0); w.set("update approval set by_owner = 0"); w.set("delete from meta where key = 'membre:3'")
+    async def act(who, kind, **k): await w.event("INTERACTION_CREATE", {"id": "i" + who, "token": "t" + who, "type": kind, "locale": "", "user": {"id": who, "username": who}, "channel": {"id": "dm" + who, "type": 1}, "guild_id": "", **k})
+    etat = {"data": {"name": "etat", "options": []}}; late = lambda who: [r for r in w.replies if f"/t{who}" in r.get("late", "")]
+    w.wait = lambda p: 5 if lookup(p) else 0; t = time.time()
+    await act("71", 2, **etat); await act("9", 2, **etat); await act("72", 3, data={"custom_id": "perdu"}, message={"content": "x"})
+    await act("3", 3, data={"custom_id": m["components"][0]["components"][0]["custom_id"]}, message={"content": m["content"]})
+    await w.until(lambda: w.defers == {"t71": 5, "t9": 5, "t72": 6, "t3": 6}, "Discord est prévenu", 2); assert "Version" in await w.command("etat", who="2") and time.time() - t < 3
+    assert not any(late(x) for x in ("71", "9", "72", "3")) and w.sql("select 1 from person where discord_id in ('71', '72', '9')") == [] and w.sql("select state from approval") == [("attente",)], "rien ne se fait avant la réponse de Discord"
+    await w.until(lambda: all(late(x) for x in ("71", "9", "72", "3")), "réponses", 8); a, b, c, d = (late(x)[0] for x in ("71", "9", "72", "3"))
+    assert "Version" in a["data"]["content"] and a["type"] == 4 and "qu'avec les membres" in b["data"]["content"], (a, b)
+    assert "ne sert plus" in c["data"]["content"] and c["type"] == 4 and c["data"]["flags"] == 64 and d["type"] == 7 and d["data"]["components"] == [] and "Accepté par" in d["data"]["content"], (c, d)
+    # La réponse arrive avant que Discord ait pris l'annonce : elle est renvoyée.
+    w.wait = lambda p: 2 if p.startswith("/interactions") else 0; await act("73", 2, **etat); await w.until(lambda: late("73"), "réponse renvoyée", 8); assert len(late("73")) == 1
+
+@scenario
+async def evenement_mortel_en_attente(w):
+    # Un événement qui attend Discord n'a pas été réessayé : redémarrer pendant ce temps ne compte pas comme un second arrêt.
+    await known(w, "2"); slow = lambda p: 60 if "/members/71" in p or "/members/72" in p else 0; w.wait = slow; ignored = lambda: "ignoré" in open(w.dir + "/gateway.log").read()
+    async def again(n): w.kill(); w.up() if n is None else (w.set("insert or replace into meta values('ws_try', ?)", str(n)), w.up()); r = w.resumed; await w.until(lambda: w.resumed > r, "reprise"); await asyncio.sleep(1)
+    await w.say("dis premier", who="71"); a = w.seq; await asyncio.sleep(.5)
+    await again(a); await again(None); w.wait = lambda p: 0; await again(None)
+    await w.until(lambda: [x for x in w.sent if x["content"] == "premier"], "le message n'est pas ignoré"); assert not ignored()
+    # Mais il l'est au second arrêt, même si d'autres événements ont été traités entre les deux.
+    w.wait = slow; await w.say("dis second", who="72"); b = w.seq; await asyncio.sleep(.5)
+    await again(b); await w.ask("dis encore", who="2"); await again(None); await again(b); await w.until(ignored, "événement ignoré")
+    w.wait = lambda p: 0; assert (await w.ask("dis fin", who="2"))["content"] == "fin" and not [x for x in w.sent if x["content"] == "second"]
+
+@scenario
+async def discord_limite_les_questions(w):
+    # Discord dit quand redemander qui parle : pas de question avant.
+    await known(w, "2"); w.down = lambda p: web.json_response({"retry_after": 5.0}, status=429) if lookup(p) else None
+    t = time.time(); m = await w.say("dis patient", who="71"); asks = lambda: len([p for p in w.reached if "/members/71" in p]); await w.until(asks, "question", 3); w.down = lambda p: None
+    await asyncio.sleep(4.5 - (time.time() - t)); assert asks() == 1 and not stored(w, m), asks()
+    await w.until(lambda: [x for x in w.sent if x["content"] == "patient"], "réponse", 8); assert asks() == 2
 
 @scenario
 async def cache_selon_le_tour(w):

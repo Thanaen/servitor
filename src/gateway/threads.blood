@@ -17,7 +17,7 @@ priv fn thread(c: Config, bot: Bot, bells: Bells, lines: Lines, name: str, n: u6
     assert false
 }
 
-priv fn calls_thread(c: Config, calls: std.sync.Channel<Call>) needs { http.Client } {
+priv fn calls_thread(c: Config, calls: std.sync.Channel<Call>) needs { http.Client, std.sys.Clock } {
     call_loop(c, calls)
     assert false
 }

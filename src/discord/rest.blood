@@ -58,15 +58,23 @@ pub const CALLERS: u64 = 8
 
 /// Never waits. When the queue is full, Discord has been silent for a while: the call is lost, and the log says so.
 pub fn leave(calls: std.sync.Channel<Call>, move x: Call) needs { std.sys.Stdio } {
-    let what = if x.path.starts_with("/interactions/") { "réponse à un clic ou à une commande" } else { "réaction" }
+    let what = if x.path.starts_with("/channels/") { "réaction" } else { "réponse à un clic ou à une commande" }
     if !(calls.try_send(move x) is .Ok(_)) { log("discord: $what perdue, $CALLS appels attendent déjà") }
 }
 
 /// Makes the calls left by `leave`, for ever.
-pub fn call_loop(c: Config, calls: std.sync.Channel<Call>) needs { http.Client } {
+pub fn call_loop(c: Config, calls: std.sync.Channel<Call>) needs { http.Client, std.sys.Clock } {
     while true {
         match try calls.recv() {
-            .Ok(x) => { let _ = try_ask(c, x.token, x.method, x.path, x.body, x.secs) }
+            .Ok(x) => {
+                for _ in 0..5u64 {
+                    let got = try ask(c, x.token, x.method, x.path, x.body, x.secs)
+                    // A late answer may pass the `defer_answer` it follows, which another thread is still sending.
+                    let early = x.path.starts_with("/webhooks/") && (match got { .Ok(r) => r.status == 404, .Err(_) => false })
+                    if !early { break }
+                    std.sys.Clock.sleep(std.time.seconds(1))
+                }
+            }
             .Err(_) => return,
         }
     }
@@ -159,8 +167,23 @@ pub fn reaction_path(channel: str, message: str, emoji: str) -> str {
 }
 
 /// Answers a click or a command. Kind 4 posts a message, 7 replaces the one holding the button.
-pub fn respond(calls: std.sync.Channel<Call>, d: std.json.Value, kind: i64, body: str, private_: bool) needs { std.sys.Stdio } {
-    let data = jobj([("content", js(servitor.domain.clip(body, 1900))), ("flags", jn(if private_ { 64 } else { 4 })), ("components", jlist([])), ("allowed_mentions", jparse(r#"{"parse":[]}"#))])
+/// `late` is the bot's id when `defer_answer` came first, empty otherwise.
+pub fn respond(calls: std.sync.Channel<Call>, d: std.json.Value, kind: i64, body: str, private_: bool, late: str = "") needs { std.sys.Stdio } {
+    // After a click, only a new message leaves the one with the buttons alone. An edit keeps who can see the message.
+    let edits = !late.is_empty() && !(kind == 4 && jint(d, "type") == 3)
+    let data = jobj([("content", js(servitor.domain.clip(body, 1900))), ("flags", jn(if private_ && !edits { 64 } else { 4 })), ("components", jlist([])), ("allowed_mentions", jparse(r#"{"parse":[]}"#))])
+    if !late.is_empty() {
+        let hook = "/webhooks/$late/${jtext(d, "token")}"
+        leave(calls, if edits { Call { method: .Patch, path: "$hook/messages/@original", body: data.encode() } } else { Call { method: .Post, path: hook, body: data.encode() } })
+        return
+    }
     // Discord takes no answer after three seconds.
     leave(calls, Call { method: .Post, path: "/interactions/${jtext(d, "id")}/${jtext(d, "token")}/callback", body: jobj([("type", jn(kind)), ("data", data)]).encode(), secs: 3 })
+}
+
+/// Tells Discord that the answer will come later, which gives a quarter of an hour. Says and does nothing else: nobody
+/// knows yet whether the person is welcome.
+pub fn defer_answer(calls: std.sync.Channel<Call>, d: std.json.Value) needs { std.sys.Stdio } {
+    let body = if jint(d, "type") == 3 { "{\"type\":6}" } else { "{\"type\":5,\"data\":{\"flags\":64}}" }
+    leave(calls, Call { method: .Post, path: "/interactions/${jtext(d, "id")}/${jtext(d, "token")}/callback", body, secs: 3 })
 }
