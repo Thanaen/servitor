@@ -39,13 +39,13 @@ priv fn consent(mut db: bsqlite.Database, c: Config, t: Ctx, j: servitor.store.J
 }
 
 /// Asks for a job, described entirely. `before` is what it replaces.
-priv fn ask_job(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str, before: servitor.store.Job, j: servitor.store.Job, need: Need, tz: time.TimeZone) -> Out needs { std.sys.Fs } fails { bsqlite.Error } {
+priv fn ask_job(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str, before: servitor.store.Job, j: servitor.store.Job, need: Need, tz: time.TimeZone) -> Out needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
     let kind = if j.kind == "rappel" { pick(c.english, "Rappel :", "Reminder:") } else if j.kind == "agent" { pick(c.english, "Consigne que j'exécuterai :", "Instruction I will carry out:") } else { pick(c.english, "Commande dans mon conteneur, dont je publierai la sortie :", "Command in my container, whose output I will post:") }
     let whither = if j.place_id == t.place.id { "" } else { ", ${place_label(mut db, j.place_id, c.english)?}" }
     let date = servitor.agenda.say_date(tz, j.next_at, c.english)
     let when = if j.cron.is_empty() { date } else { pick(c.english, "au rythme `${j.cron}`, à partir de $date", "on the schedule `${j.cron}`, starting $date") }
     let check = if j.script.is_empty() { "" } else { "\n${pick(c.english, "Commande de contrôle, lancée d'abord :", "Check command, run first:")}\n${exact(j.script)}" }
-    let read = if j.kind != "rappel" && read_outside(mut db, t.turn)? { pick(c.english, "\nÉcrit après avoir lu un contenu extérieur.", "\nWritten after reading outside content.") } else { "" }
+    let read = if j.kind != "rappel" && read_lately(mut db, t)? { pick(c.english, "\nÉcrit après avoir lu un contenu extérieur.", "\nWritten after reading outside content.") } else { "" }
     ask_first(name, jobj([("id", jn(j.id)), ("_tache", job_json(j)), ("_avant", job_json(before))]), need.by_owner, "${if j.id == 0 { pick(c.english, "Créer", "Create") } else { pick(c.english, "Changer la tâche ${j.id} :", "Change task ${j.id}:") }} ${pick(c.english, "« ${j.title} »", "“${j.title}”")}$whither, $when${if j.urgent { pick(c.english, ", même quand le quota est presque épuisé", ", even when the quota is almost used up") } else { "" }}.$read\n$kind\n${exact(j.payload)}$check", need.may_judge)
 }
 
