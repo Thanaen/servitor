@@ -2,7 +2,7 @@ namespace servitor.store
 
 
 /// Later versions only add things, so an older program still works after a failed update.
-pub const SCHEMA_VERSION: i64 = 5
+pub const SCHEMA_VERSION: i64 = 6
 
 priv fn schema_v1() -> Vec<str> {
     [
@@ -63,6 +63,28 @@ priv fn schema_v5() -> Vec<str> {
     [
         "ALTER TABLE turn ADD COLUMN first_in INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE turn ADD COLUMN first_cached INTEGER NOT NULL DEFAULT 0",
+    ]
+}
+
+/// Where the time of an answer goes. The dates `*_ms` are in milliseconds, 0 when they were not measured. They are
+/// written with what is written anyway, so measuring costs no wait for the disk.
+priv fn schema_v6() -> Vec<str> {
+    [
+        "ALTER TABLE message ADD COLUMN heard_ms INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE message ADD COLUMN behind INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE turn ADD COLUMN version TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE turn ADD COLUMN fault TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE turn ADD COLUMN tries INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE turn ADD COLUMN behind INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE turn ADD COLUMN tokens_cached INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE turn ADD COLUMN heard_ms INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE turn ADD COLUMN taken_ms INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE turn ADD COLUMN ready_ms INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE turn ADD COLUMN said_ms INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE turn ADD COLUMN sent_ms INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE turn ADD COLUMN landed_ms INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE outbox ADD COLUMN turn_id INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE outbox ADD COLUMN tried_ms INTEGER NOT NULL DEFAULT 0",
     ]
 }
 
@@ -144,6 +166,12 @@ pub fn prepare(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Er
     if get_meta(mut db, "schema")? == "4" {
         db.transaction_immediate { mut d =>
             for sql in schema_v5() { let _ = d.exec(sql)? }
+            set_meta(mut d, "schema", "5")?
+        }?
+    }
+    if get_meta(mut db, "schema")? == "5" {
+        db.transaction_immediate { mut d =>
+            for sql in schema_v6() { let _ = d.exec(sql)? }
             set_meta(mut d, "schema", "$SCHEMA_VERSION")?
         }?
     }

@@ -11,3 +11,43 @@ test "the schema is created once" {
         assert get_meta(mut db, "schema")? == "$SCHEMA_VERSION"
     }
 }
+
+test "a database of version 5 keeps everything and gains the measures" {
+    provide { std.sys.Host } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        let _ = db.exec("CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT")?
+        for part in [schema_v1(), schema_v2(), schema_v3(), schema_v4(), schema_v5()] { for sql in part { let _ = db.exec(sql)? } }
+        set_meta(mut db, "schema", "5")?
+        let _ = db.exec("INSERT INTO turn(place_id, person_id, token, model, state, error, tokens_in, first_in, first_cached, started, ended) VALUES(1, 7, 't', 'm', 'fini', '', 100, 90, 80, 10, 12)")?
+        let _ = db.exec("INSERT INTO message(place_id, person_id, discord_id, author, body, state, at) VALUES(1, 7, 'd1', 'Léa', 'un café', '$WAITING', 10)")?
+        let _ = db.exec("INSERT INTO outbox(place_id, body, nonce, state, at) VALUES(1, 'réponse', 'n1', 'attente', 10)")?
+        prepare(mut db)?
+        prepare(mut db)?
+        assert get_meta(mut db, "schema")? == "6"
+        assert waiting(mut db, 1)?[0].body == "un café"
+        assert (next_outgoing(mut db, 20)? ?? Outgoing { place_id: 0, body: "", nonce: "" }).body == "réponse"
+        assert cache_share(mut db, 0)? == Option.Some(88i64)
+        // What was not measured says so.
+        assert db.query("SELECT 1 FROM turn WHERE version = '' AND heard_ms = 0 AND said_ms = 0")?.len() == 1
+        let _ = take_work(mut db, Offer { token: "t2", model: "m", job_model: "j", small_model: "s", version: "1.2.3", now: 20 })?
+        assert db.query("SELECT 1 FROM turn WHERE version = '1.2.3' AND heard_ms = 0")?.len() == 1
+    }
+}
+
+test "the time without Discord goes to the week it belongs to" {
+    provide { std.sys.Host } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        prepare(mut db)?
+        // 2027-01-04 is a Monday, day 20822. The second before belongs to the week of 2026-12-28.
+        let monday = 20_822i64 * 86400
+        add_offline(mut db, 30, monday - 1)?
+        add_offline(mut db, 40, monday)?
+        add_offline(mut db, 2, monday + 6 * 86400)?
+        add_offline(mut db, 0, monday + 8 * 86400)?
+        assert get_meta(mut db, "hors_ligne:20815")? == "30" && get_meta(mut db, "hors_ligne:20822")? == "42" && get_meta(mut db, "hors_ligne:20829")? == ""
+        tidy(mut db, monday + 95 * 86400)?
+        assert get_meta(mut db, "hors_ligne:20822")? == ""
+    }
+}
