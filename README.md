@@ -39,6 +39,7 @@ Le bot répond en message privé aux membres des serveurs qu'il sert, quand on l
 |---|---|
 | `/memoire`, `/oublier`, `/partager` | Voir, effacer ou partager un souvenir. Un souvenir est privé : il reste dans la conversation où il est né. Si les autres gagneraient à le savoir, le bot le demande simplement à la personne, et un modèle vérifie qu'elle a dit oui. |
 | `/taches`, `/supprimer-tache` | Voir ou supprimer les automatisations |
+| `/savoir-faire` | Lancer soi-même une procédure que le bot a écrite |
 | `/chut`, `/mode-libre`, `/personnalite`, `/fuseau` | Régler le bot dans ce lieu |
 | `/effacer-historique`, `/confidentialite` | Effacer sa copie de la conversation, savoir ce qu'il garde |
 | `/etat` | Voir si tout va bien et le quota restant |
