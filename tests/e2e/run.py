@@ -95,6 +95,7 @@ mcp.concerts = https://concerts.test/mcp x-api-key:concerts lister
         if p.endswith("/commands"): s.commands = json.loads(body); return web.json_response([])
         if p.startswith("/interactions"):
             r = json.loads(body); token = p.split("/")[3]
+            if token != "t" and token in s.defers: return web.json_response({"message": "Interaction has already been acknowledged."}, status=400)
             if r["type"] in (5, 6): s.defers[token] = r["type"]
             else: s.replies.append(r)
             return web.Response(status=204)
@@ -1038,13 +1039,55 @@ async def evenement_mortel_en_attente(w):
     await again(b); await w.ask("dis encore", who="2"); await again(None); await again(b); await w.until(ignored, "événement ignoré")
     w.wait = lambda p: 0; assert (await w.ask("dis fin", who="2"))["content"] == "fin" and not [x for x in w.sent if x["content"] == "second"]
 
+def etat(w, who, channel=None): return w.event("INTERACTION_CREATE", {"id": "i" + who, "token": "t" + who, "type": 2, "locale": "", "user": {"id": who, "username": who}, "channel": {"id": channel or "dm" + who, "type": 0 if channel else 1}, "guild_id": "g" if channel else "", "data": {"name": "etat", "options": []}})
+def late(w, who): return [r for r in w.replies if f"/t{who}/" in r.get("late", "")]
+
+@scenario
+async def nouvelle_session_pendant_une_question(w):
+    # Discord oublie la session pendant que des événements attendent, et recompte depuis un : tous sont traités, une seule fois.
+    await known(w, "2"); await w.ask("dis salut", who="3"); w.set("delete from meta where key = 'membre:3'"); w.wait = lambda p: 3 if lookup(p) else 0
+    a = await w.say("dis neuf", who="71"); b = await w.say("dis connu", who="3"); c = await w.say("bla", who="2", channel="u9", guild="g"); gone = await w.say("secret", who="71"); await w.event("MESSAGE_DELETE", {"id": gone["id"], "channel_id": "dm71"}); await etat(w, "72")
+    await asyncio.sleep(.3); n = w.identified; w.seq = 0; await w.ws.send_json({"op": 9, "d": False}); await w.until(lambda: w.identified > n, "nouvelle session"); assert not stored(w, a)
+    await w.until(lambda: stored(w, a) and stored(w, b) and stored(w, c) and late(w, "72"), "rien n'est perdu", 10); await asyncio.sleep(2)
+    said = [x["content"] for x in w.sent]; assert said.count("neuf") == said.count("connu") == len(late(w, "72")) == 1 and not stored(w, gone), said
+    await w.ask("dis fin", who="2"); await w.until(lambda: w.sql("select value from meta where key = 'ws_held'") == [("",)] and int(w.sql("select value from meta where key = 'ws_seq'")[0][0]) == w.seq, "la nouvelle numérotation est suivie")
+
+@scenario
+async def trois_cents_nouveaux(w):
+    # Beaucoup de questions sans réponse en même temps n'arrêtent pas l'écoute.
+    await known(w, "2"); w.wait = lambda p: 60 if lookup(p) else 0
+    for i in range(300): await w.say("dis x", who=str(1000 + i))
+    m = await w.say("dis vite", who="2"); await w.until(lambda: stored(w, m), "les autres sont entendus", 5)
+
+@scenario
+async def discord_ne_dit_rien_de_quatre_personnes(w):
+    # Leurs questions sont reposées plus tard, sans faire attendre le nouveau suivant.
+    await known(w, "2"); w.down = lambda p: re.search(r"/members/8\d$", p); four = [await w.say(f"dis quatre{i}", who=f"8{i}") for i in range(4)]; await asyncio.sleep(1)
+    m = await w.say("dis neuf", who="71"); await w.until(lambda: stored(w, m), "le suivant est entendu", 3); assert not any(stored(w, x) for x in four)
+    w.down = lambda p: None; await w.until(lambda: all(stored(w, x) for x in four), "les quatre aussi", 12)
+
+@scenario
+async def coupure_apres_l_annonce(w):
+    # Tué entre l'annonce d'une réponse et la réponse : elle arrive après le redémarrage, bien que Discord refuse une seconde annonce.
+    await asyncio.sleep(1.5); w.wait = lambda p: 60 if lookup(p) else 0; await etat(w, "71"); await w.until(lambda: "t71" in w.defers, "Discord est prévenu", 2)
+    w.kill(); w.wait = lambda p: 0; w.up(); await w.until(lambda: late(w, "71"), "réponse"); await asyncio.sleep(1); assert len(late(w, "71")) == 1 and "Version" in late(w, "71")[0]["data"]["content"]
+    # Même quand plus rien ne la fait attendre au retour.
+    w.wait = lambda p: 60 if lookup(p) else 0; await w.say("bla", who="1", channel="u9", guild="g"); await etat(w, "1", "u9"); await w.until(lambda: "t1" in w.defers, "Discord est prévenu", 2)
+    w.kill(); w.set("insert into place(kind, discord_id, guild_id) values('channel', 'u9', 'g')"); w.up(); await w.until(lambda: late(w, "1"), "réponse"); await asyncio.sleep(1); assert len(late(w, "1")) == 1
+
 @scenario
 async def discord_limite_les_questions(w):
     # Discord dit quand redemander qui parle : pas de question avant.
     await known(w, "2"); w.down = lambda p: web.json_response({"retry_after": 5.0}, status=429) if lookup(p) else None
-    t = time.time(); m = await w.say("dis patient", who="71"); asks = lambda: len([p for p in w.reached if "/members/71" in p]); await w.until(asks, "question", 3); w.down = lambda p: None
-    await asyncio.sleep(4.5 - (time.time() - t)); assert asks() == 1 and not stored(w, m), asks()
-    await w.until(lambda: [x for x in w.sent if x["content"] == "patient"], "réponse", 8); assert asks() == 2
+    t = time.time(); m = await w.say("dis patient", who="71"); asks = lambda: len([p for p in w.reached if "/members/71" in p]); await w.until(asks, "question", 3); w.down = lambda p: None; await w.until(lambda: w.sql("select 1 from meta where key = 'membres_apres'"), "la limite est connue", 2); n = await w.say("dis autre", who="72")
+    await asyncio.sleep(4.5 - (time.time() - t)); assert asks() == 1 and not stored(w, m) and not [p for p in w.reached if "/members/72" in p], asks()
+    await w.until(lambda: [x for x in w.sent if x["content"] == "patient"], "réponse", 8); assert asks() == 2; await w.until(lambda: stored(w, n), "l'autre aussi", 3)
+    # Qui a déjà écrit sur un serveur entre quand même. Une limite trop longue pour être attendue est vérifiée une fois.
+    await w.say("bla", who="2", channel="c1", guild="g"); w.down = lambda p: web.json_response({"retry_after": 900.0}, status=429) if "/members/2" in p else None
+    for secs in (60, 900):
+        w.set("delete from meta where key = 'membre:2'"); w.set("insert or replace into meta values('membres_apres', strftime('%s', 'now') + ?)", secs)
+        old = await w.say("dis encore", who="2"); await w.until(lambda: stored(w, old), "un membre connu entre", 3)
+    new = await w.say("dis nouveau", who="73"); await w.until(lambda: stored(w, new), "personne n'est refusé sans question", 3)
 
 @scenario
 async def cache_selon_le_tour(w):

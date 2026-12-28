@@ -15,6 +15,11 @@ pub fn kept_right(mut db: bsqlite.Database, c: Config, user: str) -> Option<bool
     if jhas(kept, "at") && age < (if jbool(kept, "ok") { 86400 } else { 600 }) { .Some(jbool(kept, "ok")) } else { .None }
 }
 
+/// Whether someone was seen as a member before. Enough while Discord does not say more.
+pub fn was_member(mut db: bsqlite.Database, user: str) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    match servitor.store.person_by_discord(mut db, user)? { .Some(p) => servitor.store.is_member(mut db, p.id)?, .None => false }
+}
+
 /// Like `admits`, with the tries and the bound of `ask_again`. `.None` when Discord may say it later and nothing here
 /// does. When Discord limits us, `membres_apres` keeps the date before which it must not be asked again.
 pub fn admitted(mut db: bsqlite.Database, c: Config, bot: Bot, user: str, tries: u64, until: u64 = 0) -> Option<bool> needs { http.Client, std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
@@ -35,8 +40,7 @@ pub fn admitted(mut db: bsqlite.Database, c: Config, bot: Bot, user: str, tries:
     }
     if !found && !sure {
         if wait > 0 { servitor.store.set_meta(mut db, "membres_apres", "${wall() + wait}")? }
-        let member = match servitor.store.person_by_discord(mut db, user)? { .Some(p) => servitor.store.is_member(mut db, p.id)?, .None => false }
-        return if member { .Some(true) } else if later { .None } else { .Some(false) }
+        return if was_member(mut db, user)? { .Some(true) } else if later { .None } else { .Some(false) }
     }
     servitor.store.set_meta(mut db, "membre:$user", jobj([("at", jn(wall())), ("ok", jb(found))]).encode())?
     .Some(found)
