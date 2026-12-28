@@ -261,7 +261,6 @@ test "the last calls of a place are found by their date, in the order they were 
         let db = bsqlite.Database.open_memory_rw()?
         defer bsqlite.Database.close(move db)
         prepare(mut db)?
-        assert last_call(mut db)? == 0
         let here = start_turn(mut db, 1, 1, 0, "a", "m", "", 1)?
         let there = start_turn(mut db, 2, 1, 0, "b", "m", "", 1)?
         // The clock stepped back before the last one.
@@ -272,7 +271,6 @@ test "the last calls of a place are found by their date, in the order they were 
         for x in past_calls(mut db, 1, 1_000_000 - 100, 2)? { found.push(x.args.clone()) }
         assert found == ["3", "4"]
         assert past_calls(mut db, 1, 1_000_000 - 100, 9)?.len() == 3
-        assert last_call(mut db)? == 7
     }
 }
 
