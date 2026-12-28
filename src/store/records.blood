@@ -131,7 +131,8 @@ pub fn take_work(mut db: bsqlite.Database, o: Offer) -> Option<Work> needs { std
         let m = d.query_params("SELECT place_id FROM message WHERE state = '$WAITING' AND not_before <= ? AND place_id NOT IN ($TALKING) AND place_id NOT IN ($GRANTED) GROUP BY place_id ORDER BY min(id) LIMIT 1", [num(o.now)])?
         if !m.is_empty() {
             let place_id = int_at(m, 0, 0)
-            // `+place_id` as in `waiting`: a long history must not hold the write lock longer.
+            // Under the write lock, so all of these find messages by their state: see `waiting`.
+
             // A turn has the rights of one person, so it answers one person: the first who called, or the last
             // who spoke when nobody did. The next caller gets the next turn.
             let who = int_at(d.query_params("SELECT person_id FROM message WHERE +place_id = ? AND state = '$WAITING' AND not_before <= ? ORDER BY called DESC, CASE called WHEN 1 THEN id ELSE -id END LIMIT 1", [num(place_id), num(o.now)])?, 0, 0)

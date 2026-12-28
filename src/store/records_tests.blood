@@ -322,9 +322,11 @@ test "an answer in a place with a long history does not read that history" {
         let middle = bytes_read()
         assert kind(take_work(mut db, offer("t"))?) == "Talk"
         let end_ = bytes_read()
-        // The history is more than 1,000,000 bytes.
-        assert middle > start && middle - start < 300_000
-        assert end_ > middle && end_ - middle < 300_000
-        for end in ["", "-wal", "-shm"] { try { std.sys.Fs.remove("$path$end")? } catch { _ => {} } }
+        assert middle - start < 300_000
+        assert end_ - middle < 300_000
+        // The history itself is far bigger, and reading it is counted.
+        assert int_at(db.query("SELECT sum(length(body)) FROM message")?, 0, 0) > 1_000_000
+        assert bytes_read() - end_ > 1_000_000
+        for end in ["", "-wal", "-shm"] { std.sys.Fs.remove("$path$end")? }
     }
 }
