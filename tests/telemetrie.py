@@ -54,7 +54,8 @@ class Machine:
         self.state.mkdir(); (self.dir / "bin").mkdir()
         # The real `date`, except for what time it is.
         (self.dir / "bin/date").write_text(f'#!/bin/bash\n[ "$*" = +%s ] && exec cat {self.dir}/now\nexec /usr/bin/date "$@"\n')
-        (self.dir / "bin/date").chmod(0o755)
+        for tool in ("sync", "mv", "curl"): (self.dir / "bin" / tool).write_text(f'#!/bin/bash\necho "{tool} ${{*: -1}}" >> {self.dir}/ordre\nexec /usr/bin/{tool} "$@"\n')
+        for tool in (self.dir / "bin").iterdir(): tool.chmod(0o755)
         self.bridge = Bridge()
         self.now(MONDAY + 2 * 86400)
         self.set("on")
@@ -66,9 +67,9 @@ class Machine:
 
     def now(self, at): (self.dir / "now").write_text(f"{int(at)}\n")
     def set(self, choice, port=None): self.lines(f"telemetry = {choice}", port)
-    def lines(self, text, port=None): self.conf.write_text(f"db = {self.db}\nproxy = 127.0.0.1:{port or self.bridge.port}\n{text}\n")
-    def seen(self, week=FROM - WEEK): (self.state / "semaine").write_text(f"{week}\n")
-    def week(self): return int((self.state / "semaine").read_text())
+    def lines(self, text, port=None): self.conf.write_text(f"db = {self.db}\nsecrets = {self.dir}/aucun/\nproxy = 127.0.0.1:{port or self.bridge.port}\n{text}\n")
+    def seen(self, floor=FROM - WEEK, sent="", schema=SCHEMA["properties"]["schema"]["const"]): (self.state / "semaine").write_text(f"{schema} {floor} {sent}".strip() + "\n")
+    def week(self): return max(int(x) for x in (self.state / "semaine").read_text().split()[1:])
 
     def run(self, *args, state=True):
         env = {"PATH": f"{self.dir}/bin:{os.environ['PATH']}", "SERVITOR_CONF": str(self.conf), "LANG": "C.UTF-8", "SERVITOR_ROOT": str(self.dir)}
@@ -151,7 +152,7 @@ def seulement_le_service_envoie(m):
 
 def premiere_fois(m):
     for _ in range(30): m.turn(); m.turn(at=MONDAY + 3600)
-    for state in [None, "", "abîmé"]:
+    for state in [None, "", "abîmé", "1", "1 x", f"{FROM - WEEK}"]:
         m.now(MONDAY + 2 * 86400); (m.state / "semaine").unlink(missing_ok=True)
         if state is not None: (m.state / "semaine").write_text(state)
         assert m.send() == [] and m.week() == FROM, "une semaine d'avant l'accord"
@@ -242,6 +243,7 @@ def arrondis(m):
         m.empty()
         for _ in range(20): m.turn(sent_ms=FROM * 1000 + 1, landed_ms=FROM * 1000 + 1 + value)
         assert m.report()["ms"]["discord_p50"] == shown, value
+    m.turn(at=FROM - 9)  # It already counted before that week.
     for seconds, shown in ((0, 0), (1, 1), (60, 1), (61, 5), (3600, 60), (14401, 1440), (9999999, 10080)):
         m.sql.execute("DELETE FROM meta WHERE key LIKE 'hors_ligne:%'")
         if seconds: m.sql.execute("INSERT INTO meta VALUES(?, ?), (?, '5000')", (f"hors_ligne:{FROM // 86400}", str(seconds), f"hors_ligne:{MONDAY // 86400}"))
@@ -258,11 +260,11 @@ def memoire_et_processeur(m):
         m.gateway(kb=kb); assert m.report()["host"]["memory_mb"] == memory, kb
     for cpu, percent in ((0, 0), (36, 0), (108, 1), (720, 10), (7200, 100), (20000, 100)):
         m.gateway(cpu=cpu); got = m.report(); check(got); assert got["host"]["cpu_pct"] == percent, cpu
-    m.gateway(age=3599); assert set(m.report()["host"]) == {"offline_min"}, "la première heure ne dit rien"
+    m.gateway(age=3599); assert m.report()["host"] == {}, "la première heure ne dit rien"
     # Updated since the measured week: the memory of the new version is not that of the version in the report.
-    m.gateway(version="1.5.0"); assert set(m.report()["host"]) == {"offline_min"}
+    m.gateway(version="1.5.0"); assert m.report()["host"] == {}
     for _ in range(40): m.turn(version="1.5.0")
-    got = m.report(); assert got["version"] == "1.5.0" and set(got["host"]) == {"offline_min", "memory_mb", "cpu_pct"}
+    got = m.report(); assert got["version"] == "1.5.0" and set(got["host"]) == {"memory_mb", "cpu_pct"}
     out = m.run("show").stdout; assert re.search(r"version 1\.5\.0, depuis son démarrage", out), out
     shutil.rmtree(m.dir / "proc")
 
@@ -275,10 +277,10 @@ def erreurs_et_quota(m):
 
 
 def semaine_calme(m):
-    m.seen(); assert m.send() == [] and m.week() == FROM, "aucune activité"
+    m.seen(); assert m.send() == [], "aucune activité"
     for _ in range(5): m.turn(job_run_id=3)
     got = m.report(); check(got)
-    assert got["ms"] == got["pct"] == got["tokens"] == {} and got["host"]["offline_min"] == 0 and got["version"] == "1.4.61"
+    assert got["ms"] == got["pct"] == got["tokens"] == {} and got["host"] == {} and got["version"] == "1.4.61"
     m.empty()
     m.turn(state="echec", fault="panne"); m.seen(); assert m.send() == []
 
@@ -308,7 +310,48 @@ def autour_de_lundi(m):
         assert not sent or json.loads(got[0][1])["week"] == "2027-01-04"
         assert m.week() == (FROM if sent else FROM - WEEK), "un passage trop proche de lundi ne perd pas le rapport"
     m.seen(); m.now(MONDAY + WEEK + 601); assert json.loads(m.send()[0][1])["week"] == "2027-01-11"
-    m.seen(MONDAY + WEEK); m.now(MONDAY + 86400); assert m.send() == [], "l'horloge a reculé"
+
+
+def horloge_fausse(m):
+    for week in range(-1, 9): m.turn(at=MONDAY + week * WEEK + 3600)
+    def on(at): m.now(MONDAY + at * WEEK + 86400); return [json.loads(b)["week"] for _, b in m.send()]
+    m.seen(); assert on(0) == ["2027-01-04"]
+    # Weeks ahead for a day: its report left, and the real weeks still come, each once.
+    assert on(5) == ["2027-02-08"] and on(0) == [] and on(1) == ["2027-01-11"] and on(2) == ["2027-01-18"]
+    assert on(-1) == [], "l'horloge a reculé avant l'accord"
+    assert on(3) == ["2027-01-25"] and on(4) == ["2027-02-01"] and on(5) == [] and on(6) == ["2027-02-15"]
+    # The agreement itself is dated by a wrong clock: nothing leaves, and both commands say how to repair it.
+    m.seen(MONDAY + 5 * WEEK); assert on(1) == [] and "L'accord est daté du futur" in m.run("send").stderr
+    out = m.run("show").stdout; assert "sudo servitor-telemetry on" in out and "Envoi : accepté" not in out
+    # Off during that time, then on by hand: still nothing from the weeks without an agreement, nor from a week that left.
+    m.set("off"); m.seen(FROM - WEEK, FROM); on(1); m.set("on"); assert on(1) == [] and on(0) == [] and on(2) == ["2027-01-18"]
+
+
+def un_autre_rapport_redemande_l_accord(m):
+    for _ in range(3): m.turn()
+    for schema in (0, 2): m.seen(schema=schema); assert m.send() == [] and "a changé depuis ton accord" in m.run("send").stderr and "a changé depuis ton accord" in m.run("show").stdout
+    m.seen(); assert len(m.send()) == 1
+
+
+def coupure_de_courant(m):
+    """What a sent report leaves on the disk before it goes. Without both `sync`, a power cut brings the older week back."""
+    m.turn(); m.seen(); log = m.dir / "ordre"; log.unlink(missing_ok=True); assert len(m.send()) == 1
+    names = [re.sub(r"\S*/", "", line) for line in log.read_text().splitlines()]
+    assert names == ["sync semaine.new", "mv semaine", "sync etat", "curl report"], names
+    # A disk that refuses to write: then nothing leaves.
+    m.seen(); m.state.chmod(0o500); n = len(m.bridge.got); r = m.run("send"); m.state.chmod(0o700)
+    assert os.getuid() == 0 or r.returncode != 0 and len(m.bridge.got) == n
+
+
+def coupures_de_discord(m):
+    """Minutes offline are only said when they were counted all week long."""
+    for _ in range(3): m.turn()
+    assert "offline_min" not in m.report()["host"] and "pas mesuré toute la semaine" in m.run("show").stdout, "installé cette semaine-là"
+    m.turn(at=FROM - 5, version=""); assert "offline_min" not in m.report()["host"], "la version d'avant ne comptait pas"
+    m.turn(at=FROM - 4); assert m.report()["host"] == {"offline_min": 0}
+    m.turn(version="", place_id=0, person_id=0)  # `servitor-doctor` leaves this.
+    m.sql.execute("INSERT INTO meta VALUES(?, '61')", (f"hors_ligne:{FROM // 86400}",)); assert m.report()["host"] == {"offline_min": 5}
+    m.turn(at=FROM + 9, version=""); assert "offline_min" not in m.report()["host"], "retour à une version qui ne compte pas"
 
 
 def par_la_vraie_sortie(m):
@@ -374,7 +417,7 @@ def montre_les_mesures(m):
 def main():
     m, bad = Machine(sys.argv[1]), 0
     tests = [silence_sans_accord, seulement_le_service_envoie, premiere_fois, chaque_reponse, destinataire_muet, rien_que_les_champs, valeurs_justes, seuils, arrondis, memoire_et_processeur, erreurs_et_quota, semaine_calme, version,
-             autour_de_lundi, par_la_vraie_sortie, base_illisible, montre_les_mesures]
+             autour_de_lundi, horloge_fausse, un_autre_rapport_redemande_l_accord, coupure_de_courant, coupures_de_discord, par_la_vraie_sortie, base_illisible, montre_les_mesures]
     for t in tests:
         m.empty(); m.set("on"); m.now(MONDAY + 2 * 86400); m.seen(); m.bridge.plan = 204; m.start = len(m.bridge.got)
         try: t(m); print(f"ok    {t.__name__}", flush=True)
