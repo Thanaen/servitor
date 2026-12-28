@@ -58,7 +58,7 @@ mcp.concerts = https://concerts.test/mcp x-api-key:concerts lister
             s.hits.append((host, p, None)); return web.json_response({"text": "dis bonjour vocal"})
         if host != "discord.com":
             s.hits.append((host, str(q.rel_url), None))
-            r = s.pages.get(host + str(q.rel_url)); return r() if r else web.Response(status=404)
+            r = s.pages.get(host + str(q.rel_url)); r = r() if r else web.Response(status=404); return await r if asyncio.iscoroutine(r) else r
         assert p.startswith("/api/v10"), p
         p = p[8:]
         if not p.startswith("/interactions"): assert q.headers["authorization"] == "Bot jeton-test"
@@ -220,6 +220,21 @@ async def coupure_brutale(w):
     await w.say("lent 3 ;; dis repris"); await asyncio.sleep(1.2); w.kill()
     w.msg("dis pendant l'absence", who="2"); w.up(); await w.until(lambda: w.ws is not None, "reconnexion")
     await w.until(lambda: [x for x in w.sent if x["content"] == "repris"], "tour repris"); assert w.resumed == 1
+    # La réponse refaite compte comme un nouvel essai, et son attente n'est pas celle d'un fil libre.
+    assert w.sql("select fault, tries, behind from turn where person_id = 1 order by id") == [("coupure", 0, 0), ("", 1, 1)]
+    assert w.sql("select tokens_in, tokens_cached, first_cached from turn where person_id = 1 and state = 'fini'") == [(100, 80, 80)]
+
+@scenario
+async def attente_derriere_une_action(w):
+    # Leo parle pendant qu'une action acceptée tourne : il attend cette action, pas un fil libre.
+    go = asyncio.Event()
+    async def page(): await go.wait(); return web.Response(text="<p>enfin</p>", content_type="text/html")
+    w.pages["lent.example/x"] = page
+    n = len(w.sent); await w.say(f"<@{ME}> " + hidden('outil lire_page {"url":"https://lent.example/x"}'), channel="c1", guild="g"); m = await w.asked(n)
+    await w.click(m, 0); await w.until(lambda: w.sql("select 1 from turn where state = 'actif' and model = ''"), "action en cours")
+    await w.say(f"<@{ME}> dis patient", who="2", channel="c1", guild="g"); await w.until(lambda: w.sql("select 1 from message where state = 'attente'"), "message en attente"); go.set()
+    await w.until(lambda: [x for x in w.sent if x["content"] == "patient"], "réponse à Leo")
+    assert w.sql("select behind from turn t join person p on p.id = t.person_id where p.discord_id = '2'") == [(1,)]
 
 @scenario
 async def absence_longue(w):
@@ -781,7 +796,7 @@ async def rapport_technique(w):
     for i in range(20): await w.ask(f"dis SECRET{i}")
     now = int(time.time()) // 604800 * 604800 + 6 * 86400  # Un mercredi.
     await w.until(lambda: w.sql("select count(*) from turn where landed_ms > 0") == [(20,)], "dates"); w.set("update turn set started = ? where id > 0", now - 604800)
-    os.makedirs(w.dir + "/outils"); os.makedirs(w.dir + "/etat"); open(w.dir + "/etat/semaine", "w").write("0")
+    os.makedirs(w.dir + "/outils"); os.makedirs(w.dir + "/etat"); open(w.dir + "/etat/semaine", "w").write("1 0")
     open(w.dir + "/outils/date", "w").write(f'#!/bin/bash\n[ "$*" = +%s ] && exec echo {now}\nexec /usr/bin/date "$@"\n'); os.chmod(w.dir + "/outils/date", 0o755)
     # Le destinataire ne répond pas : le rapport attend, le bot non.
     w.mute = asyncio.Event(); t = time.time()
