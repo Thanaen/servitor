@@ -1,0 +1,123 @@
+namespace servitor.app
+
+priv fn asks(name: str, args: str) -> std.json.Value { jparse("{\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$name\",\"arguments\":$args}}") }
+
+test "only a page and a service that declares it are marked as reads" {
+    let marked: Vec<str> = []
+    for x in own_tools() { if jbool(x.spec, "annotations.readOnlyHint") { marked.push(x.name.clone()) } }
+    assert marked == ["lire_page"]
+    assert declared_read(jparse(r#"{"name":"get_x","annotations":{"readOnlyHint":true}}"#))
+    assert !declared_read(jparse(r#"{"name":"get_x"}"#))
+    assert !declared_read(jparse(r#"{"name":"get_x","annotations":{"readOnlyHint":false}}"#))
+    assert !declared_read(jparse(r#"{"name":"delete_x","annotations":{"readOnlyHint":true}}"#))
+}
+
+test "a call that writes or asks somebody first runs alone" {
+    provide { std.sys.Host } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        servitor.store.prepare(mut db)?
+        let place = servitor.store.upsert_place(mut db, servitor.domain.Place { id: 0, kind: .Dm, discord_id: "d" })?
+        let who = servitor.store.upsert_person(mut db, "2", "Leo", false, 1)?
+        let t = servitor.store.Turn { id: 1, place_id: place, person_id: who, job_run_id: 0, token: "x", state: "actif" }
+        servitor.store.see_urls(mut db, place, servitor.domain.find_urls("https://a.fr/vu"), 1)?
+        servitor.store.set_meta(mut db, "mcp:s", r#"{"at":1,"tools":[{"name":"get_x","annotations":{"readOnlyHint":true}},{"name":"get_y"},{"name":"get_z","annotations":{"readOnlyHint":true}}]}"#)?
+        servitor.store.set_meta(mut db, "mcp:p", r#"{"at":1,"tools":[{"name":"get_x","annotations":{"readOnlyHint":true}}]}"#)?
+        let c = read_config("owner = 1\nmcp.s = https://s.fr/mcp - get_x,get_y\nmcp.p = https://p.fr/mcp - owner *\n").0
+        assert read_from(mut db, c, t, asks("lire_page", r#"{"url":"https://a.fr/vu"}"#))? == "a.fr"
+        assert read_from(mut db, c, t, asks("lire_page", r#"{"url":"https://a.fr/autre"}"#))? == ""
+        assert read_from(mut db, c, t, asks("lire_page", r#"{"url":"http://127.0.0.1/"}"#))? == ""
+        assert read_from(mut db, c, t, asks("s__get_x", "{}"))? == ""
+        servitor.store.allow(mut db, place, "service:s", who, 1)?
+        servitor.store.allow(mut db, place, "service:p", who, 1)?
+        assert read_from(mut db, c, t, asks("s__get_x", "{}"))? == "service:s"
+        for name in ["s__get_y", "s__get_z", "p__get_x", "autre__get_x", "telecharger", "voir_forum", "lire_salon", "shell", "memoriser", "taches"] { assert read_from(mut db, c, t, asks(name, "{}"))? == "" }
+        assert read_from(mut db, c, t, jparse(r#"{"id":1,"method":"tools/list"}"#))? == ""
+    }
+}
+
+test "a site gets six requests at once, all sites eight, and the first read of a turn always passes" {
+    provide { std.sys.Host } {
+        let r = Reads.new()
+        defer Reads.close(move r)
+        for _ in 0..AT_ONCE { assert r.enter("a.fr", false) }
+        assert !r.enter("a.fr", false) && r.enter("b.fr", false) && r.enter("a.fr", true)
+        r.leave("a.fr")
+        assert !r.enter("a.fr", false)
+        r.leave("a.fr")
+        assert r.enter("a.fr", false)
+        assert r.enter("c.fr", false)
+        assert !r.enter("d.fr", false) && r.enter("d.fr", true)
+        r.leave("d.fr")
+        r.leave("b.fr")
+        assert r.enter("d.fr", false)
+    }
+}
+
+test "a bell ends the wait of a link, and loses no line" {
+    provide { std.sys.Host, Door.Live } {
+        let path = "/tmp/servitor-bell-${std.text.to_hex(std.sys.Random.bytes(6)?)}.sock"
+        let door = Door.open_door(path, 0o600)?
+        defer std.sys.Net.close_quiet(move door)
+        let left = Link.connect(path)?
+        defer Link.close(move left)
+        let right = Link.of(Door.welcome(door)?)?
+        defer Link.close(move right)
+        let bell = right.bell()?
+        defer std.sys.Waker.release(move bell)
+        bell.wake()
+        let began = std.sys.Clock.now()
+        assert right.next(5000)? == .Quiet && std.sys.Clock.now() - began < 1_000_000_000
+        bell.wake()
+        left.send("un")?
+        assert right.next(5000)? == .Line("un")
+        left.send("deux")?
+        let got = right.next(1000)?
+        assert (if got == .Quiet { right.next(1000)? } else { got }) == .Line("deux")
+    }
+}
+
+/// Plays `claude`: asks something after a bell that nobody waits for any more.
+priv fn ring_then_ask(path: str, bells: std.sync.Channel<std.sys.Waker>) -> Got needs { std.sys.Clock, Door, std.sys.Net, std.sys.Poll } {
+    try {
+        let link = Link.connect(path)?
+        defer Link.close(move link)
+        let bell = bells.recv()?
+        defer std.sys.Waker.release(move bell)
+        link.send("essai-7")?
+        std.sys.Clock.sleep(std.time.millis(200))
+        bell.wake()
+        std.sys.Clock.sleep(std.time.millis(200))
+        link.send(r#"{"jsonrpc":"2.0","id":5,"method":"ping"}"#)?
+        link.next(3000)?
+    } catch { _ => .End }
+}
+
+test "a bell that rings after its group does not end the turn" {
+    provide { std.sys.Host, Door.Live, std.tasks.PoolTasks, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true }) } {
+        let path = "/tmp/servitor-ring-${std.text.to_hex(std.sys.Random.bytes(6)?)}.sock"
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        servitor.store.prepare(mut db)?
+        let _ = servitor.store.probe_turn(mut db, 7)?
+        let door = Door.open_door(path, 0o600)?
+        defer std.sys.Net.close_quiet(move door)
+        let reads = Reads.new()
+        defer Reads.close(move reads)
+        let bells: std.sync.Channel<std.sys.Waker> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.close_drain(move bells) { move b => std.sys.Waker.release(move b) }
+        let got: Got = .End
+        scope {
+            let claude = fork { ring_then_ask(path, bells) }
+            let served: Option<()> = try {
+                let link = Link.of(Door.welcome(door)?)?
+                defer Link.close(move link)
+                match bells.send(link.bell()?) { .Ok(_) => {}, .Err(e) => match move e { .Full { item } => std.sys.Waker.release(move item), .Closed { item } => std.sys.Waker.release(move item) } }
+                serve_one(mut db, Config {}, Bot { id: "", name: "", token: "" }, reads, mut link)?
+            }
+            got = std.tasks.Task.join_ok(move claude)
+            assert served is .Some(_)
+        }
+        assert got == .Line(r#"{"jsonrpc":"2.0","id":5,"result":{}}"#)
+    }
+}

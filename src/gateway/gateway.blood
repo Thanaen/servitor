@@ -1,8 +1,8 @@
 namespace servitor.app
 
 /// The service that talks to Discord, keeps the database and decides every right.
-/// Each thread has its own connection to the database, and they share nothing else but the bells and
-/// the queues of the calls that one makes for another.
+/// Each thread has its own connection to the database, and they share nothing else but the bells, the queues of the
+/// calls that one makes for another and the list of the reads that run.
 pub fn gateway(c: Config) needs { std.tasks.Tasks, http.Client, http.HostLookup, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { bsqlite.Error, std.sys.IoError } {
     let db = servitor.store.open(c.db)?
     defer bsqlite.Database.close(move db)
@@ -30,6 +30,8 @@ pub fn gateway(c: Config) needs { std.tasks.Tasks, http.Client, http.HostLookup,
     defer Bells.release(move bells)
     let lines = Lines.new()
     defer Lines.release(move lines)
+    let reads = Reads.new()
+    defer Reads.close(move reads)
     let first_caller = first_worker + workers * 2
     let all = first_caller + CALLERS + LOOKERS
     std.tasks.for_n_unordered(all, all, { i =>
@@ -38,7 +40,7 @@ pub fn gateway(c: Config) needs { std.tasks.Tasks, http.Client, http.HostLookup,
         else if i == 2 { thread(c, bot, bells, lines, "services", 0) }
         else if i < first_worker { thread(c, bot, bells, lines, "envoi", i - 3) }
         else if i < first_worker + workers { thread(c, bot, bells, lines, "travail", i - first_worker) }
-        else if i < first_caller { tools_thread(c, bot, door) }
+        else if i < first_caller { tools_thread(c, bot, reads, door) }
         else if i < first_caller + CALLERS { calls_thread(c, lines.calls) }
         else { thread(c, bot, bells, lines, "questions", 0) }
     })

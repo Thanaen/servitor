@@ -1,0 +1,148 @@
+namespace servitor.app
+
+/// Reads of one message that run together, and requests one site gets from us at once. A browser opens as many.
+/// The site is the one that was asked: where it sends us after that is not counted.
+priv const AT_ONCE: u64 = 6
+
+/// Reads of every turn that run together: a page takes memory until it is answered.
+priv const IN_ALL: u64 = 8
+
+/// Calls of one message that may wait for their turn. `claude` never sends more than ten.
+priv const WAITING: u64 = 100
+
+/// What the reads of every turn share.
+pub struct Reads {
+    /// The sites and services that are being read now, once per read.
+    priv busy: std.sync.Mutex<Vec<str>>
+    /// Connections to the database that wait for the next read: opening one takes longer when the database is large.
+    priv spare: std.sync.Channel<bsqlite.Database>
+}
+
+pub fn Reads.new() -> Reads { Reads { busy: std.sync.Mutex.new([]), spare: std.sync.Channel.new(AT_ONCE) } }
+
+pub fn Reads.close(move r: Reads) needs { std.sys.Fs } {
+    let Reads { busy, spare } = move r
+    let _ = std.sync.Mutex.into_inner(move busy)
+    std.sync.Channel.close_drain(move spare) { move db => bsqlite.Database.close(move db) }
+}
+
+priv fn Reads.put_back(r: Reads, move db: bsqlite.Database) needs { std.sys.Fs } {
+    match r.spare.try_send(move db) {
+        .Ok(_) => {}
+        .Err(e) => match move e { .Full { item } => bsqlite.Database.close(move item), .Closed { item } => bsqlite.Database.close(move item) },
+    }
+}
+
+/// Takes a place among the reads of a site and of every turn. The first read of a turn always gets one, so no turn waits for another.
+pub fn Reads.enter(r: Reads, site: str, first: bool) -> bool {
+    r.busy.with { mut busy =>
+        let here: u64 = 0
+        for s in busy { if s == site { here += 1 } }
+        if !first && (here >= AT_ONCE || busy.len() >= IN_ALL) { return false }
+        busy.push(site.clone())
+        true
+    }
+}
+
+pub fn Reads.leave(r: Reads, site: str) {
+    r.busy.with { mut busy =>
+        for i in 0..busy.len() { if busy[i] == site { let _ = busy.swap_remove(i) ?? ""; return } }
+    }
+}
+
+/// Whether a tool of a service only reads: its name says so, and so does the service. Neither is enough alone.
+pub fn declared_read(spec: std.json.Value) -> bool { only_reads(jtext(spec, "name")) && jbool(spec, "annotations.readOnlyHint") }
+
+/// What `claude` needs to send calls together. Without it, each call waits for the answer to the one before.
+priv fn read_mark() -> (str, std.json.Value) { ("annotations", jobj([("readOnlyHint", jb(true))])) }
+
+/// The site or the service a call reads, or nothing when it must run alone: it writes, it changes something, or
+/// somebody would be asked first. Not a right: `use_tool` checks them all again.
+priv fn read_from(mut db: bsqlite.Database, c: Config, t: servitor.store.Turn, q: std.json.Value) -> str needs { std.sys.Fs } fails { bsqlite.Error } {
+    if jtext(q, "method") != "tools/call" { return "" }
+    let name = jtext(q, "params.name")
+    if name == "lire_page" {
+        let u = try servitor.domain.WebUrl.parse(jtext(q, "params.arguments.url"))
+        return match u { .Ok(x) => if servitor.store.has_seen_url(mut db, t.place_id, x.key)? { x.host.clone() } else { "" }, .Err(_) => "" }
+    }
+    let cut_at = std.text.find(name, "__") ?? 0
+    if cut_at == 0 { return "" }
+    let tool_name = servitor.domain.cut(name, cut_at + 2, name.len())
+    let x = match context_of(mut db, t)? { .Some(x) => x, .None => return "" }
+    for s in c.mcp {
+        if s.name != servitor.domain.cut(name, 0, cut_at) { continue }
+        if !permits(s, tool_name) || s.owner_only && !is_owner(c, x.person) { return "" }
+        if !c.auto_consent && !servitor.store.is_allowed(mut db, t.place_id, "service:${s.name}")? { return "" }
+        for spec in jitems(jparse(servitor.store.get_meta(mut db, "mcp:${s.name}")?), "tools") { if jtext(spec, "name") == tool_name { return if declared_read(spec) { "service:${s.name}" } else { "" } } }
+        return ""
+    }
+    ""
+}
+
+priv struct ReadJob { site: str, turn: servitor.store.Turn, q: std.json.Value }
+
+/// Takes one read and answers it, on a connection to the database that no other thread uses.
+priv fn read_apart(c: Config, bot: Bot, reads: Reads, jobs: std.sync.Channel<ReadJob>, answers: std.sync.Channel<str>) needs { std.tasks.Tasks, http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll, std.sys.Stdio } {
+    let job = match jobs.try_recv() { .Ok(j) => j, .Err(_) => return }
+    let answer = try {
+        let db = match reads.spare.try_recv() { .Ok(d) => move d, .Err(_) => servitor.store.join(c.db)? }
+        errdefer bsqlite.Database.close(move db)
+        let said = reply_rpc(mut db, c, bot, job.turn, job.q)?
+        reads.put_back(move db)
+        said
+    } catch { _ => rpc_error(job.q, -32603, "base de données occupée") }
+    reads.leave(job.site)
+    let _ = answers.send(answer)
+}
+
+/// Serves the reads at the head of `todo` and those that arrive, several at a time. Stops at a call that must run
+/// alone, once every read before it has its answer. Returns whether the turn goes on.
+priv fn read_together(mut db: bsqlite.Database, c: Config, bot: Bot, reads: Reads, token: str, mut link: Link, mut todo: Vec<str>) -> bool needs { std.tasks.Tasks, http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { bsqlite.Error } {
+    let bell = link.bell() catch { _ => return false }
+    defer std.sys.Waker.release(move bell)
+    let jobs: std.sync.Channel<ReadJob> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move jobs)
+    let answers: std.sync.Channel<str> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move answers)
+    let over = false
+    scope {
+        let running: u64 = 0
+        let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+        let served = try {
+            loop {
+                // Other turns hold the places: their end rings no bell here, so look again soon.
+                let held = false
+                while !over && !todo.is_empty() && running < AT_ONCE {
+                    let q = jparse(todo[0])
+                    // Checked for every call: a finished turn has no rights left.
+                    let t = match servitor.store.turn_by_token(mut db, token)? { .Some(t) => t, .None => { over = true; break } }
+                    let site = read_from(mut db, c, t, q)?
+                    if jhas(q, "id") {
+                        if site.is_empty() { break }
+                        if !reads.enter(site, running == 0) { held = true; break }
+                        running += 1
+                        let _ = jobs.send(ReadJob { site, turn: t, q })
+                        tasks.push(fork { read_apart(c, bot, reads, jobs, answers); bell.wake() })
+                    }
+                    let _ = todo.remove(0) ?? ""
+                }
+                if over || running == 0 { break }
+                match try { link.next(if held { 100 } else { 2_100_000 })? } catch { _ => .End } {
+                    .Line(s) => { todo.push(s); if todo.len() > WAITING { over = true } }
+                    .Quiet => {}
+                    .End => over = true,
+                }
+                loop {
+                    let answer = match answers.try_recv() { .Ok(a) => a, .Err(_) => break }
+                    running -= 1
+                    if !over { try { link.send(answer)? } catch { _ => over = true } }
+                }
+            }
+        }
+        // Nobody waits for these answers any more, so their requests stop now.
+        if over || served is .Err(_) { std.tasks.scope_token().cancel() }
+        for t in move tasks { std.tasks.Task.join_ok(move t) }
+        served?
+    }
+    !over
+}

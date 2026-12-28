@@ -22,11 +22,11 @@ priv fn calls_thread(c: Config, calls: std.sync.Channel<Call>) needs { http.Clie
     assert false
 }
 
-priv fn tools_thread(c: Config, bot: Bot, door: std.os.Fd) needs { std.tasks.Tasks, http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll, std.sys.Stdio } {
+priv fn tools_thread(c: Config, bot: Bot, reads: Reads, door: std.os.Fd) needs { std.tasks.Tasks, http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll, std.sys.Stdio } {
     try {
         let db = servitor.store.join(c.db)?
         defer bsqlite.Database.close(move db)
-        serve_tools(mut db, c, bot, door)?
+        serve_tools(mut db, c, bot, reads, door)?
     } catch { e => log("base de données : $e") }
     assert false
 }
