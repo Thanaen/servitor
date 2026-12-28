@@ -29,6 +29,10 @@ test "messages are answered or only kept, as the rules say" {
         // `chut` silences the thread, a mention wakes the bot.
         assert hear(mut db, c, ME, said("8", "t1", "g", "chut"), 10)? is .Hush(_)
         assert hear(mut db, c, ME, said("9", "t1", "g", "encore"), 11)? == .Nothing
+        // Heard twice, a message to the bot does not end the silence that followed.
+        assert hear(mut db, c, ME, said("9b", "dm", "", "chut"), 11)? is .Hush(_) && hear(mut db, c, ME, said("9b", "dm", "", "chut"), 11)? == .Nothing
+        let dm = servitor.store.place_by_discord(mut db, "dm")? ?? servitor.domain.Place { id: 0, kind: .Dm, discord_id: "" }
+        assert dm.muted_until > 11
         assert hear(mut db, c, ME, said("10", "t1", "g", "<@900> reviens"), 12)? == .ToAnswer
         assert hear(mut db, c, ME, said("11", "t1", "g", "encore"), 13)? == .ToAnswer
         assert hear(mut db, c, ME, said("12", "t1", "g", "Stop !"), 14)? is .Stop(_)

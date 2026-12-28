@@ -68,14 +68,15 @@ priv fn option_of(d: std.json.Value, name: str) -> std.json.Value {
 @derive(Copy)
 priv struct Actor { pub id: i64, pub is_owner: bool }
 
-pub fn on_interaction(mut db: bsqlite.Database, c: Config, bot: Bot, calls: std.sync.Channel<Call>, d: std.json.Value) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bsqlite.Error } {
+/// `welcome` tells whether the person may use the bot in direct messages.
+pub fn on_interaction(mut db: bsqlite.Database, c: Config, bot: Bot, calls: std.sync.Channel<Call>, d: std.json.Value, welcome: bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bsqlite.Error } {
     // Only the person who clicked or typed sees these answers.
     let reader = reads_english(jtext(d, "locale"), c.english)
     let u = if jhas(d, "member.user.id") { "member.user" } else { "user" }
     let discord_id = jtext(d, "$u.id")
     let guild = jtext(d, "guild_id")
     if !guild.is_empty() && !c.guilds.is_empty() && !c.guilds.contains(guild) { return }
-    if guild.is_empty() && !admits(mut db, c, bot, discord_id)? { respond(calls, d, 4, pick(reader, "Je ne parle en privé qu'avec les membres des serveurs où je suis.", "I only talk in private with members of the servers I am in."), true); return }
+    if guild.is_empty() && !welcome { respond(calls, d, 4, pick(reader, "Je ne parle en privé qu'avec les membres des serveurs où je suis.", "I only talk in private with members of the servers I am in."), true); return }
     let person_id = servitor.store.upsert_person(mut db, discord_id, if jhas(d, "$u.global_name") { jtext(d, "$u.global_name") } else { jtext(d, "$u.username") }, false, wall())?
     let who = Actor { id: person_id, is_owner: discord_id == c.owner }
     let place_id = if jhas(d, "channel.id") { learn_channel(mut db, match jat(d, "channel") { .Some(x) => x.to_owned(), .None => .Null }, guild, bot.id)? } else { 0 }

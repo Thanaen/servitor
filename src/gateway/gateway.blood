@@ -2,7 +2,7 @@ namespace servitor.app
 
 /// The service that talks to Discord, keeps the database and decides every right.
 /// Each thread has its own connection to the database, and they share nothing else but
-/// the queue of the calls that nothing waits for.
+/// the queues of the calls that one makes for another.
 pub fn gateway(c: Config) needs { std.tasks.Tasks, http.Client, http.HostLookup, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { bsqlite.Error, std.sys.IoError } {
     let db = servitor.store.open(c.db)?
     defer bsqlite.Database.close(move db)
@@ -23,17 +23,18 @@ pub fn gateway(c: Config) needs { std.tasks.Tasks, http.Client, http.HostLookup,
     // Three single threads, then the workers, then as many tool servers, then the callers. The first worker is kept for
     // conversations, so automations never make people wait.
     let workers = c.workers + 1
-    let calls: std.sync.Channel<Call> = std.sync.Channel.new(CALLS)
-    defer std.sync.Channel.release(move calls)
+    let lines = Lines.new()
+    defer Lines.release(move lines)
     let first_caller = 3 + workers * 2
-    let all = first_caller + CALLERS
+    let all = first_caller + CALLERS + LOOKERS
     std.tasks.for_n_unordered(all, all, { i =>
-        if i == 0 { thread(c, bot, calls, "discord", 0) }
-        else if i == 1 { thread(c, bot, calls, "horloge", 0) }
-        else if i == 2 { thread(c, bot, calls, "envoi", 0) }
-        else if i < 3 + workers { thread(c, bot, calls, "travail", i - 3) }
+        if i == 0 { thread(c, bot, lines, "discord", 0) }
+        else if i == 1 { thread(c, bot, lines, "horloge", 0) }
+        else if i == 2 { thread(c, bot, lines, "envoi", 0) }
+        else if i < 3 + workers { thread(c, bot, lines, "travail", i - 3) }
         else if i < first_caller { tools_thread(c, bot, door) }
-        else { calls_thread(c, calls) }
+        else if i < first_caller + CALLERS { calls_thread(c, lines.calls) }
+        else { thread(c, bot, lines, "questions", 0) }
     })
 }
 

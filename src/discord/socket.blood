@@ -3,7 +3,14 @@ namespace servitor.app
 /// Where a Discord session stands. It is kept in the database, so a restart resumes it without losing a message.
 priv struct Session {
     pub id: str = ""
+    /// The last event received.
     pub seq: i64 = 0
+    /// Every event up to `last` was handled, except those in `open`. After a restart `seq` is behind it: Discord sends
+    /// again what was not finished, and with it events that must not act twice.
+    pub last: i64 = 0
+    pub open: Vec<i64> = []
+    /// Whether `ws_held` may hold something.
+    pub noted: bool = true
     pub url: str = ""
     /// An event that stopped the process twice. It is not handled again.
     pub skip: i64 = 0
@@ -28,10 +35,17 @@ priv fn wall() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_
 pub fn log(s: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(s) }
 
 /// Keeps the bot connected for ever.
-pub fn listen_discord(mut db: bsqlite.Database, c: Config, bot: Bot, calls: std.sync.Channel<Call>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, http.Client, std.sys.Fs, std.sys.Stdio } fails { bsqlite.Error } {
+pub fn listen_discord(mut db: bsqlite.Database, c: Config, bot: Bot, lines: Lines) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, http.Client, std.sys.Fs, std.sys.Stdio } fails { bsqlite.Error } {
     let s = Session { id: servitor.store.get_meta(mut db, "ws_id")?, seq: std.num.parse_i64(servitor.store.get_meta(mut db, "ws_seq")?) ?? 0, url: servitor.store.get_meta(mut db, "ws_url")? }
     // A resumed session keeps the events it asked for when it started.
     if servitor.store.get_meta(mut db, "ws_intents")? != "$INTENTS" { s = Session {}; servitor.store.set_meta(mut db, "ws_intents", "$INTENTS")? }
+    s.last = s.seq
+    let noted = numbers(servitor.store.get_meta(mut db, "ws_held")?)
+    if !s.id.is_empty() && !noted.is_empty() {
+        s.last = std.num.max(s.seq, noted[0])
+        for x in noted.slice(1, noted.len()) { if x > s.seq { s.open.push(x) } }
+    }
+    let held: Vec<Held> = []
     let tried = servitor.store.get_meta(mut db, "ws_try")?
     let cut = (std.num.parse_i64(tried) ?? 0) > s.seq
     if cut && servitor.store.get_meta(mut db, "ws_cut")? == tried { s.skip = std.num.parse_i64(tried) ?? 0 }
@@ -39,7 +53,7 @@ pub fn listen_discord(mut db: bsqlite.Database, c: Config, bot: Bot, calls: std.
     let pause: u64 = 1
     while true {
         let began = wall()
-        let end = one_connection(mut db, c, bot, calls, mut s)?
+        let end = one_connection(mut db, c, bot, lines, mut s, mut held)?
         match end {
             .Fatal(why) => {
                 // Only a person can fix it, and Discord blocks a bot that insists. A new token restarts the service.
@@ -65,15 +79,68 @@ priv fn hello_frame(bot: Bot, s: Session) -> str {
     jobj([("op", jn(2)), ("d", jobj([("token", js(bot.token)), ("intents", jn(INTENTS)), ("properties", props)]))]).encode()
 }
 
-priv fn beat_frame(s: Session) -> str { if s.seq == 0 { r#"{"op":1,"d":null}"# } else { "{\"op\":1,\"d\":${s.seq}}" } }
+/// Discord may forget what the heartbeat says was received.
+priv fn beat_frame(s: Session) -> str { let n = done_upto(s); if n == 0 { r#"{"op":1,"d":null}"# } else { "{\"op\":1,\"d\":$n}" } }
 
-priv fn one_connection(mut db: bsqlite.Database, c: Config, bot: Bot, calls: std.sync.Channel<Call>, mut s: Session) -> Ended needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, http.Client, std.sys.Fs, std.sys.Stdio } fails { bsqlite.Error } {
+priv fn numbers(text: str) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for x in std.text.split(text, " ") { let n = std.num.parse_i64(x) ?? 0; if n > 0 { out.push(n) } }
+    out
+}
+
+/// The last event before the first one that is not finished.
+priv fn done_upto(s: Session) -> i64 {
+    let n = s.last
+    for x in s.open { n = std.num.min(n, x - 1) }
+    n
+}
+
+/// Marks an event as finished. Written after the event is stored: a crash in between replays it, and storing twice is
+/// harmless. A crash between the two values only replays more events, which are then known as finished.
+priv fn finish(mut db: bsqlite.Database, mut s: Session, seq: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let open: Vec<i64> = []
+    for x in s.open { if x != seq { open.push(x) } }
+    s.open = open
+    if !s.open.is_empty() {
+        let text = "${s.last}"
+        for x in s.open { text.push(" $x") }
+        servitor.store.set_meta(mut db, "ws_held", text)?
+    }
+    servitor.store.set_meta(mut db, "ws_seq", "${done_upto(s)}")?
+    if s.open.is_empty() && s.noted { servitor.store.set_meta(mut db, "ws_held", "")? }
+    s.noted = !s.open.is_empty()
+}
+
+/// Handles in order the events of one place, up to one that needs Discord to answer first. The others wait behind it: a
+/// deletion must not pass the message it deletes. `got` is the answer that just came.
+priv fn go_on(mut db: bsqlite.Database, c: Config, bot: Bot, lines: Lines, mut s: Session, mut held: Vec<Held>, place: str, got: Option<Found>) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bsqlite.Error } {
+    let i: u64 = 0
+    while i < held.len() {
+        if held[i].place != place { i += 1; continue }
+        let user = asker(held[i])
+        let answer: Option<bool> = match got { .Some(f) => if f.user == user { .Some(f.welcome) } else { .None }, .None => .None }
+        match (if answer is .None { known(mut db, c, bot, held[i])? } else { answer }) {
+            .Some(welcome) => match try held.remove(i) {
+                .Ok(h) => {
+                    servitor.store.set_meta(mut db, "ws_try", "${h.seq}")?
+                    on_event(mut db, c, bot, lines, h.kind, h.d, welcome)?
+                    finish(mut db, mut s, h.seq)?
+                }
+                .Err(_) => return,
+            },
+            // Waits only when `LOOKUPS` questions already do.
+            .None => { let _ = lines.lookups.send(Lookup { place: place.clone(), guild: jtext(held[i].d, "guild_id"), user }); return }
+        }
+    }
+}
+
+priv fn one_connection(mut db: bsqlite.Database, c: Config, bot: Bot, lines: Lines, mut s: Session, mut held: Vec<Held>) -> Ended needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, http.Client, std.sys.Fs, std.sys.Stdio } fails { bsqlite.Error } {
     let host = if s.url.is_empty() { c.gateway.clone() } else { std.text.replace(std.text.trim_matches(s.url, "/"), "wss://", "") }
     let dial = try http.WsConn.connect("ws://${c.proxy}/?v=10&encoding=json", [("x-upstream", host)], .None, http.WsDialConfig { allow_insecure: true, allow_private_ips: true, client: http.WsClientConfig { max_frame_bytes: 32_000_000, max_message_bytes: 32_000_000 } })
     match move dial {
         .Ok(conn) => {
             let w = conn
-            let end = try serve_socket(mut db, c, bot, calls, mut s, mut w)
+            let end = try serve_socket(mut db, c, bot, lines, mut s, mut w, mut held)
             http.WsConn.abort(move w)
             end?
         }
@@ -81,15 +148,19 @@ priv fn one_connection(mut db: bsqlite.Database, c: Config, bot: Bot, calls: std
     }
 }
 
-priv fn serve_socket(mut db: bsqlite.Database, c: Config, bot: Bot, calls: std.sync.Channel<Call>, mut s: Session, mut w: http.WsConn) -> Ended needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.Client, std.sys.Fs, std.sys.Stdio } fails { bsqlite.Error } {
+priv fn serve_socket(mut db: bsqlite.Database, c: Config, bot: Bot, lines: Lines, mut s: Session, mut w: http.WsConn, mut held: Vec<Held>) -> Ended needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.Client, std.sys.Fs, std.sys.Stdio } fails { bsqlite.Error } {
     let every: u64 = 41_000_000_000
     let next_beat = std.sys.Clock.now() + 30_000_000_000
     let started = false
     let acked = true
     loop {
-        let got: Option<http.WsEvent> = try { w.next_event(next_beat)? } catch {
+        while true { match lines.found.try_recv() { .Ok(f) => { let place = f.place.clone(); go_on(mut db, c, bot, lines, mut s, mut held, place, .Some(f))? }, .Err(_) => break } }
+        // An answer of Discord does not wake this thread.
+        let until = if held.is_empty() { next_beat } else { std.num.min(next_beat, std.sys.Clock.now() + 50_000_000) }
+        let got: Option<http.WsEvent> = try { w.next_event(until)? } catch {
             http.WsConnError.Transport(e) => {
                 if !(e is .Timeout {}) { return .Retry }
+                if std.sys.Clock.now() < next_beat { continue }
                 if !started || !acked { return .Retry }
                 try { w.send_text(beat_frame(s), std.sys.Clock.now() + 10_000_000_000)? } catch { _ => return .Retry }
                 acked = false
@@ -132,55 +203,63 @@ priv fn serve_socket(mut db: bsqlite.Database, c: Config, bot: Bot, calls: std.s
         let kind = jtext(v, "t")
         let d = match jat(v, "d") { .Some(x) => x.to_owned(), .None => std.json.Value.Null }
         if kind == "READY" {
+            // The numbers start again: those of the old session mean nothing any more.
+            servitor.store.set_meta(mut db, "ws_held", "")?
+            s.last = 0
+            s.open = []
+            for h in mut held { h.seq = 0 }
             s.id = jtext(d, "session_id")
             s.url = jtext(d, "resume_gateway_url")
             servitor.store.set_meta(mut db, "ws_id", s.id)?
             servitor.store.set_meta(mut db, "ws_url", s.url)?
         }
-        if s.skip > 0 && jint(v, "s") == s.skip { log("discord: événement ${s.skip} ($kind) ignoré, il m'a arrêté deux fois") } else {
-            servitor.store.set_meta(mut db, "ws_try", "${jint(v, "s")}")?
-            on_event(mut db, c, bot, calls, kind, d)?
-        }
-        // Written after the event is stored: a crash in between replays it, and storing twice is harmless.
         s.seq = jint(v, "s")
-        servitor.store.set_meta(mut db, "ws_seq", "${s.seq}")?
+        // Discord sent it again, and it was already handled.
+        if s.seq <= s.last && !s.open.contains(s.seq) && kind != "RESUMED" { continue }
+        s.last = std.num.max(s.last, s.seq)
+        if s.seq == s.skip {
+            log("discord: événement ${s.skip} ($kind) ignoré, il m'a arrêté deux fois")
+            finish(mut db, mut s, s.skip)?
+        } else {
+            if !s.open.contains(s.seq) { s.open.push(s.seq) }
+            let place = if kind == "INTERACTION_CREATE" { jtext(d, "channel.id") } else { jtext(d, "channel_id") }
+            let first = true
+            for h in held { if h.place == place { first = false } }
+            held.push(Held { seq: s.seq, kind: kind.clone(), place: place.clone(), d })
+            if first { go_on(mut db, c, bot, lines, mut s, mut held, place, .None)? }
+        }
         if kind == "READY" || kind == "RESUMED" {
             log("discord: $kind")
             servitor.store.set_meta(mut db, "discord_ok", "${wall()}")?
-            if kind == "READY" { catch_up(mut db, c, bot, calls)? }
+            if kind == "READY" { catch_up(mut db, c, bot, lines)? }
         }
     }
 }
 
-priv fn on_event(mut db: bsqlite.Database, c: Config, bot: Bot, calls: std.sync.Channel<Call>, kind: str, d: std.json.Value) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bsqlite.Error } {
+/// `welcome` tells whether its author may use the bot in direct messages.
+priv fn on_event(mut db: bsqlite.Database, c: Config, bot: Bot, lines: Lines, kind: str, d: std.json.Value, welcome: bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bsqlite.Error } {
     if kind == "GUILD_CREATE" { learn_guild(mut db, d, bot.id)? }
     if kind == "CHANNEL_CREATE" || kind == "CHANNEL_UPDATE" || kind == "THREAD_CREATE" || kind == "THREAD_UPDATE" { let _ = learn_channel(mut db, d, "", bot.id)? }
-    if kind == "MESSAGE_CREATE" { on_message(mut db, c, bot, calls, d)? }
+    if kind == "MESSAGE_CREATE" && welcome { on_message(mut db, c, bot, lines, d)? }
     if kind == "MESSAGE_UPDATE" && jhas(d, "content") { servitor.store.edit_message(mut db, jtext(d, "id"), std.text.trim("${readable(jtext(d, "content"), d, bot.id, c.name)}${forwarded(d)}"))? }
     if kind == "MESSAGE_DELETE" { servitor.store.delete_message(mut db, jtext(d, "id"), wall())? }
     if kind == "MESSAGE_DELETE_BULK" { for id in jitems(d, "ids") { match id.as_str() { .Some(x) => servitor.store.delete_message(mut db, x, wall())?, .None => {} } } }
-    if kind == "MESSAGE_REACTION_ADD" && (!jtext(d, "guild_id").is_empty() || admits(mut db, c, bot, jtext(d, "user_id"))?) { reacted(mut db, bot.id, d, wall())? }
+    if kind == "MESSAGE_REACTION_ADD" && welcome { reacted(mut db, bot.id, d, wall())? }
     if kind == "MESSAGE_REACTION_REMOVE" { servitor.store.delete_reaction(mut db, reaction_key(d))? }
-    if kind == "INTERACTION_CREATE" { on_interaction(mut db, c, bot, calls, d)? }
+    if kind == "INTERACTION_CREATE" { on_interaction(mut db, c, bot, lines.calls, d, welcome)? }
 }
 
-priv fn on_message(mut db: bsqlite.Database, c: Config, bot: Bot, calls: std.sync.Channel<Call>, d: std.json.Value) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bsqlite.Error } {
-    let direct = jtext(d, "guild_id").is_empty()
-    if direct && jtext(d, "author.id") != bot.id && !admits(mut db, c, bot, jtext(d, "author.id"))? { return }
-    // An unknown server channel may be a thread: its kind decides whether we answer.
-    if !direct && servitor.store.place_by_discord(mut db, jtext(d, "channel_id"))? is .None {
-        let ch = try_ask(c, bot.token, .Get, "/channels/${jtext(d, "channel_id")}")
-        if jhas(ch, "id") { let _ = learn_channel(mut db, ch, jtext(d, "guild_id"), bot.id)? }
-    }
+/// Stores a message whose author the caller has checked, and shows that an order was heard.
+priv fn on_message(mut db: bsqlite.Database, c: Config, bot: Bot, lines: Lines, d: std.json.Value) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bsqlite.Error } {
     match hear(mut db, c, bot.id, d, wall())? {
-        .Stop(_) => { leave(calls, Call { token: bot.token.clone(), method: .Put, path: reaction_path(jtext(d, "channel_id"), jtext(d, "id"), "🛑") }) }
-        .Hush(_) => { leave(calls, Call { token: bot.token.clone(), method: .Put, path: reaction_path(jtext(d, "channel_id"), jtext(d, "id"), "🤫") }) }
+        .Stop(_) => { leave(lines.calls, Call { token: bot.token.clone(), method: .Put, path: reaction_path(jtext(d, "channel_id"), jtext(d, "id"), "🛑") }) }
+        .Hush(_) => { leave(lines.calls, Call { token: bot.token.clone(), method: .Put, path: reaction_path(jtext(d, "channel_id"), jtext(d, "id"), "🤫") }) }
         _ => {}
     }
 }
 
 /// Reads what was said while the bot was away, when Discord could not replay it.
-priv fn catch_up(mut db: bsqlite.Database, c: Config, bot: Bot, calls: std.sync.Channel<Call>) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bsqlite.Error } {
+priv fn catch_up(mut db: bsqlite.Database, c: Config, bot: Bot, lines: Lines) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bsqlite.Error } {
     let missed: i64 = 0
     for p in servitor.store.last_heard(mut db)? {
         let after = p.1.clone()
@@ -192,13 +271,14 @@ priv fn catch_up(mut db: bsqlite.Database, c: Config, bot: Bot, calls: std.sync.
             if page.len() < 50 { break }
         }
         for m in batch {
+            if p.2.is_empty() && jtext(m, "author.id") != bot.id && !admits(mut db, c, bot, jtext(m, "author.id"))? { continue }
             // The REST form of a message has no server id.
             let o = std.json.object()
             for k in ["id", "type", "content", "author", "mentions", "mention_roles", "attachments", "channel_id", "message_reference", "message_snapshots", "referenced_message", "timestamp"] {
                 match jat(m, k) { .Some(x) => o.push(k, x.to_owned()), .None => {} }
             }
             if !p.2.is_empty() { o.push("guild_id", js(p.2)) }
-            on_message(mut db, c, bot, calls, std.json.ObjectBuilder.finish(move o))?
+            on_message(mut db, c, bot, lines, std.json.ObjectBuilder.finish(move o))?
             missed += 1
         }
     }
