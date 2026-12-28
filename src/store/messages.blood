@@ -19,6 +19,9 @@ pub struct Message {
     pub at: i64
     /// Answered from this date only, 0 for at once. Written when the message is stored, never read back.
     pub not_before: i64 = 0
+    /// When it was received, in milliseconds. 0 when that date would say nothing about this program: it came after a
+    /// disconnection, or the subscription was used up. Never read back.
+    pub heard_ms: i64 = 0
 }
 
 pub const WAITING: str = "attente"
@@ -42,8 +45,8 @@ priv fn messages_of(r: bsqlite.RowSet) -> Vec<Message> {
 pub fn add_message(mut db: bsqlite.Database, m: Message) -> Option<i64> needs { std.sys.Fs } fails { bsqlite.Error } {
     if !m.discord_id.is_empty() && !db.query_params("SELECT 1 FROM tombstone WHERE kind = 'message' AND ref = ? LIMIT 1", [txt(m.discord_id)])?.is_empty() { return .None }
     let did: bsqlite.OwnedVal = if m.discord_id.is_empty() { .Null } else { txt(m.discord_id) }
-    let n = db.exec_params("INSERT INTO message(place_id, person_id, discord_id, author, body, files, reply_to, job_id, state, at, called, not_before) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(discord_id) DO NOTHING",
-        [num(m.place_id), num(m.person_id), move did, txt(m.author), txt(m.body), txt(m.files), txt(m.reply_to), num(m.job_id), txt(m.state), num(m.at), flag(m.called), num(m.not_before)])?
+    let n = db.exec_params("INSERT INTO message(place_id, person_id, discord_id, author, body, files, reply_to, job_id, state, at, called, not_before, heard_ms) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(discord_id) DO NOTHING",
+        [num(m.place_id), num(m.person_id), move did, txt(m.author), txt(m.body), txt(m.files), txt(m.reply_to), num(m.job_id), txt(m.state), num(m.at), flag(m.called), num(m.not_before), num(m.heard_ms)])?
     if n == 0 { .None } else { .Some(db.last_insert_rowid()) }
 }
 
@@ -121,8 +124,9 @@ pub fn give_up(mut db: bsqlite.Database) -> Vec<i64> needs { std.sys.Fs } fails 
 /// After a crash, messages whose turn never finished are answered again, except where somebody said stop.
 pub fn requeue_taken(mut db: bsqlite.Database) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
     let _ = db.exec_params("UPDATE message SET state = '$SEEN' WHERE state = '$TAKEN' AND place_id IN (SELECT place_id FROM turn WHERE state = 'stop')", [])?
-    let _ = db.exec("UPDATE turn SET state = 'perdu' WHERE state IN ('actif', 'stop')")?
-    db.exec_params("UPDATE message SET state = '$WAITING' WHERE state = '$TAKEN'", [])?
+    let _ = db.exec("UPDATE turn SET fault = CASE state WHEN 'stop' THEN '' ELSE 'coupure' END, state = 'perdu' WHERE state IN ('actif', 'stop')")?
+    let _ = db.exec_params("UPDATE message SET behind = 1 WHERE state = '$WAITING'", [])?
+    db.exec_params("UPDATE message SET state = '$WAITING', behind = 1 WHERE state = '$TAKEN'", [])?
 }
 
 pub fn summary(mut db: bsqlite.Database, place_id: i64) -> (str, i64) needs { std.sys.Fs } fails { bsqlite.Error } {
@@ -239,14 +243,24 @@ pub fn already_tried(mut db: bsqlite.Database, place_id: i64) -> bool needs { st
     int_at(db.query_params("SELECT max(tries) FROM message WHERE +place_id = ? AND state = '$TAKEN'", [num(place_id)])?, 0, 0) > 0
 }
 
+/// Why an answer waits.
+@derive(Copy, Eq, Show)
+pub enum Later { Failed, LoggedOut, NoQuota }
+
 /// Puts the messages being answered back in the queue, until `not_before`. Those older than the
-/// longest window of the subscription are let go.
-pub fn answer_later(mut db: bsqlite.Database, place_id: i64, not_before: i64, now: i64, failed: bool) needs { std.sys.Fs } fails { bsqlite.Error } {
-    let _ = db.exec_params("UPDATE message SET state = '$WAITING', not_before = ?, tries = tries + ? WHERE +place_id = ? AND state = '$TAKEN' AND at > ?", [num(not_before), flag(failed), num(place_id), num(now - 8 * 86400)])?
+/// longest window of the subscription are let go. The wait for the subscription is left out of the measures.
+pub fn answer_later(mut db: bsqlite.Database, place_id: i64, not_before: i64, now: i64, why: Later) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("UPDATE message SET state = '$WAITING', not_before = ?, tries = tries + ?, heard_ms = heard_ms * ? WHERE +place_id = ? AND state = '$TAKEN' AND at > ?", [num(not_before), flag(why == .Failed), flag(why != .NoQuota), num(place_id), num(now - 8 * 86400)])?
     close_taken(mut db, place_id)?
+}
+
+/// What still waits here when a turn ends waited for that turn, not for a free worker.
+pub fn mark_behind(mut db: bsqlite.Database, place_id: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("UPDATE message SET behind = 1 WHERE +place_id = ? AND state = '$WAITING' AND behind = 0", [num(place_id)])?
 }
 
 /// The turn of a place answered these messages.
 pub fn close_taken(mut db: bsqlite.Database, place_id: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
     let _ = db.exec_params("UPDATE message SET state = '$SEEN' WHERE +place_id = ? AND state = '$TAKEN'", [num(place_id)])?
+    mark_behind(mut db, place_id)?
 }
