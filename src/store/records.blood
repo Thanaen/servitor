@@ -115,14 +115,15 @@ pub fn take_work(mut db: bsqlite.Database, o: Offer) -> Option<Work> needs { std
         let m = d.query_params("SELECT place_id FROM message WHERE state = '$WAITING' AND not_before <= ? AND place_id NOT IN ($TALKING) AND place_id NOT IN ($GRANTED) GROUP BY place_id ORDER BY min(id) LIMIT 1", [num(o.now)])?
         if !m.is_empty() {
             let place_id = int_at(m, 0, 0)
+            // `+place_id` as in `waiting`: a long history must not hold the write lock longer.
             // A turn has the rights of one person, so it answers one person: the first who called, or the last
             // who spoke when nobody did. The next caller gets the next turn.
-            let who = int_at(d.query_params("SELECT person_id FROM message WHERE place_id = ? AND state = '$WAITING' AND not_before <= ? ORDER BY called DESC, CASE called WHEN 1 THEN id ELSE -id END LIMIT 1", [num(place_id), num(o.now)])?, 0, 0)
-            let next = int_at(d.query_params("SELECT min(id) FROM message WHERE place_id = ? AND state = '$WAITING' AND called = 1 AND person_id <> ? AND not_before <= ?", [num(place_id), num(who), num(o.now)])?, 0, 0)
+            let who = int_at(d.query_params("SELECT person_id FROM message WHERE +place_id = ? AND state = '$WAITING' AND not_before <= ? ORDER BY called DESC, CASE called WHEN 1 THEN id ELSE -id END LIMIT 1", [num(place_id), num(o.now)])?, 0, 0)
+            let next = int_at(d.query_params("SELECT min(id) FROM message WHERE +place_id = ? AND state = '$WAITING' AND called = 1 AND person_id <> ? AND not_before <= ?", [num(place_id), num(who), num(o.now)])?, 0, 0)
             let t = start_turn(mut d, place_id, who, 0, o.token, o.model, o.now)?
-            let _ = d.exec_params("UPDATE message SET state = '$TAKEN' WHERE place_id = ?1 AND state = '$WAITING' AND person_id = ?2 AND (?3 = 0 OR id < ?3)", [num(place_id), num(who), num(next)])?
+            let _ = d.exec_params("UPDATE message SET state = '$TAKEN' WHERE +place_id = ?1 AND state = '$WAITING' AND person_id = ?2 AND (?3 = 0 OR id < ?3)", [num(place_id), num(who), num(next)])?
             // What the others said to nobody is context.
-            let _ = d.exec_params("UPDATE message SET state = '$SEEN' WHERE place_id = ? AND state = '$WAITING' AND called = 0", [num(place_id)])?
+            let _ = d.exec_params("UPDATE message SET state = '$SEEN' WHERE +place_id = ? AND state = '$WAITING' AND called = 0", [num(place_id)])?
             return .Some(Work.Talk { place_id, turn: t })
         }
         let a = approvals_of(d.query("SELECT $APPROVAL_COLS FROM approval WHERE state = 'accorde' AND place_id NOT IN ($TALKING) ORDER BY id LIMIT 1")?)

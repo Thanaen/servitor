@@ -89,7 +89,13 @@ pub fn recent(mut db: bsqlite.Database, place_id: i64, after: i64, limit: i64) -
 pub fn since_summary(mut db: bsqlite.Database, place_id: i64, upto: i64) -> Vec<Message> needs { std.sys.Fs } fails { bsqlite.Error } {
     let count = int_at(db.query_params("SELECT count(*) FROM message WHERE place_id = ? AND id > ?", [num(place_id), num(upto)])?, 0, 0)
     let skip = if count > 1000 { (count - 501) / 500 * 500 } else { 0 }
-    messages_of(db.query_params("SELECT $MSG_COLS FROM message WHERE place_id = ?1 AND (state = '$TAKEN' OR id >= (SELECT id FROM message WHERE place_id = ?1 AND id > ?2 ORDER BY id LIMIT 1 OFFSET ?3)) ORDER BY id", [num(place_id), num(upto), num(skip)])?)
+    let start = db.query_params("SELECT id FROM message WHERE place_id = ? AND id > ? ORDER BY id LIMIT 1 OFFSET ?", [num(place_id), num(upto), num(skip)])?
+    let first = if start.is_empty() { 9_223_372_036_854_775_807 } else { int_at(start, 0, 0) }
+    // Two queries: with an `OR` in one, the engine reads the whole history of the place.
+    let out = messages_of(db.query_params("SELECT $MSG_COLS FROM message WHERE +place_id = ? AND state = '$TAKEN' AND id < ? ORDER BY id", [num(place_id), num(first)])?)
+    let rest = messages_of(db.query_params("SELECT $MSG_COLS FROM message WHERE place_id = ? AND id >= ? ORDER BY id", [num(place_id), num(first)])?)
+    for m in move rest { out.push(move m) }
+    out
 }
 
 /// Here and below, `+place_id` sends the engine to the index on the state: the one on the place makes it read the whole
