@@ -81,16 +81,19 @@ priv fn read_from(mut db: bsqlite.Database, c: Config, t: servitor.store.Turn, q
 
 priv struct ReadJob { site: str, turn: servitor.store.Turn, q: std.json.Value }
 
-/// Takes one read and answers it, on a connection to the database that no other thread uses.
-priv fn read_apart(c: Config, bot: Bot, reads: Reads, jobs: std.sync.Channel<ReadJob>, answers: std.sync.Channel<str>) needs { std.tasks.Tasks, http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll, std.sys.Stdio } {
+/// Takes one read and answers it, on a connection to the database that no other thread uses. `.None` when the database
+/// failed after the read began: what came from outside may not be noted, so nothing after it may run.
+priv fn read_apart(c: Config, bot: Bot, reads: Reads, jobs: std.sync.Channel<ReadJob>, answers: std.sync.Channel<Option<str>>) needs { std.tasks.Tasks, http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll, std.sys.Stdio } {
     let job = match jobs.try_recv() { .Ok(j) => j, .Err(_) => return }
-    let answer = try {
+    let began = false
+    let answer: Option<str> = try {
         let db = match reads.spare.try_recv() { .Ok(d) => move d, .Err(_) => servitor.store.join(c.db)? }
         errdefer bsqlite.Database.close(move db)
+        began = true
         let said = reply_rpc(mut db, c, bot, job.turn, job.q)?
         reads.put_back(move db)
-        said
-    } catch { _ => rpc_error(job.q, -32603, "base de données occupée") }
+        .Some(said)
+    } catch { _ => if began { .None } else { .Some(rpc_error(job.q, -32603, "base de données occupée")) } }
     reads.leave(job.site)
     let _ = answers.send(answer)
 }
@@ -102,7 +105,7 @@ priv fn read_together(mut db: bsqlite.Database, c: Config, bot: Bot, reads: Read
     defer std.sys.Waker.release(move bell)
     let jobs: std.sync.Channel<ReadJob> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move jobs)
-    let answers: std.sync.Channel<str> = std.sync.Channel.unbounded()
+    let answers: std.sync.Channel<Option<str>> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move answers)
     let over = false
     scope {
@@ -135,7 +138,10 @@ priv fn read_together(mut db: bsqlite.Database, c: Config, bot: Bot, reads: Read
                 loop {
                     let answer = match answers.try_recv() { .Ok(a) => a, .Err(_) => break }
                     running -= 1
-                    if !over { try { link.send(answer)? } catch { _ => over = true } }
+                    match answer {
+                        .Some(a) => { if !over { try { link.send(a)? } catch { _ => over = true } } }
+                        .None => over = true,
+                    }
                 }
             }
         }
