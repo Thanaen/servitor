@@ -12,7 +12,7 @@ class World:
     def __init__(s, bin, claude=HERE, keep=("PATH",)):
         s.bin = os.path.abspath(bin); s.claude = claude; s.keep = keep
         s.dir = tempfile.mkdtemp(prefix="servitor-e2e-"); s.ws = None; s.seq = 0; s.sent = []; s.hits = []; s.commands = None
-        s.next_id = 1000; s.history = {}; s.fail = []; s.identified = 0; s.resumed = 0; s.replies = []; s.defers = {}; s.edited = {}; s.procs = []; s.gw = None; s.nonces = {}; s.beats = True; s.pages = {}; s.refused = None; s.forum = []; s.patched = []; s.repo_private = True; s.closed = []; s.locked = set(); s.open = True; s.stuck = None; s.slow = {}; s.replay = []; s.mute = {}; s.silent = False; s.refuse_reads = None; s.pulse = []; s.reading = 0; s.peak = 0; s.reached = []; s.wait = lambda p: 0; s.down = lambda p: False; s.past = []; s.now = {}; s.most = {}; s.service_secs = 0
+        s.next_id = 1000; s.history = {}; s.fail = []; s.identified = 0; s.resumed = 0; s.replies = []; s.defers = {}; s.edited = {}; s.procs = []; s.gw = None; s.nonces = {}; s.beats = True; s.pages = {}; s.refused = None; s.forum = []; s.patched = []; s.repo_private = True; s.closed = []; s.locked = set(); s.open = True; s.stuck = None; s.slow = {}; s.replay = []; s.mute = {}; s.silent = False; s.refuse_reads = None; s.pulse = []; s.reading = 0; s.peak = 0; s.reached = []; s.wait = lambda p: 0; s.down = lambda p: False; s.past = []; s.now = {}; s.most = {}; s.service_secs = 0; s.asked_at = {}
     async def start(s):
         app = web.Application(client_max_size=50_000_000); app.router.add_route("*", "/{p:.*}", s.http)
         s.runner = web.AppRunner(app, handler_cancellation=True); await s.runner.setup(); site = web.TCPSite(s.runner, "127.0.0.1", 0); await site.start()
@@ -63,10 +63,13 @@ mcp.concerts = https://concerts.test/mcp x-api-key:concerts lister
             r = s.pages.get(host + str(q.rel_url)); r = r() if r else web.Response(status=404); return await r if asyncio.iscoroutine(r) else r
         assert p.startswith("/api/v10"), p
         p = p[8:]
+        # Discord compte jusqu'à l'arrivée de la première réponse, pas jusqu'à la fin de l'appel.
+        expired = p.startswith("/interactions/") and time.time() - s.asked_at.get(p.split("/")[3], time.time()) > 3
         s.reached.append(p); await asyncio.sleep(s.wait(p))
         no = s.down(p)  # une réponse vide vaut False
         if isinstance(no, web.Response): return no
         if no: return web.Response(status=503)
+        if expired: return web.json_response({"message": "Unknown interaction"}, status=404)
         if not p.startswith(("/interactions", "/webhooks")): assert q.headers["authorization"] == "Bot jeton-test"
         refuse = s.refuse_reads
         if refuse and q.method == "GET" and (p.endswith("/messages") or "/members/" in p):
@@ -164,7 +167,9 @@ mcp.concerts = https://concerts.test/mcp x-api-key:concerts lister
                 await s.event("RESUMED", {})
         if s.ws is ws: s.ws = None
         return ws
-    async def event(s, t, d): s.seq += 1; s.past.append({"op": 0, "t": t, "s": s.seq, "d": d}); await s.ws.send_json(s.past[-1])
+    async def event(s, t, d):
+        if t == "INTERACTION_CREATE": s.asked_at[d["token"]] = time.time()
+        s.seq += 1; s.past.append({"op": 0, "t": t, "s": s.seq, "d": d}); await s.ws.send_json(s.past[-1])
     def msg(s, text, who="1", channel=None, guild="", **k):
         s.next_id += 1; channel = channel or "dm" + who
         d = {"id": str(s.next_id), "type": 0, "channel_id": channel, "content": text, "author": {"id": who, "username": {"1": "Ana", "2": "Leo", "3": "Zoe"}.get(who, who)}, "mentions": [{"id": ME, "username": "moka"}] if f"<@{ME}>" in text else [], "attachments": [], **k}
@@ -1089,11 +1094,11 @@ async def nouvelle_session_pendant_une_question(w):
 @scenario
 async def savoir_faire_d_une_nouvelle_personne(w):
     # Tout le monde voit que la réponse vient, puis la commande. Ce qui est encore en train d'être tapé n'est jamais annoncé.
-    await known(w, "2"); w.set("insert into skill(place_id, name, about, body, updated) values(0, 'vins', 'd', 'x', 1)"); w.wait = lambda p: 4 if lookup(p) else 0
+    await known(w, "2"); w.set("insert into skill(place_id, name, about, body, updated) values(0, 'vins', 'd', 'x', 1)"); w.wait = lambda p: 2 if lookup(p) else 0
     def typed(kind, who): return w.event("INTERACTION_CREATE", {"id": "i" + who, "token": "t" + who, "type": kind, "user": {"id": who, "username": who}, "channel": {"id": "dm" + who, "type": 1}, "guild_id": "", "data": {"name": "savoir-faire", "options": [{"name": "nom", "value": "vins"}]}})
     rows = lambda: w.sql("select discord_id from message where body like 'Sers-toi%'"); n = len(w.sent); seq = w.seq
     await typed(2, "71"); await typed(4, "72"); await typed(2, "9"); await typed(4, "9"); m = await w.say("dis vite", who="2")
-    await w.until(lambda: stored(w, m) and len(w.defers) == 2, "les autres sont entendus", 2); assert sorted(h[1:] for h in w.hits if h[0] == "defer") == [("t71", {"type": 5}), ("t9", {"type": 5})] and not rows(), w.hits
+    await w.until(lambda: stored(w, m) and len(w.defers) == 2, "les autres sont entendus", 1.5); assert sorted(h[1:] for h in w.hits if h[0] == "defer") == [("t71", {"type": 5}), ("t9", {"type": 5})] and not rows(), w.hits
     said = await w.until(lambda: [x for x in w.sent[n:] if x["channel_id"] == "dm71"], "réponse"); assert "« vins »" in said[0]["content"] and [r["data"]["content"] for r in late(w, "71")] == ["**vins**"] and [r[0] for r in rows()] == [w.edited[f"/webhooks/{ME}/t71/messages/@original"]], (said, w.replies, rows())
     await w.until(lambda: late(w, "9") and [r for r in w.replies if r["type"] == 8], "refus et choix"); assert "membres" in late(w, "9")[0]["data"]["content"] and [r["data"]["choices"] for r in w.replies if r["type"] == 8] == [[{"name": "vins : d", "value": "vins"}]] and "t72" not in w.defers
     body = w.sql("select body from message where body like 'Sers-toi%'"); await w.event("MESSAGE_UPDATE", {"id": rows()[0][0], "channel_id": "dm71", "content": "**vins**", "author": {"id": ME, "username": "moka"}}); await w.ask("dis fin", who="2"); assert w.sql("select body from message where body like 'Sers-toi%'") == body
@@ -1158,6 +1163,11 @@ async def savoir_faire_quand_discord_est_lent(w):
     # Coupé pendant ce temps : la commande est oubliée, et le salon n'attend plus rien.
     w.wait = lambda p: 20 if p.startswith("/interactions") else 0; w.down = lambda p: False; await typed(2, "d"); await w.until(lambda: len(rows()) == 3 and w.sql("select value from meta where key = 'ws_seq'") == [(str(w.seq),)], "gardée"); w.kill(); w.up(); await w.until(lambda: w.ws is not None and len(rows()) == 2, "oubliée")
     assert (await w.ask(f"<@{ME}> dis encore", **chan))["content"] == "encore" and len(w.sent) == n + 1
+    # Tous ceux qui appellent Discord sont pris : la commande partirait trop tard. Elle est oubliée, et le salon continue.
+    w.wait = lambda p: 6 if "/reactions/" in p else 0; busy = lambda: len([p for p in w.reached if "/reactions/" in p]); before = busy()
+    for _ in range(8): await w.say("stop", who="3")
+    await w.until(lambda: busy() == before + 8, "tous pris"); await typed(2, "f"); await w.until(lambda: len(rows()) == 3, "gardée")
+    assert (await w.ask(f"<@{ME}> dis libre", **chan))["content"] == "libre" and len(rows()) == 2 and not [p for p in w.reached if "/interactions/f/" in p] and "trop tard pour Discord" in open(w.dir + "/gateway.log").read()
 
 @scenario
 async def cache_selon_le_tour(w):
