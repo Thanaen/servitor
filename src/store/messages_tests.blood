@@ -22,7 +22,7 @@ priv fn talks(mut db: bsqlite.Database, s: Scene) -> bool needs { std.sys.Fs } f
     let _ = add_message(mut db, Message { place_id, person_id: 1, discord_id: "$key-a", author: "x", body: "b", state: s.state.clone(), called: s.called, at: NOW - s.theirs })?
     let _ = add_message(mut db, Message { place_id, discord_id: if s.own_sent { "$key-b" } else { "" }, author: "bot", body: "b", job_id: s.own_job, at: NOW - s.own })?
     if s.late != 0 { let _ = add_message(mut db, Message { place_id, person_id: 1, discord_id: "$key-c", author: "x", body: "b", called: false, at: NOW - s.late })? }
-    end_turn(mut db, start_turn(mut db, place_id, s.served, 0, key, "m", NOW)?, "fini", "", NOW)?
+    end_turn(mut db, start_turn(mut db, place_id, s.served, 0, key, "m", "", NOW)?, "fini", "", NOW)?
     in_talk(mut db, place_id, s.who, NOW)?
 }
 
@@ -54,7 +54,7 @@ test "the messages being answered in a place are its own, whatever waits elsewhe
             let _ = add_message(mut db, Message { place_id: 1 + i % 2, person_id: 1, discord_id: "$i", author: "x", body: "$i", state: if i < 8 { TAKEN } else { WAITING }, called: i % 2 == 0, at: if i < 2 { NOW - 9 * 86400 } else { NOW } })?
         }
         assert is_called(mut db, 1)? && !is_called(mut db, 2)? && !is_called(mut db, 3)?
-        answer_later(mut db, 1, NOW + 60, NOW, true)?
+        answer_later(mut db, 1, NOW + 60, NOW, .Failed)?
         // Older than the longest window: let go. The others wait again, in their order.
         let ids: Vec<str> = []
         for m in waiting(mut db, 1)? { ids.push(m.body.clone()) }
