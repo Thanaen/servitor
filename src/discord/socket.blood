@@ -166,6 +166,7 @@ priv fn serve_socket(mut db: bsqlite.Database, c: Config, bot: Bot, mut s: Sessi
         if s.skip > 0 && jint(v, "s") == s.skip { log("discord: événement ${s.skip} ($kind) ignoré, il m'a arrêté deux fois") } else {
             servitor.store.set_meta(mut db, "ws_try", "${jint(v, "s")}")?
             on_event(mut db, c, bot, kind, d)?
+            if kind == "INTERACTION_CREATE" || kind == "MESSAGE_REACTION_ADD" && jtext(d, "user_id") != bot.id { leave_unread(mut db, mut s, if jhas(d, "channel_id") { jtext(d, "channel_id") } else { jtext(d, "channel.id") })? }
         }
         // Written after the event is stored: a crash in between replays it, and storing twice is harmless.
         s.seq = jint(v, "s")
@@ -179,6 +180,14 @@ priv fn serve_socket(mut db: bsqlite.Database, c: Config, bot: Bot, mut s: Sessi
             }
         }
     }
+}
+
+/// A command, a click or a reaction is newer than what is unread in its place: read after it, an old message could undo it.
+priv fn leave_unread(mut db: bsqlite.Database, mut s: Session, channel: str) needs { std.sys.Fs, std.sys.Stdio } fails { bsqlite.Error } {
+    if !s.unread.contains(channel) { return }
+    log("discord: $channel ne sera pas relu, quelqu'un y a agi depuis")
+    s.unread = s.unread.filter { x => x != channel }
+    if s.unread.is_empty() { servitor.store.set_meta(mut db, "ws_missed", "")? }
 }
 
 priv fn on_event(mut db: bsqlite.Database, c: Config, bot: Bot, kind: str, d: std.json.Value) needs { http.Client, std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
@@ -261,7 +270,8 @@ priv fn read_missed(c: Config, bot: Bot, i: u64, place: str, since: str, tries: 
 
 /// Reads what was said while the bot was away, when Discord could not replay it. The socket waits meanwhile, so the
 /// heartbeats leave from here. What Discord refused stays in `s.unread`, for the next heartbeat:
-/// it is read again from the last message stored there, so never behind a newer order or an erased history.
+/// it is read again from the last message stored there, so never behind a newer message or an erased history. For the
+/// orders that are not messages, see `leave_unread`.
 priv fn catch_up(mut db: bsqlite.Database, c: Config, bot: Bot, mut w: http.WsConn, mut s: Session, every: u64, mut next_beat: u64) needs { std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Random, http.Client, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bsqlite.Error } {
     let missed: i64 = 0
     let unread: Vec<str> = []
@@ -297,9 +307,9 @@ priv fn catch_up(mut db: bsqlite.Database, c: Config, bot: Bot, mut w: http.WsCo
                 beat_if_due(mut w, s, every, mut next_beat)
                 let author = jtext(m, "author.id")
                 if p.2.is_empty() && author != bot.id && author != checked {
-                    // No heartbeat leaves meanwhile, hence ten seconds at most, and three such waits.
-                    let known: Option<bool> = if unsure < 3 { admitted(mut db, c, bot, author, tries, std.sys.Clock.now() + 10_000_000_000)? } else { .None }
-                    match known {
+                    // No heartbeat leaves meanwhile, hence ten seconds at most, and three such waits: then
+                    // a bound already past, which asks nothing of Discord.
+                    match admitted(mut db, c, bot, author, tries, if unsure < 3 { std.sys.Clock.now() + 10_000_000_000 } else { 1 })? {
                         .Some(yes) => { welcome = yes }
                         // Left unread rather than taken for a stranger's.
                         .None => { unsure += 1; why = "auteur non vérifié"; again = true; break }
@@ -329,4 +339,5 @@ priv fn catch_up(mut db: bsqlite.Database, c: Config, bot: Bot, mut w: http.WsCo
     beat_if_due(mut w, s, every, mut next_beat)
     if missed > 0 { log("discord: $missed messages rattrapés") }
     if !unread.is_empty() && (s.reads == 1 || s.unread.is_empty()) { log("discord: lieux non relus en entier${if s.unread.is_empty() { "" } else { ", nouvel essai bientôt" }} : ${std.text.join(unread, ", ")}") }
+    if s.reads > 1 && unread.is_empty() { log("discord: plus rien à relire") }
 }

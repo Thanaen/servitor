@@ -288,6 +288,27 @@ async def rattrapage_en_panne(w):  # Discord refuses every reading: the bot soon
     await w.until(lambda: w.sql("select value from meta where key = 'ws_missed'") == [("",)], "rattrapage fini"); assert "nouvel essai bientôt" in log() and count("= 'raté effacé'") == 0
 
 @scenario
+async def rattrapage_apres_un_ordre(w):  # what is unread in a place is left alone once somebody wrote, typed a command or reacted there
+    ask = f"<@{ME}> dis trop tard"; log = lambda: open(w.dir + "/gateway.log").read(); muted = lambda: w.sql("select muted_until from place where discord_id = 'c1'")[0][0]
+    for ch in ("c1", "c2", "c3", "c4"): r = await w.ask(f"<@{ME}> dis avant", who="2", channel=ch, guild="g"); old = r["id"] if ch == "c3" else old if ch == "c4" else ""
+    w.kill(); w.set("delete from meta where key like 'ws_%'")
+    for ch in ("c1", "c2", "c3"): w.msg(ask, who="2", channel=ch, guild="g")
+    w.msg(f"<@{ME}> dis relu", who="2", channel="c4", guild="g"); w.refuse_reads = lambda p: web.Response(status=503) if p.endswith("/messages") else None
+    w.up(); await w.until(lambda: "nouvel essai bientôt" in log(), "lieux refusés", 20); await w.command("chut", channel="c1", heures=24); until = muted(); assert until > time.time() + 80000, until
+    await w.say("j'écris d'abord", who="2", channel="c2", guild="g"); await w.event("MESSAGE_REACTION_ADD", {"user_id": "2", "channel_id": "c3", "message_id": old, "guild_id": "g", "emoji": {"name": "👍"}})
+    await w.until(lambda: w.sql("select 1 from message where body like '[réagit%'"), "réaction vue"); w.refuse_reads = None
+    await w.until(lambda: [x for x in w.sent if x["content"] == "relu"], "le lieu laissé tranquille est relu"); await w.until(lambda: w.sql("select value from meta where key = 'ws_missed'") == [("",)], "relecture finie"); await asyncio.sleep(1)
+    assert muted() == until and not [x for x in w.sent if x["content"] == "trop tard"] and w.sql("select count(*) from message where body like '%trop tard%'") == [(0,)], (muted(), until, w.sent[-3:])
+
+@scenario
+async def rattrapage_abandonne(w):  # a ban ends the readings at once, refusals end them after a while
+    await w.ask("dis avant"); w.kill(); fresh = lambda: w.set("delete from meta where key like 'ws_%'"); log = lambda: open(w.dir + "/gateway.log").read(); done = lambda: w.sql("select value from meta where key = 'ws_missed'") == [("",)]; asked = []
+    answer = lambda: web.json_response({"retry_after": 3600}, status=429); w.refuse_reads = lambda p: (asked.append(p), answer())[1] if p.endswith("/messages") else None
+    fresh(); w.up(); await w.until(lambda: "en entier : dm1 (429)" in log(), "bannissement dit"); await asyncio.sleep(3); assert len(asked) == 1 and done(), asked
+    w.kill(); fresh(); asked.clear(); answer = lambda: web.Response(status=503); w.up(); await w.until(lambda: "en entier : dm1 (503)" in log(), "abandon dit", 60)
+    await asyncio.sleep(3); assert len(asked) == 3 + 15 and done(), len(asked); assert (await w.ask("dis encore là"))["content"] == "encore là"
+
+@scenario
 async def discord_en_panne(w):
     w.fail = [lambda: web.Response(status=502), lambda: web.json_response({"retry_after": 1.2}, status=429)]
     await w.say("dis malgré tout"); await w.until(lambda: [x for x in w.sent if x["content"] == "malgré tout"], "envoi après pannes", 60)
