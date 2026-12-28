@@ -757,6 +757,8 @@ async def durees_connues(w):
     w.slow.clear(); await w.ask('deux_a_la_fois shell {"commande":"sleep 1"}'); d = durations(w); assert near(d["tools"], 2) and d["tools"] <= d["model"], d
     # Discord refuse d'abord : c'est du temps de Discord, pas le nôtre.
     w.fail = [lambda: web.json_response({"retry_after": 1.2}, status=429)]; await w.ask("dis encore"); await w.until(lambda: durations(w)["answer"] > 0, "dates"); d = durations(w); assert near(d["discord"], 1.2, 3) and d["send"] < 1300, d
+    # Pareil quand il refuse tout le bot.
+    w.fail = [lambda: web.json_response({"retry_after": 1.2, "global": True}, status=429)]; await w.ask("dis enfin"); await w.until(lambda: durations(w)["answer"] > 0, "dates"); d = durations(w); assert near(d["discord"], 1.2, 3) and d["send"] < 1300, d
 
 @scenario
 async def attente_connue(w):
