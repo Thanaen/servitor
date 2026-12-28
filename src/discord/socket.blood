@@ -226,12 +226,12 @@ priv fn serve_socket(mut db: bsqlite.Database, c: Config, bot: Bot, lines: Lines
         // Discord sent it again, and it was already handled.
         if s.seq <= s.last && !s.open.contains(s.seq) && kind != "RESUMED" { continue }
         s.last = std.num.max(s.last, s.seq)
-        if kind == "RESUMED" {
-            // Its number must not close an event that still waits.
-            finish(mut db, mut s, 0)?
-        } else if s.seq == s.skip {
+        if s.seq == s.skip {
             log("discord: événement ${s.skip} ($kind) ignoré, il m'a arrêté deux fois")
             finish(mut db, mut s, s.skip)?
+        } else if kind == "RESUMED" {
+            // Its number must not close an event that still waits.
+            finish(mut db, mut s, 0)?
         } else {
             if !s.open.contains(s.seq) { s.open.push(s.seq) }
             let place = if kind == "INTERACTION_CREATE" { jtext(d, "channel.id") } else { jtext(d, "channel_id") }
