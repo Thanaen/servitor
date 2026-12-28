@@ -330,3 +330,24 @@ test "an answer in a place with a long history does not read that history" {
         for end in ["", "-wal", "-shm"] { std.sys.Fs.remove("$path$end")? }
     }
 }
+
+test "a list of addresses is seen here only, whole or not at all" {
+    provide { std.sys.Host } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        prepare(mut db)?
+        let urls = servitor.domain.find_urls("https://a.fr/1 https://a.fr/2 http://a.fr/1#x")
+        see_urls(mut db, 1, [], 5)?
+        see_urls(mut db, 1, urls, 5)?
+        see_urls(mut db, 1, urls, 6)?
+        assert has_seen_url(mut db, 1, "a.fr/1")? && has_seen_url(mut db, 1, "a.fr/2")?
+        assert !has_seen_url(mut db, 2, "a.fr/1")? && !has_seen_url(mut db, 1, "a.fr/3")?
+        assert int_at(db.query("SELECT count(*) FROM seen_url WHERE at = 6")?, 0, 0) == 2
+        // The page is not shown when this fails, so nothing in it may count as seen.
+        let _ = db.exec("CREATE TRIGGER full BEFORE INSERT ON seen_url WHEN NEW.key = 'b.fr/2' BEGIN SELECT RAISE(ABORT, 'full'); END")?
+        assert (try see_urls(mut db, 1, servitor.domain.find_urls("https://b.fr/1 https://b.fr/2"), 7)).is_err()
+        assert !has_seen_url(mut db, 1, "b.fr/1")?
+        see_urls(mut db, 1, servitor.domain.find_urls("https://b.fr/3"), 7)?
+        assert has_seen_url(mut db, 1, "b.fr/3")?
+    }
+}
