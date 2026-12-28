@@ -85,9 +85,12 @@ pub fn join(path: str) -> bsqlite.Database needs { std.sys.Fs, std.sys.Clock } f
 /// `index_fault` does.
 pub fn prove(path: str) needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } { bsqlite.Database.close(connect(path, false)?) }
 
-/// Where an index does not match its table, or `""`. Ten times longer than `prove`; other connections write meanwhile.
+/// The first index that does not match its table, or `""`. It does not look at the full-text ones. Ten times longer than
+/// `prove`; other connections write meanwhile.
 pub fn index_fault(mut db: bsqlite.Database) -> str needs { std.sys.Fs } fails { bsqlite.Error } {
-    let first = text_at(db.query("PRAGMA integrity_check")?, 0, 0)
+    let r = db.query("PRAGMA integrity_check")?
+    for i in 0..r.rows.len() { if text_at(r, i, 0).starts_with("corruption") { fail bsqlite.Error.Corrupt } }
+    let first = text_at(r, 0, 0)
     if first == "ok" { "" } else { first }
 }
 
