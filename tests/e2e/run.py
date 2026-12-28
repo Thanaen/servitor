@@ -789,7 +789,7 @@ async def ecrit_dans_un_salon(w):  # « is typing » tells that an answer comes:
 @scenario
 async def liens_numerotes(w):
     w.pages["bon.test/"] = lambda: web.Response(text="".join(f'<a href="/menu{i}">m{i}</a> ' for i in range(70)) + "<p>" + "mot " * 6000 + '</p><a href="/profil">Profil</a> <a href="/bon">Le bon passage</a>', content_type="text/html")
-    n = len(w.sent); await w.say('regarde https://bon.test/ ;; outil lire_page {"url":"https://bon.test/","debut":20000}'); r = await w.until(lambda: "/bon" in (x := "".join(m["content"] for m in w.sent[n:])) and x, "page")
+    n = len(w.sent); await w.say('regarde https://bon.test/ ;; outil lire_page {"url":"https://bon.test/","debut":20000}'); r = await w.until(lambda: "bon.test/bon" in (x := "".join(m["content"] for m in w.sent[n:])) and x, "page")
     assert "[72] Le bon passage" in r and "[72] https://bon.test/bon" in r and "/menu" not in r, r[-600:]
 
 def durations(w):
