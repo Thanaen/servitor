@@ -28,6 +28,8 @@ pub struct Call {
     /// Short: a silent call keeps one of the `CALLERS`, and an answer to a click cannot wait.
     pub secs: u64 = 10
     pub show: Option<ShownCommand> = .None
+    /// When `leave` took it, in milliseconds.
+    pub left_ms: i64 = 0
 }
 
 /// A command that everybody must see before it is answered: the message stored under `key` waits for it. When Discord
@@ -38,10 +40,17 @@ pub struct ShownCommand { pub key: str, pub d: std.json.Value, pub sorry: str }
 pub const CALLS: u64 = 256
 pub const CALLERS: u64 = 8
 
+/// Discord takes the first answer to a click or a command only if it is sent within three seconds of the event. How long
+/// Discord then takes to say so does not count.
+priv const FIRST_ANSWER_MS: i64 = 2500
+
+/// Whether it is too late to send this call.
+pub fn too_late(x: Call, now_ms: i64) -> bool { x.path.starts_with("/interactions/") && now_ms - x.left_ms > FIRST_ANSWER_MS }
+
 /// Never waits. When the queue is full, Discord has been silent for a while: the call is lost, and the log says so.
-pub fn leave(calls: std.sync.Channel<Call>, move x: Call) -> bool needs { std.sys.Stdio } {
+pub fn leave(calls: std.sync.Channel<Call>, move x: Call) -> bool needs { std.sys.Clock, std.sys.Stdio } {
     let what = if x.path.starts_with("/interactions/") { "réponse à un clic ou à une commande" } else { "réaction" }
-    let left = calls.try_send(move x) is .Ok(_)
+    let left = calls.try_send(Call { left_ms: wall_ms(), ..x }) is .Ok(_)
     if !left { log("discord: $what perdue, $CALLS appels attendent déjà") }
     left
 }
@@ -51,20 +60,24 @@ pub fn call_loop(c: Config, calls: std.sync.Channel<Call>) needs { http.Client, 
     while true {
         match try calls.recv() {
             .Ok(x) => {
-                let got = try_ask(c, x.token, x.method, x.path, x.body, x.secs)
-                match x.show { .Some(s) => end_shown(c, calls, s, jtext(got, "resource.message.id"))?, .None => {} }
+                // Every caller was busy. Discord already told the person that nothing answered.
+                let lost = too_late(x, wall_ms())
+                if lost { log("discord: réponse à un clic ou à une commande abandonnée, trop tard pour Discord") }
+                let got = if lost { std.json.Value.Null } else { try_ask(c, x.token, x.method, x.path, x.body, x.secs) }
+                let in_time = !too_late(x, wall_ms())
+                match x.show { .Some(s) => end_shown(c, calls, s, jtext(got, "resource.message.id"), in_time)?, .None => {} }
             }
             .Err(_) => return,
         }
     }
 }
 
-priv fn end_shown(c: Config, calls: std.sync.Channel<Call>, s: ShownCommand, id: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bsqlite.Error } {
+priv fn end_shown(c: Config, calls: std.sync.Channel<Call>, s: ShownCommand, id: str, in_time: bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bsqlite.Error } {
     // Rare enough not to keep a connection in each of these threads.
     let db = servitor.store.join(c.db)?
     defer bsqlite.Database.close(move db)
     servitor.store.shown(mut db, s.key, id)?
-    if id.is_empty() { respond(calls, s.d, 4, s.sorry, true) }
+    if id.is_empty() && in_time { respond(calls, s.d, 4, s.sorry, true) }
 }
 
 pub fn whoami(c: Config, token: str) -> Bot needs { http.Client } fails { WebFail } {
@@ -149,21 +162,21 @@ pub fn reaction_path(channel: str, message: str, emoji: str) -> str {
 }
 
 /// Shows everybody the command somebody typed, then ends the wait of `s`. Returns false when it could not be left.
-pub fn show_command(calls: std.sync.Channel<Call>, d: std.json.Value, body: str, s: ShownCommand) -> bool needs { std.sys.Stdio } {
+pub fn show_command(calls: std.sync.Channel<Call>, d: std.json.Value, body: str, s: ShownCommand) -> bool needs { std.sys.Clock, std.sys.Stdio } {
     let data = jobj([("content", js(servitor.domain.clip(body, 1900))), ("flags", jn(4)), ("allowed_mentions", jparse(r#"{"parse":[]}"#))])
     // Discord may show it in time and say so later.
     leave(calls, Call { method: .Post, path: "/interactions/${jtext(d, "id")}/${jtext(d, "token")}/callback?with_response=true", body: jobj([("type", jn(4)), ("data", data)]).encode(), secs: 30, show: .Some(s.clone()) })
 }
 
 /// Offers values for the option somebody is typing: each with the text shown for it. Discord takes 25 at most.
-pub fn offer(calls: std.sync.Channel<Call>, d: std.json.Value, xs: Vec<(str, str)>) needs { std.sys.Stdio } {
+pub fn offer(calls: std.sync.Channel<Call>, d: std.json.Value, xs: Vec<(str, str)>) needs { std.sys.Clock, std.sys.Stdio } {
     let all: Vec<std.json.Value> = []
     for x in xs { if all.len() < 25 { all.push(jobj([("name", js(servitor.domain.clip(x.1, 100))), ("value", js(x.0))])) } }
     let _ = leave(calls, Call { method: .Post, path: "/interactions/${jtext(d, "id")}/${jtext(d, "token")}/callback", body: jobj([("type", jn(8)), ("data", jobj([("choices", jlist(all))]))]).encode(), secs: 3 })
 }
 
 /// Answers a click or a command. Kind 4 posts a message, 7 replaces the one holding the button.
-pub fn respond(calls: std.sync.Channel<Call>, d: std.json.Value, kind: i64, body: str, private_: bool) needs { std.sys.Stdio } {
+pub fn respond(calls: std.sync.Channel<Call>, d: std.json.Value, kind: i64, body: str, private_: bool) needs { std.sys.Clock, std.sys.Stdio } {
     let data = jobj([("content", js(servitor.domain.clip(body, 1900))), ("flags", jn(if private_ { 64 } else { 4 })), ("components", jlist([])), ("allowed_mentions", jparse(r#"{"parse":[]}"#))])
     // Discord takes no answer after three seconds.
     let _ = leave(calls, Call { method: .Post, path: "/interactions/${jtext(d, "id")}/${jtext(d, "token")}/callback", body: jobj([("type", jn(kind)), ("data", data)]).encode(), secs: 3 })

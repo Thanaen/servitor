@@ -12,7 +12,7 @@ class World:
     def __init__(s, bin, claude=HERE, keep=("PATH",)):
         s.bin = os.path.abspath(bin); s.claude = claude; s.keep = keep
         s.dir = tempfile.mkdtemp(prefix="servitor-e2e-"); s.ws = None; s.seq = 0; s.sent = []; s.hits = []; s.commands = None
-        s.next_id = 1000; s.history = {}; s.fail = []; s.identified = 0; s.resumed = 0; s.replies = []; s.procs = []; s.gw = None; s.nonces = {}; s.beats = True; s.pages = {}; s.refused = None; s.forum = []; s.patched = []; s.repo_private = True; s.closed = []; s.locked = set(); s.open = True; s.slow = {}; s.replay = []; s.reached = []; s.wait = lambda p: 0; s.down = lambda p: False
+        s.next_id = 1000; s.history = {}; s.fail = []; s.identified = 0; s.resumed = 0; s.replies = []; s.procs = []; s.gw = None; s.nonces = {}; s.beats = True; s.pages = {}; s.refused = None; s.forum = []; s.patched = []; s.repo_private = True; s.closed = []; s.locked = set(); s.open = True; s.slow = {}; s.replay = []; s.reached = []; s.wait = lambda p: 0; s.down = lambda p: False; s.asked_at = {}
     async def start(s):
         app = web.Application(client_max_size=50_000_000); app.router.add_route("*", "/{p:.*}", s.http)
         s.runner = web.AppRunner(app); await s.runner.setup(); site = web.TCPSite(s.runner, "127.0.0.1", 0); await site.start()
@@ -60,10 +60,13 @@ mcp.concerts = https://concerts.test/mcp x-api-key:concerts lister
             r = s.pages.get(host + str(q.rel_url)); return r() if r else web.Response(status=404)
         assert p.startswith("/api/v10"), p
         p = p[8:]
+        # Discord compte jusqu'à l'arrivée de la première réponse, pas jusqu'à la fin de l'appel.
+        expired = p.startswith("/interactions/") and time.time() - s.asked_at.get(p.split("/")[3], time.time()) > 3
         s.reached.append(p); await asyncio.sleep(s.wait(p))
         no = s.down(p)  # une réponse vide vaut False
         if isinstance(no, web.Response): return no
         if no: return web.Response(status=503)
+        if expired: return web.json_response({"message": "Unknown interaction"}, status=404)
         if not p.startswith("/interactions"): assert q.headers["authorization"] == "Bot jeton-test"
         if p == "/users/@me": return web.json_response({"id": ME, "username": "moka"})
         if p == "/users/@me/guilds": return web.json_response([{"id": "g"}])
@@ -131,7 +134,9 @@ mcp.concerts = https://concerts.test/mcp x-api-key:concerts lister
                 await s.event("RESUMED", {})
         if s.ws is ws: s.ws = None
         return ws
-    async def event(s, t, d): s.seq += 1; await s.ws.send_json({"op": 0, "t": t, "s": s.seq, "d": d})
+    async def event(s, t, d):
+        if t == "INTERACTION_CREATE": s.asked_at[d["token"]] = time.time()
+        s.seq += 1; await s.ws.send_json({"op": 0, "t": t, "s": s.seq, "d": d})
     def msg(s, text, who="1", channel=None, guild="", **k):
         s.next_id += 1; channel = channel or "dm" + who
         d = {"id": str(s.next_id), "type": 0, "channel_id": channel, "content": text, "author": {"id": who, "username": {"1": "Ana", "2": "Leo", "3": "Zoe"}.get(who, who)}, "mentions": [{"id": ME, "username": "moka"}] if f"<@{ME}>" in text else [], "attachments": [], **k}
@@ -760,6 +765,11 @@ async def savoir_faire_quand_discord_est_lent(w):
     # Coupé pendant ce temps : la commande est oubliée, et le salon n'attend plus rien.
     w.wait = lambda p: 20 if p.startswith("/interactions") else 0; w.down = lambda p: False; await typed(2, "d"); await w.until(lambda: len(rows()) == 3 and w.sql("select value from meta where key = 'ws_seq'") == [(str(w.seq),)], "gardée"); w.kill(); w.up(); await w.until(lambda: w.ws is not None and len(rows()) == 2, "oubliée")
     assert (await w.ask(f"<@{ME}> dis encore", **chan))["content"] == "encore" and len(w.sent) == n + 1
+    # Tous ceux qui appellent Discord sont pris : la commande partirait trop tard. Elle est oubliée, et le salon continue.
+    w.wait = lambda p: 6 if "/reactions/" in p else 0; busy = lambda: len([p for p in w.reached if "/reactions/" in p]); before = busy()
+    for _ in range(8): await w.say("stop", who="3")
+    await w.until(lambda: busy() == before + 8, "tous pris"); await typed(2, "f"); await w.until(lambda: len(rows()) == 3, "gardée")
+    assert (await w.ask(f"<@{ME}> dis libre", **chan))["content"] == "libre" and len(rows()) == 2 and not [p for p in w.reached if "/interactions/f/" in p] and "trop tard pour Discord" in open(w.dir + "/gateway.log").read()
 
 @scenario
 async def cache_selon_le_tour(w):
