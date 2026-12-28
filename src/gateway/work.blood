@@ -52,7 +52,7 @@ pub fn work_loop(mut db: bsqlite.Database, c: Config, bot: Bot, bells: Bells, ta
         for q in servitor.store.quotas(mut db, now)? { if q.1 >= c.quota_stop { tight = true } }
         if meta_time(mut db, "quota_until")? > now { tight = true }
         let down = std.num.parse_i64(servitor.store.get_meta(mut db, "brain_down_at")?) ?? 0
-        let offer = servitor.store.Offer { token, model: c.model.clone(), job_model: c.job_model.clone(), small_model: c.small_model.clone(), talk_only, short_quota: tight, no_brain: down > 0 && now - down < 900, no_summary: meta_time(mut db, "summary_after")? > now, now }
+        let offer = servitor.store.Offer { token, model: c.model.clone(), job_model: c.job_model.clone(), small_model: c.small_model.clone(), talk_only, short_quota: tight, no_brain: down > 0 && now - down < 900, no_summary: meta_time(mut db, "summary_after")? > now, version: VERSION, now }
         match servitor.store.take_work(mut db, offer)? {
             // A turn can write in several places, so in the share of any sender.
             .Some(w) => { do_work(mut db, c, bot, w)?; for b in bells.out { ring(b) } }
@@ -64,11 +64,12 @@ pub fn work_loop(mut db: bsqlite.Database, c: Config, bot: Bot, bells: Bells, ta
 priv fn meta_time(mut db: bsqlite.Database, key: str) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } { std.num.parse_i64(servitor.store.get_meta(mut db, key)?) ?? 0 }
 
 priv fn do_work(mut db: bsqlite.Database, c: Config, bot: Bot, w: servitor.store.Work) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
+    let taken_ms = wall_ms()
     let turn_id = match w { .Talk { turn, .. } => turn, .Task { turn, .. } => turn, .Granted { turn, .. } => turn, .Shorten { turn, .. } => turn, .Review { turn, .. } => turn }
     let turn = match servitor.store.turn(mut db, turn_id)? { .Some(t) => t, .None => return }
     let t = match context_of(mut db, turn)? { .Some(x) => x, .None => { servitor.store.end_turn(mut db, turn_id, "echec", "lieu inconnu", wall())?; return } }
     match w {
-        .Talk { .. } => talk(mut db, c, bot, turn, t)?,
+        .Talk { .. } => talk(mut db, c, bot, turn, t, taken_ms)?,
         .Task { run_id, job, .. } => run_task(mut db, c, bot, turn, t, run_id, job)?,
         .Granted { approval, .. } => run_granted(mut db, c, bot, turn, t, approval)?,
         .Shorten { .. } => shorten(mut db, c, bot, turn, t)?,
@@ -77,10 +78,10 @@ priv fn do_work(mut db: bsqlite.Database, c: Config, bot: Bot, w: servitor.store
 }
 
 /// Queues an answer in as many messages as Discord needs.
-priv fn say(mut db: bsqlite.Database, place_id: i64, text: str, reply_to: str, key: str, job_id: i64, run_id: i64, wait: i64 = 0) needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+priv fn say(mut db: bsqlite.Database, place_id: i64, text: str, reply_to: str, key: str, job_id: i64, run_id: i64, wait: i64 = 0, turn_id: i64 = 0) needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
     let parts = servitor.domain.split_message(text, 1950)
     for i in 0..parts.len() {
-        servitor.store.enqueue(mut db, servitor.store.Outgoing { place_id, body: parts[i].clone(), reply_to: if i == 0 { reply_to.clone() } else { "" }, job_id, job_run_id: if i + 1 == parts.len() { run_id } else { 0 }, nonce: "$key-$i", wait }, wall())?
+        servitor.store.enqueue(mut db, servitor.store.Outgoing { place_id, body: parts[i].clone(), reply_to: if i == 0 { reply_to.clone() } else { "" }, job_id, job_run_id: if i + 1 == parts.len() { run_id } else { 0 }, nonce: "$key-$i", wait, turn_id: if i == 0 { turn_id } else { 0 } }, wall())?
     }
 }
 
@@ -97,7 +98,10 @@ priv fn answer(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.sto
     ask_model(mut db, c, bot, Question { content: again, stable: 0, ..q.clone() }, t.place.id)?
 }
 
-priv fn talk(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.store.Turn, t: Ctx) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
+/// Why a turn failed, as the database names it.
+priv fn fault_name(o: Outcome) -> str { match o { .Failed(f) => match f.kind { .LoggedOut => "deconnecte", .NoQuota => "quota", .Broken => "panne" }, _ => "" } }
+
+priv fn talk(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.store.Turn, t: Ctx, taken_ms: i64) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
     let began = wall()
     let told = answer(mut db, c, bot, turn, t)?
     let silent = servitor.store.called(mut db, turn.id, "rien_a_dire", told.since)?
@@ -110,18 +114,18 @@ priv fn talk(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.store
             .Said(text) => {
                 if !silent {
                     let parts = servitor.domain.bubbles(text)
-                    for i in 0..parts.len() { say(mut d, t.place.id, parts[i], if i == 0 { last.clone() } else { "" }, "t${turn.id}-$i", 0, 0, i.to_i64() * 2)? }
+                    for i in 0..parts.len() { say(mut d, t.place.id, parts[i], if i == 0 { last.clone() } else { "" }, "t${turn.id}-$i", 0, 0, i.to_i64() * 2, if i == 0 { turn.id } else { 0 })? }
                 }
                 servitor.store.set_meta(mut d, "absent:${t.place.id}", "")?
             }
             .Stopped => {}
             // Nobody waits for an answer that nobody asked.
             .Failed(f) => if !servitor.store.is_called(mut d, t.place.id)? {
-                if f.kind == .Broken && !servitor.store.already_tried(mut d, t.place.id)? { servitor.store.answer_later(mut d, t.place.id, wall(), wall(), true)? }
+                if f.kind == .Broken && !servitor.store.already_tried(mut d, t.place.id)? { servitor.store.answer_later(mut d, t.place.id, wall(), wall(), .Failed)? }
             } else { let why = put_off(mut d, c, t.place.id, f, wall() - began)?; if !why.is_empty() { servitor.store.enqueue(mut d, servitor.store.Outgoing { place_id: t.place.id, body: why, reply_to: last, nonce: "t${turn.id}-e", remember: false }, wall())? } }
         }
         servitor.store.close_taken(mut d, t.place.id)?
-        servitor.store.end_turn(mut d, turn.id, state, error, wall(), told.used)?
+        servitor.store.end_turn(mut d, turn.id, state, error, wall(), told.used, servitor.store.Trace { fault: fault_name(told.outcome), taken_ms, ready_ms: told.ready_ms, said_ms: told.said_ms })?
     }?
 }
 
@@ -130,11 +134,11 @@ priv fn talk(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.store
 priv fn put_off(mut db: bsqlite.Database, c: Config, place_id: i64, f: Fault, spent: i64) -> str from {} needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
     let now = wall()
     if f.kind == .Broken {
-        if spent < 600 && !servitor.store.already_tried(mut db, place_id)? { servitor.store.answer_later(mut db, place_id, now, now, true)?; return "" }
+        if spent < 600 && !servitor.store.already_tried(mut db, place_id)? { servitor.store.answer_later(mut db, place_id, now, now, .Failed)?; return "" }
         return pick(c.english, "J'ai planté en te répondant, désolé. Je l'ai signalé pour que ce soit corrigé. Dis-moi « continue » et je reprends où j'en étais.", "I crashed while answering you, sorry. I reported it so it gets fixed. Say “continue” and I will pick up where I left off.")
     }
     let until = if f.kind == .NoQuota { std.num.max(meta_time(mut db, "quota_until")?, now + 300) } else { now + 300 }
-    servitor.store.answer_later(mut db, place_id, until, now, false)?
+    servitor.store.answer_later(mut db, place_id, until, now, if f.kind == .NoQuota { .NoQuota } else { .LoggedOut })?
     let back = until
     for q in servitor.store.quotas(mut db, now)? { if q.1 >= 95 { back = std.num.max(back, q.2) } }
     // Said once: every later message waits for the same thing.
@@ -244,8 +248,11 @@ priv fn run_granted(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servito
     if a.action == "publier_probleme" { say(mut db, t.place.id, out.text, "", "g${a.id}", 0, 0)? } else {
         servitor.store.wake(mut db, a, "Accord donné pour « ${a.action} » (${servitor.domain.clip(a.summary, 300)}). Résultat : ${out.text}\n${if out.ok { "Continue ce que tu avais commencé, ou dis en une phrase que c'est fait." } else { "Ça n'a pas marché : dis-le simplement, et essaie autrement si tu peux." }}", wall())?
     }
-    servitor.store.close_approval(mut db, a.id, if out.ok { "fait" } else { "echec" })?
-    servitor.store.end_turn(mut db, turn.id, "fini", "", wall())?
+    db.transaction_immediate { mut d =>
+        servitor.store.close_approval(mut d, a.id, if out.ok { "fait" } else { "echec" })?
+        servitor.store.mark_behind(mut d, t.place.id)?
+        servitor.store.end_turn(mut d, turn.id, "fini", "", wall())?
+    }?
 }
 
 /// Folds the older messages of a place into its summary. The last forty stay word for word.

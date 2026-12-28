@@ -152,18 +152,19 @@ pub fn send_loop(mut db: bsqlite.Database, c: Config, bot: Bot, n: u64, bell: st
                 let to = match servitor.store.place(mut db, m.place_id)? { .Some(p) => p.discord_id, .None => "" }
                 let hide = false
                 for u in servitor.domain.find_urls(m.body) { if !servitor.store.has_seen_url(mut db, m.place_id, u.key)? { hide = true } }
+                let first = if m.tried_ms > 0 { m.tried_ms } else { wall_ms() }
                 let sent = if to.is_empty() { Sent.Refused("lieu inconnu") } else { send(c, bot.token, to, m, hide) }
                 // After the send, which can take 30 seconds: a delay counted from before it would already be over.
                 let now = wall()
                 match sent {
                     .Done(id) => {
-                        servitor.store.sent_outgoing(mut db, m, id, c.name, now)?
+                        servitor.store.sent_outgoing(mut db, m, id, c.name, now, first, wall_ms())?
                         if m.job_run_id > 0 { finish_delivery(mut db, m, "livree", "", c.english)? }
                     }
                     .Later(secs) => {
                         // Two days of tries, then it is lost and said so.
                         if m.tries > 600 { servitor.store.drop_outgoing(mut db, m.id)?; if m.job_run_id > 0 { finish_delivery(mut db, m, "echec", pick(c.english, "Discord injoignable", "Discord cannot be reached"), c.english)? } }
-                        else { servitor.store.retry_outgoing(mut db, m.id, now + std.num.min(secs * (1 + m.tries), 300))? }
+                        else { servitor.store.retry_outgoing(mut db, m.id, now + std.num.min(secs * (1 + m.tries), 300), first)? }
                     }
                     .Pause(secs) => { log("discord: tout le bot doit attendre $secs s"); servitor.store.pause_outgoing(mut db, now, secs)? }
                     .Refused(why) => {

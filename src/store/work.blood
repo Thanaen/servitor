@@ -131,13 +131,17 @@ pub struct Outgoing {
     pub tries: i64 = 0
     /// Seconds before it leaves.
     pub wait: i64 = 0
+    /// The turn it answers, for the first message of an answer only.
+    pub turn_id: i64 = 0
+    /// When it was first given to Discord, in milliseconds.
+    pub tried_ms: i64 = 0
 }
 
 /// Queues a message. The same nonce is queued once.
 pub fn enqueue(mut db: bsqlite.Database, m: Outgoing, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
     let file: bsqlite.OwnedVal = if m.file.is_empty() { .Null } else { bsqlite.OwnedVal.blob(m.file) }
-    let _ = db.exec_params("INSERT INTO outbox(place_id, body, reply_to, buttons, file_name, file, job_id, job_run_id, approval_id, remember, nonce, next_try, state, at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'attente', ?) ON CONFLICT(nonce) DO NOTHING",
-        [num(m.place_id), txt(m.body), txt(m.reply_to), txt(m.buttons), txt(m.file_name), move file, num(m.job_id), num(m.job_run_id), num(m.approval_id), flag(m.remember), txt(m.nonce), num(if m.wait > 0 { now + m.wait } else { 0 }), num(now)])?
+    let _ = db.exec_params("INSERT INTO outbox(place_id, body, reply_to, buttons, file_name, file, job_id, job_run_id, approval_id, remember, nonce, next_try, turn_id, state, at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'attente', ?) ON CONFLICT(nonce) DO NOTHING",
+        [num(m.place_id), txt(m.body), txt(m.reply_to), txt(m.buttons), txt(m.file_name), move file, num(m.job_id), num(m.job_run_id), num(m.approval_id), flag(m.remember), txt(m.nonce), num(if m.wait > 0 { now + m.wait } else { 0 }), num(m.turn_id), num(now)])?
 }
 
 priv const LONGEST_PAUSE: i64 = 3600
@@ -150,7 +154,7 @@ pub fn next_outgoing(mut db: bsqlite.Database, now: i64, part: i64 = 0, parts: i
     if now < until && until <= now + LONGEST_PAUSE + 1 { return .None }
     let heads = db.query_params("SELECT min(id) FROM outbox WHERE state = 'attente' AND place_id % ? = ? GROUP BY place_id ORDER BY 1", [num(parts), num(part)])?
     for i in 0..heads.len() {
-        let r = db.query_params("SELECT id, place_id, body, reply_to, buttons, file_name, file, job_id, job_run_id, approval_id, remember, nonce, tries FROM outbox WHERE id = ? AND next_try <= ?", [num(int_at(heads, i, 0)), num(now)])?
+        let r = db.query_params("SELECT id, place_id, body, reply_to, buttons, file_name, file, job_id, job_run_id, approval_id, remember, nonce, tries, turn_id, tried_ms FROM outbox WHERE id = ? AND next_try <= ?", [num(int_at(heads, i, 0)), num(now)])?
         if r.is_empty() { continue }
         let file: Vec<u8> = match r.cell(0, 6) {
             .Some(v) => match v { .Blob(b) => b.clone(), _ => [] },
@@ -158,7 +162,7 @@ pub fn next_outgoing(mut db: bsqlite.Database, now: i64, part: i64 = 0, parts: i
         }
         return .Some(Outgoing {
             id: int_at(r, 0, 0), place_id: int_at(r, 0, 1), body: text_at(r, 0, 2), reply_to: text_at(r, 0, 3), buttons: text_at(r, 0, 4), file_name: text_at(r, 0, 5), file,
-            job_id: int_at(r, 0, 7), job_run_id: int_at(r, 0, 8), approval_id: int_at(r, 0, 9), remember: int_at(r, 0, 10) == 1, nonce: text_at(r, 0, 11), tries: int_at(r, 0, 12),
+            job_id: int_at(r, 0, 7), job_run_id: int_at(r, 0, 8), approval_id: int_at(r, 0, 9), remember: int_at(r, 0, 10) == 1, nonce: text_at(r, 0, 11), tries: int_at(r, 0, 12), turn_id: int_at(r, 0, 13), tried_ms: int_at(r, 0, 14),
         })
     }
     .None
@@ -170,18 +174,20 @@ pub fn pause_outgoing(mut db: bsqlite.Database, now: i64, secs: i64) needs { std
     set_meta(mut db, "send_after", "${now + std.num.min(secs, LONGEST_PAUSE) + 1}")?
 }
 
-pub fn retry_outgoing(mut db: bsqlite.Database, id: i64, next_try: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
-    let _ = db.exec_params("UPDATE outbox SET tries = tries + 1, next_try = ? WHERE id = ?", [num(next_try), num(id)])?
+pub fn retry_outgoing(mut db: bsqlite.Database, id: i64, next_try: i64, tried_ms: i64 = 0) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("UPDATE outbox SET tries = tries + 1, next_try = ?, tried_ms = ? WHERE id = ?", [num(next_try), num(tried_ms), num(id)])?
 }
 
 pub fn drop_outgoing(mut db: bsqlite.Database, id: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
     let _ = db.exec_params("UPDATE outbox SET state = 'echec', file = NULL WHERE id = ?", [num(id)])?
 }
 
-/// Marks a message sent and writes it in the history of its place, in one transaction.
-pub fn sent_outgoing(mut db: bsqlite.Database, m: Outgoing, discord_id: str, bot_name: str, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+/// Marks a message sent and writes it in the history of its place, in one transaction. For an answer,
+/// `sent_ms` is when it was first given to Discord and `landed_ms` when Discord accepted it.
+pub fn sent_outgoing(mut db: bsqlite.Database, m: Outgoing, discord_id: str, bot_name: str, now: i64, sent_ms: i64 = 0, landed_ms: i64 = 0) needs { std.sys.Fs } fails { bsqlite.Error } {
     db.transaction_immediate { mut d =>
         let _ = d.exec_params("UPDATE outbox SET state = 'envoye', discord_id = ?, file = NULL WHERE id = ?", [txt(discord_id), num(m.id)])?
+        if m.turn_id > 0 { let _ = d.exec_params("UPDATE turn SET sent_ms = ?, landed_ms = ? WHERE id = ?", [num(sent_ms), num(landed_ms), num(m.turn_id)])? }
         if m.remember {
             let body = if m.file_name.is_empty() { m.body.clone() } else { "${m.body}\n[fichier envoyé : ${m.file_name}]" }
             let _ = add_message(mut d, Message { place_id: m.place_id, discord_id: discord_id.clone(), author: bot_name.clone(), body, reply_to: m.reply_to.clone(), job_id: m.job_id, at: now })?
