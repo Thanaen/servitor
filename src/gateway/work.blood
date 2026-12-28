@@ -62,7 +62,7 @@ priv fn say(mut db: bsqlite.Database, place_id: i64, text: str, reply_to: str, k
 /// Asks for the answer of a conversation. The cache mark is a gain, never a condition: refused, it is left out for six hours.
 priv fn answer(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.store.Turn, t: Ctx) -> Told needs { std.tasks.Tasks, http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
     let (content, stable) = talk_content(mut db, c, bot, t, wall())?
-    let q = Question { turn: turn.id, token: turn.token.clone(), model: c.model.clone(), system: system_prompt(mut db, c, t)?, content, stable: if meta_time(mut db, "mark_refused_until")? > wall() { 0 } else { stable }, place_id: t.place.id, person_id: t.person.id, channel: if servitor.store.is_called(mut db, t.place.id)? { t.place.discord_id.clone() } else { "" } }
+    let q = Question { turn: turn.id, token: turn.token.clone(), model: c.model.clone(), system: system_prompt(mut db, c, t)?, content, stable: if meta_time(mut db, "mark_refused_until")? > wall() { 0 } else { stable }, place_id: t.place.id, person_id: t.person.id, channel: t.place.discord_id.clone(), unsure: !servitor.store.is_called(mut db, t.place.id)? }
     let told = ask_model(mut db, c, bot, q, t.place.id)?
     if q.stable == 0 || !mark_refused(told.outcome) { return told }
     servitor.store.set_meta(mut db, "mark_refused_until", "${wall() + 6 * 3600}")?
@@ -78,7 +78,7 @@ priv fn fault_name(o: Outcome) -> str { match o { .Failed(f) => match f.kind { .
 priv fn talk(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.store.Turn, t: Ctx, taken_ms: i64) needs { std.tasks.Tasks, http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
     let began = wall()
     let told = answer(mut db, c, bot, turn, t)?
-    let silent = servitor.store.called(mut db, turn.id, "rien_a_dire", told.since)?
+    let silent = told.silent
     let theirs = servitor.store.last_message_of(mut db, t.place.id, t.person.id)?
     // People quote a message only when something came in between, or when they answer late.
     let last = if t.place.kind is .Dm || (servitor.store.newest_message(mut db, t.place.id)? == theirs && wall() - began < 120) { "" } else { theirs }
@@ -177,7 +177,7 @@ priv fn run_task(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.s
     }
     let q = Question { turn: turn.id, token: turn.token.clone(), model: c.job_model.clone(), system: system_prompt(mut db, c, t)?, content: job_content(mut db, c, t, j, checked, servitor.store.run_due_at(mut db, run_id)?, wall())? }
     let told = ask_model(mut db, c, bot, q, t.place.id)?
-    let silent = servitor.store.called(mut db, turn.id, "rien_a_dire", told.since)? || (match told.outcome { .Said(text) => servitor.domain.says_nothing(text), _ => false })
+    let silent = told.silent || (match told.outcome { .Said(text) => servitor.domain.says_nothing(text), _ => false })
     let (_, error) = settle_brain(mut db, c, bot, told.outcome)?
     match told.outcome {
         .Said(text) => {
