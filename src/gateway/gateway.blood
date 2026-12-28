@@ -2,7 +2,7 @@ namespace servitor.app
 
 /// The service that talks to Discord, keeps the database and decides every right.
 /// Each thread has its own connection to the database, and they share nothing else but the bells and
-/// the queue of the calls that nothing waits for.
+/// the queues of the calls that one makes for another.
 pub fn gateway(c: Config) needs { std.tasks.Tasks, http.Client, http.HostLookup, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { bsqlite.Error, std.sys.IoError } {
     let db = servitor.store.open(c.db)?
     defer bsqlite.Database.close(move db)
@@ -28,18 +28,19 @@ pub fn gateway(c: Config) needs { std.tasks.Tasks, http.Client, http.HostLookup,
     let first_worker = 3 + SENDERS
     let bells = Bells.new(workers)
     defer Bells.release(move bells)
-    let calls: std.sync.Channel<Call> = std.sync.Channel.new(CALLS)
-    defer std.sync.Channel.release(move calls)
+    let lines = Lines.new()
+    defer Lines.release(move lines)
     let first_caller = first_worker + workers * 2
-    let all = first_caller + CALLERS
+    let all = first_caller + CALLERS + LOOKERS
     std.tasks.for_n_unordered(all, all, { i =>
-        if i == 0 { thread(c, bot, bells, calls, "discord", 0) }
-        else if i == 1 { thread(c, bot, bells, calls, "horloge", 0) }
-        else if i == 2 { thread(c, bot, bells, calls, "services", 0) }
-        else if i < first_worker { thread(c, bot, bells, calls, "envoi", i - 3) }
-        else if i < first_worker + workers { thread(c, bot, bells, calls, "travail", i - first_worker) }
+        if i == 0 { thread(c, bot, bells, lines, "discord", 0) }
+        else if i == 1 { thread(c, bot, bells, lines, "horloge", 0) }
+        else if i == 2 { thread(c, bot, bells, lines, "services", 0) }
+        else if i < first_worker { thread(c, bot, bells, lines, "envoi", i - 3) }
+        else if i < first_worker + workers { thread(c, bot, bells, lines, "travail", i - first_worker) }
         else if i < first_caller { tools_thread(c, bot, door) }
-        else { calls_thread(c, calls) }
+        else if i < first_caller + CALLERS { calls_thread(c, lines.calls) }
+        else { thread(c, bot, bells, lines, "questions", 0) }
     })
 }
 

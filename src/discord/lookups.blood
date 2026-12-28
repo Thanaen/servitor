@@ -1,0 +1,94 @@
+namespace servitor.app
+
+/// An event that waits for Discord to answer a question, or for the events before it in the same place.
+pub struct Held {
+    pub seq: i64
+    pub kind: str
+    /// The channel it happened in, empty when its order does not matter.
+    pub place: str
+    pub d: std.json.Value
+    /// When it came, 0 when Discord sent it after an absence.
+    pub heard_ms: i64
+}
+
+/// Asks whether `user` may use the bot or, when it is empty, what the channel `place` is.
+pub struct Lookup { pub place: str, pub guild: str, pub user: str }
+
+pub struct Found { pub place: str, pub user: str, pub welcome: bool }
+
+/// How many questions may wait, and how many are asked at the same time.
+pub const LOOKUPS: u64 = 256
+pub const LOOKERS: u64 = 4
+
+/// How the thread that hears Discord reaches those that call it.
+pub linear struct Lines {
+    pub calls: std.sync.Channel<Call>
+    pub lookups: std.sync.Channel<Lookup>
+    /// Never full: each question is about another place, and gives one answer.
+    pub found: std.sync.Channel<Found>
+}
+
+pub fn Lines.new() -> Lines { Lines { calls: std.sync.Channel.new(CALLS), lookups: std.sync.Channel.new(LOOKUPS), found: std.sync.Channel.new(LOOKUPS + LOOKERS + 1) } }
+
+pub fn Lines.release(move l: Lines) {
+    let Lines { calls, lookups, found } = move l
+    std.sync.Channel.release(move calls)
+    std.sync.Channel.release(move lookups)
+    std.sync.Channel.release(move found)
+}
+
+/// Seconds after which a question that Discord did not answer is not asked again.
+priv const PATIENCE: i64 = 120
+
+/// The person whose right an event depends on. Empty when it depends on nobody's.
+pub fn asker(h: Held) -> str {
+    if !jtext(h.d, "guild_id").is_empty() { return "" }
+    if h.kind == "MESSAGE_CREATE" { return jtext(h.d, "author.id") }
+    if h.kind == "MESSAGE_REACTION_ADD" { return jtext(h.d, "user_id") }
+    if h.kind == "INTERACTION_CREATE" { return if jhas(h.d, "member.user.id") { jtext(h.d, "member.user.id") } else { jtext(h.d, "user.id") } }
+    ""
+}
+
+/// Whether the author of an event is welcome, from what is known here. `.None` when Discord must be asked first.
+pub fn known(mut db: bsqlite.Database, c: Config, bot: Bot, h: Held) -> Option<bool> needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    let checked = h.kind == "MESSAGE_CREATE" || h.kind == "MESSAGE_REACTION_ADD" || h.kind == "INTERACTION_CREATE"
+    if !checked { return .Some(true) }
+    if !jtext(h.d, "guild_id").is_empty() {
+        // An unknown server channel may be a thread: its kind decides whether we answer.
+        return if h.kind == "MESSAGE_CREATE" && servitor.store.place_by_discord(mut db, h.place)? is .None { .None } else { .Some(true) }
+    }
+    let user = asker(h)
+    if user == bot.id { return .Some(true) }
+    kept_right(mut db, c, user)?
+}
+
+/// Asks Discord what the thread that hears it needs, for ever.
+pub fn lookup_loop(mut db: bsqlite.Database, c: Config, bot: Bot, lookups: std.sync.Channel<Lookup>, found: std.sync.Channel<Found>) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bsqlite.Error } {
+    while true {
+        match try lookups.recv() {
+            .Ok(x) => {
+                let welcome = if x.user.is_empty() { learn_unknown(mut db, c, bot, x)?; true } else { patiently_admits(mut db, c, bot, x.user)? }
+                let _ = found.send(Found { place: x.place, user: x.user, welcome })
+            }
+            .Err(_) => return,
+        }
+    }
+}
+
+/// When Discord does not answer, the channel is taken for an ordinary one.
+priv fn learn_unknown(mut db: bsqlite.Database, c: Config, bot: Bot, x: Lookup) needs { http.Client, std.sys.Fs } fails { bsqlite.Error } {
+    let ch = try_ask(c, bot.token, .Get, "/channels/${x.place}")
+    if jhas(ch, "id") { let _ = learn_channel(mut db, ch, x.guild, bot.id)? }
+}
+
+/// Like `admits`, but a new person is not taken for a stranger as soon as Discord is slow or down.
+priv fn patiently_admits(mut db: bsqlite.Database, c: Config, bot: Bot, user: str) -> bool needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bsqlite.Error } {
+    let began = wall()
+    let pause: i64 = 2
+    loop {
+        match admitted(mut db, c, bot, user, 1)? { .Some(x) => return x, .None => {} }
+        if wall() - began > PATIENCE { log("discord: impossible de savoir si quelqu'un est membre, son message privé est perdu"); return false }
+        std.sys.Clock.sleep(std.time.seconds(pause))
+        pause *= 2
+    }
+}
