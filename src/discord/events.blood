@@ -15,24 +15,28 @@ pub fn kept_right(mut db: bsqlite.Database, c: Config, user: str) -> Option<bool
     if jhas(kept, "at") && age < (if jbool(kept, "ok") { 86400 } else { 600 }) { .Some(jbool(kept, "ok")) } else { .None }
 }
 
-/// Like `admits`. `.None` when Discord may say it later and nothing here does.
+/// Like `admits`. `.None` when Discord may say it later and nothing here does. When Discord limits us, `membres_apres`
+/// keeps the date before which it must not be asked again.
 pub fn admitted(mut db: bsqlite.Database, c: Config, bot: Bot, user: str) -> Option<bool> needs { http.Client, std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
     match kept_right(mut db, c, user)? { .Some(x) => return .Some(x), .None => {} }
     let guilds = c.guilds.clone()
     let later = false
+    let wait: i64 = 0
     if guilds.is_empty() {
         let mine = try_ask(c, bot.token, .Get, "/users/@me/guilds")
         later = !mine.is_array()
+        wait = int_up(mine, 0)
         for g in jelems(mine) { guilds.push(jtext(g, "id")) }
     }
     let found = false
     let sure = !guilds.is_empty()
     for g in guilds {
         let r = try ask(c, bot.token, .Get, "/guilds/$g/members/$user")
-        match r { .Ok(x) => { if x.ok() { found = true } else if x.status != 404 { sure = false; if x.status == 429 || x.status >= 500 { later = true } } }, .Err(_) => { sure = false; later = true } }
+        match r { .Ok(x) => { if x.ok() { found = true } else if x.status != 404 { sure = false; if x.status == 429 || x.status >= 500 { later = true }; if x.status == 429 { wait = std.num.max(wait, int_up(x.json(), x.retry_after)) } } }, .Err(_) => { sure = false; later = true } }
         if found { break }
     }
     if !found && !sure {
+        if wait > 0 { servitor.store.set_meta(mut db, "membres_apres", "${wall() + wait}")? }
         let member = match servitor.store.person_by_discord(mut db, user)? { .Some(p) => servitor.store.is_member(mut db, p.id)?, .None => false }
         return if member { .Some(true) } else if later { .None } else { .Some(false) }
     }

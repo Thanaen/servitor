@@ -59,9 +59,13 @@ pub fn listen_discord(mut db: bsqlite.Database, c: Config, bot: Bot, lines: Line
     }
     let held: Vec<Held> = []
     let tried = servitor.store.get_meta(mut db, "ws_try")?
-    let cut = (std.num.parse_i64(tried) ?? 0) > s.seq
-    if cut && servitor.store.get_meta(mut db, "ws_cut")? == tried { s.skip = std.num.parse_i64(tried) ?? 0 }
-    servitor.store.set_meta(mut db, "ws_cut", if cut { tried } else { "" })?
+    let last_try = std.num.parse_i64(tried) ?? 0
+    let cut = last_try > s.last || s.open.contains(last_try)
+    let before = servitor.store.get_meta(mut db, "ws_cut")?
+    if cut && before == tried { s.skip = last_try }
+    // An event that waits for Discord was not tried again yet: it keeps its first cut, and a restart is not a second one.
+    if cut && s.skip == 0 { servitor.store.set_meta(mut db, "ws_try", "")? }
+    servitor.store.set_meta(mut db, "ws_cut", if cut { tried } else if (std.num.parse_i64(before) ?? 0) > s.seq { before } else { "" })?
     s.down = wall()
     let pause: u64 = 1
     while true {
@@ -220,6 +224,7 @@ priv fn serve_socket(mut db: bsqlite.Database, c: Config, bot: Bot, lines: Lines
             s.id = jtext(d, "session_id")
             s.url = jtext(d, "resume_gateway_url")
             servitor.store.set_meta(mut db, "ws_id", s.id)?
+            servitor.store.set_meta(mut db, "ws_cut", "")?
             servitor.store.set_meta(mut db, "ws_url", s.url)?
         }
         s.seq = jint(v, "s")
@@ -239,6 +244,8 @@ priv fn serve_socket(mut db: bsqlite.Database, c: Config, bot: Bot, lines: Lines
             for h in held { if h.place == place { first = false } }
             held.push(Held { seq: s.seq, kind: kind.clone(), place: place.clone(), d, heard_ms: if live { wall_ms() } else { 0 } })
             if first { go_on(mut db, c, bot, lines, mut s, mut held, place, .None)? }
+            // It waits, and Discord takes no first answer after three seconds.
+            if kind == "INTERACTION_CREATE" { for h in mut held { if h.seq == s.seq { h.deferred = true; defer_answer(lines.calls, h.d) } } }
         }
         if kind == "READY" || kind == "RESUMED" {
             log("discord: $kind")
@@ -253,7 +260,7 @@ priv fn serve_socket(mut db: bsqlite.Database, c: Config, bot: Bot, lines: Lines
 
 /// `welcome` tells whether its author may use the bot in direct messages.
 priv fn on_event(mut db: bsqlite.Database, c: Config, bot: Bot, lines: Lines, h: Held, welcome: bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bsqlite.Error } {
-    let Held { kind, d, .. } = h
+    let Held { kind, d, deferred, .. } = h
     if kind == "GUILD_CREATE" { learn_guild(mut db, d, bot.id)? }
     if kind == "CHANNEL_CREATE" || kind == "CHANNEL_UPDATE" || kind == "THREAD_CREATE" || kind == "THREAD_UPDATE" { let _ = learn_channel(mut db, d, "", bot.id)? }
     if kind == "MESSAGE_CREATE" && welcome { on_message(mut db, c, bot, lines.calls, d, h.heard_ms)? }
@@ -262,7 +269,7 @@ priv fn on_event(mut db: bsqlite.Database, c: Config, bot: Bot, lines: Lines, h:
     if kind == "MESSAGE_DELETE_BULK" { for id in jitems(d, "ids") { match id.as_str() { .Some(x) => servitor.store.delete_message(mut db, x, wall())?, .None => {} } } }
     if kind == "MESSAGE_REACTION_ADD" && welcome { reacted(mut db, bot.id, d, wall())? }
     if kind == "MESSAGE_REACTION_REMOVE" { servitor.store.delete_reaction(mut db, reaction_key(d))? }
-    if kind == "INTERACTION_CREATE" { on_interaction(mut db, c, bot, lines.calls, d, welcome)? }
+    if kind == "INTERACTION_CREATE" { on_interaction(mut db, c, bot, lines.calls, d, welcome, if deferred { bot.id } else { "" })? }
 }
 
 /// Stores a message whose author the caller has checked, and shows that an order was heard. `heard_ms` is when it came, 0
