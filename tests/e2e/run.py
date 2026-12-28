@@ -12,7 +12,7 @@ class World:
     def __init__(s, bin, claude=HERE, keep=("PATH",)):
         s.bin = os.path.abspath(bin); s.claude = claude; s.keep = keep
         s.dir = tempfile.mkdtemp(prefix="servitor-e2e-"); s.ws = None; s.seq = 0; s.sent = []; s.hits = []; s.commands = None
-        s.next_id = 1000; s.history = {}; s.fail = []; s.identified = 0; s.resumed = 0; s.replies = []; s.procs = []; s.gw = None; s.nonces = {}; s.beats = True; s.pages = {}; s.refused = None; s.forum = []; s.patched = []; s.repo_private = True; s.closed = []; s.locked = set(); s.open = True; s.refuse_reads = None; s.pulse = []; s.reading = 0; s.peak = 0
+        s.next_id = 1000; s.history = {}; s.fail = []; s.identified = 0; s.resumed = 0; s.replies = []; s.procs = []; s.gw = None; s.nonces = {}; s.beats = True; s.pages = {}; s.refused = None; s.forum = []; s.patched = []; s.repo_private = True; s.closed = []; s.locked = set(); s.open = True; s.refuse_reads = None; s.pulse = []; s.reading = 0; s.peak = 0; s.slow = {}; s.replay = []
     async def start(s):
         app = web.Application(client_max_size=50_000_000); app.router.add_route("*", "/{p:.*}", s.http)
         s.runner = web.AppRunner(app); await s.runner.setup(); site = web.TCPSite(s.runner, "127.0.0.1", 0); await site.start()
@@ -95,6 +95,7 @@ mcp.concerts = https://concerts.test/mcp x-api-key:concerts lister
             after = q.query.get("after", "0"); msgs = [x for x in s.history.get(m[1], []) if int(x["id"]) > int(after or 0)]
             return web.json_response(list(reversed(msgs[:int(q.query.get("limit", 50))])))
         if m and q.method == "POST":
+            await asyncio.sleep(s.slow.get(m[1], 0))
             if s.fail: return s.fail.pop(0)()
             files = None
             if q.content_type.startswith("multipart"):
@@ -126,7 +127,10 @@ mcp.concerts = https://concerts.test/mcp x-api-key:concerts lister
                 assert d["d"]["token"] == "jeton-test"; s.identified += 1; s.ws = ws
                 await s.event("READY", {"session_id": "sess", "resume_gateway_url": "wss://gateway.test"})
                 await s.event("GUILD_CREATE", {"id": "g", "channels": [{"id": "c1", "type": 0, "name": "salon"}, {"id": "c2", "type": 0, "name": "autre"}], "threads": []})
-            if d["op"] == 6: s.resumed += 1; s.ws = ws; await s.event("RESUMED", {})
+            if d["op"] == 6:
+                s.resumed += 1; s.ws = ws
+                for x in s.replay: await s.event("MESSAGE_CREATE", x)
+                await s.event("RESUMED", {})
         if s.ws is ws: s.ws = None
         return ws
     async def event(s, t, d): s.seq += 1; await s.ws.send_json({"op": 0, "t": t, "s": s.seq, "d": d})
@@ -805,6 +809,50 @@ async def marque_de_cache_refusee(w):
 async def cache_selon_le_tour(w):
     await w.ask('outil creer_tache {"type":"agent","titre":"q","contenu":"prefixe","quand":"+1h"}'); w.set("update job set next_at = strftime('%s','now')")
     r = json.loads((await w.until(lambda: [x for x in w.sent if '"e":' in x["content"]], "tâche"))[0]["content"]); assert r["e"] == ["FORCE_PROMPT_CACHING_5M"] and r["m"] == [], r
+
+def durations(w):
+    """The dates of the last conversation, turned into durations as the report does."""
+    q = "select taken_ms - heard_ms, ready_ms - taken_ms, said_ms - ready_ms, sent_ms - said_ms, landed_ms - sent_ms, landed_ms - heard_ms, behind, tries, heard_ms > 0, fault, (select sum(ms) from tool_call where turn_id = turn.id) from turn where job_run_id = 0 and person_id <> 0 order by id desc limit 1"
+    return dict(zip(("wait", "start", "model", "send", "discord", "answer", "behind", "tries", "heard", "fault", "tools"), w.sql(q)[0]))
+def near(ms, secs, slack=1.0): return secs * 1000 <= ms < (secs + slack) * 1000
+
+@scenario
+async def durees_connues(w):
+    w.slow["dm1"] = 0.7; await w.ask('demarre 1.5 ;; lent 1 ;; outil shell {"commande":"sleep 1"}'); await w.until(lambda: durations(w)["answer"] > 0, "dates"); d = durations(w)
+    print("     ", d); assert near(d["start"], 1.5) and near(d["model"], 2) and near(d["tools"], 1) and near(d["discord"], 0.7) and d["wait"] < 2300 and d["send"] < 1300 and near(d["answer"], 4.2, 4), d
+    assert abs(d["answer"] - sum(d[k] for k in ("wait", "start", "model", "send", "discord"))) < 5 and (d["behind"], d["tries"], d["fault"]) == (0, 0, ""), d
+    # Deux outils demandés ensemble passent l'un après l'autre : leurs temps s'ajoutent sans se recouvrir.
+    w.slow.clear(); await w.ask('deux_a_la_fois shell {"commande":"sleep 1"}'); d = durations(w); assert near(d["tools"], 2) and d["tools"] <= d["model"], d
+    # Discord refuse d'abord : c'est du temps de Discord, pas le nôtre.
+    w.fail = [lambda: web.json_response({"retry_after": 1.2}, status=429)]; await w.ask("dis encore"); await w.until(lambda: durations(w)["answer"] > 0, "dates"); d = durations(w); assert near(d["discord"], 1.2, 3) and d["send"] < 1300, d
+
+@scenario
+async def attente_connue(w):
+    # Les quatre fils travaillent : le cinquième message attend le premier qui se libère.
+    for i in "2345": await w.say("lent 4 ;; dis fini", who=i)
+    await w.until(lambda: w.sql("select count(*) from turn where state = 'actif'") == [(4,)], "quatre tours"); t = time.time(); left = 4 - (t - w.sql("select min(started) from turn")[0][0])
+    await w.ask("dis enfin"); await w.until(lambda: durations(w)["answer"] > 0, "dates"); d = durations(w); print("     ", d); assert d["wait"] > (left - 1) * 1000 > 1500 and d["wait"] < 7000 and d["behind"] == 0, d
+    # Discord est lent ailleurs : la réponse attend son tour dans la file d'envoi.
+    w.slow["dm2"] = 3; n = len(w.sent); await w.say("dis long", who="2"); await w.until(lambda: w.sql("select 1 from turn where said_ms > 0 and sent_ms = 0"), "réponse en route"); await asyncio.sleep(0.5)
+    await w.ask("dis derrière"); await w.until(lambda: durations(w)["answer"] > 0, "dates"); d = durations(w); print("     ", d); assert 1000 < d["send"] < 3500 and d["discord"] < 500, d
+
+@scenario
+async def ce_qui_ne_mesure_pas_le_bot(w):
+    chan = dict(channel="c1", guild="g"); done = lambda: w.until(lambda: w.sql("select 1 from turn where state = 'fini' and landed_ms > 0 order by id desc limit 1") and not w.sql("select 1 from turn where state = 'actif' union select 1 from message where state in ('attente', 'pris') union select 1 from outbox where state = 'attente'"), "fini", 25)
+    # Zoe parle pendant la réponse à Leo : elle attend cette réponse, pas un fil libre.
+    await w.say(f"<@{ME}> lent 2 ;; dis un", who="2", **chan); await asyncio.sleep(1); await w.say(f"<@{ME}> dis deux", who="3", **chan); await w.until(lambda: [x for x in w.sent if x["content"] == "deux"], "deux"); await done()
+    d = durations(w); assert d["behind"] == 1 and d["answer"] > 1000, d
+    # Un essai raté : la personne attend toujours depuis son message.
+    key = f"servitor-{time.time()}"; await w.say(f"panne_une_fois {key} réparé"); await w.until(lambda: [x for x in w.sent if x["content"] == "réparé"], "réparé"); await done(); d = durations(w)
+    assert (d["behind"], d["tries"], d["heard"], d["fault"]) == (1, 1, 1, "") and w.sql("select fault, state from turn where fault <> ''") == [("panne", "echec")], d
+    # L'abonnement épuisé : cette attente ne dit rien du bot.
+    await w.ask(f"epuise_une_fois {key}q revenu"); w.set("update message set not_before = 0"); await w.until(lambda: [x for x in w.sent if x["content"] == "revenu"], "revenu"); await done(); d = durations(w)
+    assert d["heard"] == 0 and w.sql("select fault from turn where fault = 'quota'"), d
+    # Rejoué par Discord après une coupure, puis retrouvé après une longue absence.
+    w.replay = [w.msg("dis rejoué")]; await w.ws.close(); await w.until(lambda: [x for x in w.sent if x["content"] == "rejoué"], "rejoué"); await done(); d = durations(w); assert d["heard"] == 0 and w.resumed == 1, d
+    gone = w.sql("select value from meta where key like 'hors_ligne:%'"); assert 1 <= int(gone[0][0]) < 20, gone
+    await w.ask("dis présent"); await done(); assert durations(w)["heard"] == 1
+    w.kill(); w.replay = []; w.msg("dis retrouvé"); w.set("delete from meta where key like 'ws_%'"); w.up(); await w.until(lambda: [x for x in w.sent if x["content"] == "retrouvé"], "retrouvé"); await done(); assert durations(w)["heard"] == 0
 
 def real_world(bin, claude="/opt/servitor/claude/current"):
     """The same world with the real model. Root, on a machine with servitor installed."""
