@@ -2,7 +2,7 @@ namespace servitor.app
 
 /// A thread of the gateway. When one stops, the whole process must stop too: systemd starts it again, and the
 /// database says where to resume.
-priv fn thread(c: Config, bot: Bot, bells: Bells, name: str, n: u64) needs { std.tasks.Tasks, http.Client, http.HostLookup, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll, std.sys.Stdio } {
+priv fn thread(c: Config, bot: Bot, bells: Bells, calls: std.sync.Channel<Call>, name: str, n: u64) needs { std.tasks.Tasks, http.Client, http.HostLookup, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll, std.sys.Stdio } {
     try {
         let db = servitor.store.join(c.db)?
         defer bsqlite.Database.close(move db)
@@ -10,9 +10,14 @@ priv fn thread(c: Config, bot: Bot, bells: Bells, name: str, n: u64) needs { std
         if name == "horloge" { clock_loop(mut db, c, bot)? }
         if name == "envoi" { send_loop(mut db, c, bot, n, bells.out[n])? }
         if name == "services" { retry_external(mut db, c)? }
-        if name == "discord" { listen_discord(mut db, c, bot, bells.work)? }
+        if name == "discord" { listen_discord(mut db, c, bot, bells.work, calls)? }
     } catch { e => log("base de données : $e") }
     log("le fil « $name » s'est arrêté")
+    assert false
+}
+
+priv fn calls_thread(c: Config, calls: std.sync.Channel<Call>) needs { http.Client } {
+    call_loop(c, calls)
     assert false
 }
 
