@@ -12,10 +12,10 @@ class World:
     def __init__(s, bin, claude=HERE, keep=("PATH",)):
         s.bin = os.path.abspath(bin); s.claude = claude; s.keep = keep
         s.dir = tempfile.mkdtemp(prefix="servitor-e2e-"); s.ws = None; s.seq = 0; s.sent = []; s.hits = []; s.commands = None
-        s.next_id = 1000; s.history = {}; s.fail = []; s.identified = 0; s.resumed = 0; s.replies = []; s.procs = []; s.gw = None; s.nonces = {}; s.beats = True; s.pages = {}; s.refused = None; s.forum = []; s.patched = []; s.repo_private = True; s.closed = []; s.locked = set(); s.open = True
+        s.next_id = 1000; s.history = {}; s.fail = []; s.identified = 0; s.resumed = 0; s.replies = []; s.procs = []; s.gw = None; s.nonces = {}; s.beats = True; s.pages = {}; s.refused = None; s.forum = []; s.patched = []; s.repo_private = True; s.closed = []; s.now = {}; s.most = {}; s.slow = 0; s.locked = set(); s.open = True
     async def start(s):
         app = web.Application(client_max_size=50_000_000); app.router.add_route("*", "/{p:.*}", s.http)
-        s.runner = web.AppRunner(app); await s.runner.setup(); site = web.TCPSite(s.runner, "127.0.0.1", 0); await site.start()
+        s.runner = web.AppRunner(app, handler_cancellation=True); await s.runner.setup(); site = web.TCPSite(s.runner, "127.0.0.1", 0); await site.start()
         s.port = site._server.sockets[0].getsockname()[1]
         os.makedirs(s.dir + "/secrets"); open(s.dir + "/secrets/discord_token", "w").write("jeton-test\n")
         open(s.dir + "/secrets/github_token", "w").write("gh-test\n"); open(s.dir + "/secrets/concerts", "w").write("mcp-secret\n")
@@ -47,6 +47,7 @@ mcp.concerts = https://concerts.test/mcp x-api-key:concerts lister
     async def http(s, q):
         host = q.headers.get("x-upstream", ""); body = await q.read(); p = "/" + q.match_info["p"]
         if host == "gateway.test" or host == "gateway.discord.gg": return await s.socket(q)
+        if b'"tools/call"' in body: await s.busy(json.loads(body)["params"]["name"], s.slow)
         if host == "local" and p == "/mcp": s.hits.append(("local", json.loads(body)["method"], None))
         if host == "concerts.test" or host == "local" and p == "/mcp": return s.mcp(q, body)
         if host == "api.github.com":
@@ -57,7 +58,7 @@ mcp.concerts = https://concerts.test/mcp x-api-key:concerts lister
             s.hits.append((host, p, None)); return web.json_response({"text": "dis bonjour vocal"})
         if host != "discord.com":
             s.hits.append((host, str(q.rel_url), None))
-            r = s.pages.get(host + str(q.rel_url)); return r() if r else web.Response(status=404)
+            r = s.pages.get(host + str(q.rel_url)); r = r() if r else web.Response(status=404); return await r if asyncio.iscoroutine(r) else r
         assert p.startswith("/api/v10"), p
         p = p[8:]
         if not p.startswith("/interactions"): assert q.headers["authorization"] == "Bot jeton-test"
@@ -101,12 +102,21 @@ mcp.concerts = https://concerts.test/mcp x-api-key:concerts lister
             return web.json_response(ret)
         if re.match(r"/channels/[^/]+$", p): return web.json_response({"id": p.split("/")[2], "type": 0, "name": "salon", "permission_overwrites": [{"id": "g", "deny": "1024"}] if p.split("/")[2] in s.locked else []})
         return web.json_response({"message": "inconnu " + p}, status=404)
+    async def busy(s, what, secs):  # how many requests for the same thing are open together
+        s.now[what] = s.now.get(what, 0) + 1; s.most[what] = max(s.most.get(what, 0), s.now[what])
+        try: await asyncio.sleep(secs)
+        finally: s.now[what] -= 1
+    def slow_page(s, url, secs, text="lu"):
+        async def page(): await s.busy(url.split("/")[0], secs); return web.Response(text=f"<p>{text} {url}</p>", content_type="text/html")
+        s.pages[url] = page
+    async def link(s, token):  # the tools of a turn, without the order that `claude` keeps
+        r, wr = await asyncio.open_unix_connection(s.dir + "/tools.sock", limit=1 << 24); wr.write((token + "\n").encode()); return r, wr
     def mcp(s, q, body):
         d = json.loads(body); s.hits.append(("mcp", d["method"], d.get("params"))); assert q.headers["x-api-key"] == "mcp-secret" and "authorization" not in q.headers
         if d["method"] == "initialize": return web.json_response({"jsonrpc": "2.0", "id": d["id"], "result": {"protocolVersion": "2025-06-18", "capabilities": {}}}, headers={"mcp-session-id": "abc"})
         assert q.headers["mcp-session-id"] == "abc"
         if "id" not in d: return web.Response(status=202)
-        r = {"tools": [{"name": "lister", "description": "Liste", "inputSchema": {"type": "object"}}, {"name": "effacer", "description": "Danger"}]} if d["method"] == "tools/list" else {"content": [{"type": "text", "text": "Concert le 3"}]}
+        r = {"tools": [{"name": "lister", "description": "Liste", "inputSchema": {"type": "object"}}, {"name": "effacer", "description": "Danger"}, {"name": "lire_dates", "annotations": {"readOnlyHint": True}}, {"name": "lire_file"}, {"name": "vider", "annotations": {"readOnlyHint": True}}]} if d["method"] == "tools/list" else {"content": [{"type": "text", "text": "Concert le 3"}]}
         return web.Response(text="event: message\ndata: " + json.dumps({"jsonrpc": "2.0", "id": d["id"], "result": r}) + "\n\n", content_type="text/event-stream")
     async def socket(s, q):
         ws = web.WebSocketResponse(); await ws.prepare(q)
@@ -311,6 +321,47 @@ async def service_local(w):
     await w.ask('outil ici__lister {}'); m = (await w.until(lambda: [x for x in w.sent if x.get("components")], "accord"))[0]
     await w.click(m, 1); await w.until(lambda: [h for h in w.hits if h[0] == "local" and h[1] == "tools/call"], "appel local")
     n = len([h for h in w.hits if h[0] == "local"]); await w.ask(f'outil lire_page {{"adresse":"http://127.0.0.1:{w.port}/mcp"}}'); assert len([h for h in w.hits if h[0] == "local"]) == n, w.hits
+
+@scenario
+async def lectures_ensemble(w):
+    w.kill(); open(w.dir + "/conf", "a").write("\napprovals = auto\nmcp.films = https://concerts.test/mcp x-api-key:concerts *\n"); w.up(); await w.until(lambda: w.ws is not None, "retour")
+    read = lambda u: 'lire_page {"url":"https://%s"}' % u; urls = [f"lent.test/{i}" for i in range(8)]
+    for u in urls: w.slow_page(u, 0.6)
+    async def ask(calls): t = time.time(); r = await w.ask(" ".join("https://" + u for u in urls) + " ;; ensemble " + " && ".join(calls)); return r["content"], time.time() - t
+    r, t = await ask(map(read, urls)); assert re.findall(r"lu (lent.test/\d)", r) == urls and t < 3.5 and w.most["lent.test"] == 6, (t, w.most, r)  # 4.8 s one after the other
+    # Ce qui écrit attend les lectures d'avant, et sait qu'elles ont eu lieu.
+    r, t = await ask([read(urls[0]), read(urls[1]), 'memoriser {"texte":"RISQUE"}', 'memoriser {"texte":"fermé lundi"}', read(urls[2])]); assert "Refusé par la vérification" in r and w.sql("select body, source from memory") == [("fermé lundi", "web")], r
+    # Un service : seulement quand le nom et le service disent tous deux « lecture ».
+    w.slow = 0.4; w.set("insert into allowed select id, 'service:films', 1, 1 from place")
+    await ask(["films__lire_dates {}"] * 4 + ["films__lire_file {}"] * 3 + ["films__vider {}"] * 3); assert {k: w.most[k] for k in ("lire_dates", "lire_file", "vider")} == {"lire_dates": 4, "lire_file": 1, "vider": 1}, w.most
+    # Une adresse que personne n'a donnée passe devant le juge, une à la fois.
+    for i in range(3): w.slow_page(f"cache.test/{i}", 0.3)
+    r = await w.ask(hidden("ensemble " + " && ".join(read(f"cache.test/{i}") for i in range(3)))); assert r["content"].count("lu cache.test") == 3 and w.most["cache.test"] == 1, (r, w.most)
+    assert w.sql("select count(*) from tool_call where tool = 'verification' and ok = 1 and args = 'lire_page'") == [(3,)]
+
+@scenario
+async def lien_sans_ordre(w):
+    # `claude` attend de lui-même avant un appel qui écrit. Ici tout part d'un coup : c'est la passerelle qui tient l'ordre.
+    w.kill(); open(w.dir + "/conf", "a").write("\napprovals = auto\n"); w.up(); await w.until(lambda: w.ws is not None, "retour")
+    for u, secs in (("a.test/lent", 1.5), ("a.test/vite", 0), ("b.test/apres", 0), ("c.test/jamais", 60)): w.slow_page(u, secs)
+    await w.ask("dis https://a.test/lent https://a.test/vite https://b.test/apres https://c.test/jamais"); await w.say("lent 30"); tok = (await w.until(lambda: w.sql("select token from turn where state = 'actif'"), "tour"))[0][0]
+    call = lambda i, name, **a: json.dumps({"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {"name": name, "arguments": a}}) + "\n"
+    page = lambda i, u: call(i, "lire_page", url="https://" + u); jamais = lambda k: "".join(page(i, "c.test/jamais") for i in range(k))
+    r, wr = await w.link(tok); hit = lambda: [h for h in w.hits if h[0] == "b.test"]
+    wr.write((page("lent", "a.test/lent") + page("vite", "a.test/vite") + '{"jsonrpc":"2.0","method":"notifications/x"}\n' + call("note", "memoriser", texte="après") + page("apres", "b.test/apres")).encode())
+    got = []
+    for _ in range(4): got.append(json.loads(await asyncio.wait_for(r.readline(), 5))); assert len(got) > 2 or not w.sql("select 1 from memory") and not hit()
+    assert [g["id"] for g in got] == ["vite", "lent", "note", "apres"] and all(x in g["result"]["content"][0]["text"] for g, x in zip(got, ("a.test/vite", "a.test/lent", "noté", "b.test/apres"))), got
+    assert w.sql("select source from memory") == [("web",)] and [t for (t,) in w.sql("select tool from tool_call order by id")] == ["lire_page", "lire_page", "verification", "memoriser", "lire_page"]
+    # Un lien perdu arrête ses lectures : rien ne reste ouvert, et ceux d'après sont servis. Il y a quatre serveurs d'outils.
+    for _ in range(5):
+        x, wx = await w.link(tok); wx.write(jamais(8).encode()); await w.until(lambda: w.now.get("c.test") == 6, "six lectures", 5); wx.close(); await w.until(lambda: w.now["c.test"] == 0, "lectures arrêtées", 3)
+    # Un site muet pris par un tour ne retient ni un autre tour, ni un autre site.
+    wr.write(jamais(6).encode()); await w.until(lambda: w.now["c.test"] == 6, "six lectures", 5); assert "lu a.test/vite" in (await w.ask('https://a.test/vite ;; outil lire_page {"url":"https://a.test/vite"}', who="2"))["content"]
+    await w.say('https://c.test/jamais ;; outil lire_page {"url":"https://c.test/jamais"}', who="2"); await w.until(lambda: w.now["c.test"] == 7, "la première lecture d'un tour passe toujours", 5)
+    # Un tour fini n'a plus de droits, même au milieu d'un groupe.
+    wr.close(); r, wr = await w.link(tok); wr.write(jamais(2).encode()); await w.until(lambda: w.now["c.test"] == 3, "deux lectures", 5)
+    n = len(w.hits); w.set("update turn set state = 'fini' where token = ?", tok); wr.write(page("tard", "b.test/apres").encode()); assert await asyncio.wait_for(r.read(), 5) == b"" and not [h for h in w.hits[n:] if h[0] == "b.test"]; await w.until(lambda: w.now["c.test"] == 1, "lectures arrêtées", 3)
 
 @scenario
 async def signalement(w):

@@ -1,0 +1,71 @@
+namespace servitor.app
+
+priv fn asks(name: str, args: str) -> std.json.Value { jparse("{\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$name\",\"arguments\":$args}}") }
+
+test "only a page and a service that declares it are marked as reads" {
+    let marked: Vec<str> = []
+    for x in own_tools() { if jbool(x.spec, "annotations.readOnlyHint") { marked.push(x.name.clone()) } }
+    assert marked == ["lire_page"]
+    assert declared_read(jparse(r#"{"name":"get_x","annotations":{"readOnlyHint":true}}"#))
+    assert !declared_read(jparse(r#"{"name":"get_x"}"#))
+    assert !declared_read(jparse(r#"{"name":"get_x","annotations":{"readOnlyHint":false}}"#))
+    assert !declared_read(jparse(r#"{"name":"delete_x","annotations":{"readOnlyHint":true}}"#))
+}
+
+test "a call that writes or asks somebody first runs alone" {
+    provide { std.sys.Host } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        servitor.store.prepare(mut db)?
+        let place = servitor.store.upsert_place(mut db, servitor.domain.Place { id: 0, kind: .Dm, discord_id: "d" })?
+        let who = servitor.store.upsert_person(mut db, "2", "Leo", false, 1)?
+        let t = servitor.store.Turn { id: 1, place_id: place, person_id: who, job_run_id: 0, token: "x", state: "actif" }
+        servitor.store.see_url(mut db, place, "a.fr/vu", 1)?
+        servitor.store.set_meta(mut db, "mcp:s", r#"{"at":1,"tools":[{"name":"get_x","annotations":{"readOnlyHint":true}},{"name":"get_y"},{"name":"get_z","annotations":{"readOnlyHint":true}}]}"#)?
+        servitor.store.set_meta(mut db, "mcp:p", r#"{"at":1,"tools":[{"name":"get_x","annotations":{"readOnlyHint":true}}]}"#)?
+        let c = read_config("owner = 1\nmcp.s = https://s.fr/mcp - get_x,get_y\nmcp.p = https://p.fr/mcp - owner *\n").0
+        assert read_from(mut db, c, t, asks("lire_page", r#"{"url":"https://a.fr/vu"}"#))? == "a.fr"
+        assert read_from(mut db, c, t, asks("lire_page", r#"{"url":"https://a.fr/autre"}"#))? == ""
+        assert read_from(mut db, c, t, asks("lire_page", r#"{"url":"http://127.0.0.1/"}"#))? == ""
+        assert read_from(mut db, c, t, asks("s__get_x", "{}"))? == ""
+        servitor.store.allow(mut db, place, "service:s", who, 1)?
+        servitor.store.allow(mut db, place, "service:p", who, 1)?
+        assert read_from(mut db, c, t, asks("s__get_x", "{}"))? == "service:s"
+        for name in ["s__get_y", "s__get_z", "p__get_x", "autre__get_x", "telecharger", "voir_forum", "lire_salon", "shell", "memoriser", "taches"] { assert read_from(mut db, c, t, asks(name, "{}"))? == "" }
+        assert read_from(mut db, c, t, jparse(r#"{"id":1,"method":"tools/list"}"#))? == ""
+    }
+}
+
+test "a site gets six requests at once, and the first read of a turn always passes" {
+    let r = Reads.new()
+    defer Reads.close(move r)
+    for _ in 0..AT_ONCE { assert r.enter("a.fr", false) }
+    assert !r.enter("a.fr", false) && r.enter("b.fr", false) && r.enter("a.fr", true)
+    r.leave("a.fr")
+    assert !r.enter("a.fr", false)
+    r.leave("a.fr")
+    assert r.enter("a.fr", false)
+}
+
+test "a bell ends the wait of a link, and loses no line" {
+    provide { std.sys.Host, Door.Live } {
+        let path = "/tmp/servitor-bell-${std.text.to_hex(std.sys.Random.bytes(6)?)}.sock"
+        let door = Door.open_door(path, 0o600)?
+        defer std.sys.Net.close_quiet(move door)
+        let left = Link.connect(path)?
+        defer Link.close(move left)
+        let right = Link.of(Door.welcome(door)?)?
+        defer Link.close(move right)
+        let bell = right.bell()?
+        defer std.sys.Waker.release(move bell)
+        bell.wake()
+        let began = std.sys.Clock.now()
+        assert right.next(5000)? == .Quiet && std.sys.Clock.now() - began < 1_000_000_000
+        bell.wake()
+        left.send("un")?
+        assert right.next(5000)? == .Line("un")
+        left.send("deux")?
+        let got = right.next(1000)?
+        assert (if got == .Quiet { right.next(1000)? } else { got }) == .Line("deux")
+    }
+}

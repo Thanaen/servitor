@@ -2,13 +2,13 @@ namespace servitor.app
 
 /// Serves the tools to the turns that run, over a Unix socket. The first line is the token of the turn, then MCP.
 /// Several threads call this on the same listener.
-pub fn serve_tools(mut db: bsqlite.Database, c: Config, bot: Bot, door: std.os.Fd) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
+pub fn serve_tools(mut db: bsqlite.Database, c: Config, bot: Bot, reads: Reads, door: std.os.Fd) needs { std.tasks.Tasks, http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
     while true {
         let got = try { let fd = Door.welcome(door)?; Link.of(move fd)? }
         match move got {
             .Ok(l) => {
                 let link = l
-                let end = try serve_one(mut db, c, bot, mut link)
+                let end = try serve_one(mut db, c, bot, reads, mut link)
                 Link.close(move link)
                 end?
             }
@@ -17,13 +17,19 @@ pub fn serve_tools(mut db: bsqlite.Database, c: Config, bot: Bot, door: std.os.F
     }
 }
 
-priv fn serve_one(mut db: bsqlite.Database, c: Config, bot: Bot, mut link: Link) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
+priv fn serve_one(mut db: bsqlite.Database, c: Config, bot: Bot, reads: Reads, mut link: Link) needs { std.tasks.Tasks, http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
     let token = match try { link.next(5000)? } catch { _ => .End } { .Line(s) => s, _ => return }
+    let todo: Vec<str> = []
     loop {
-        let line = match try { link.next(2_100_000)? } catch { _ => .End } { .Line(s) => s, _ => return }
-        let q = jparse(line)
+        if todo.is_empty() { match try { link.next(2_100_000)? } catch { _ => .End } { .Line(s) => todo.push(s), _ => return } }
+        let q = jparse(todo[0])
         // Checked at every request: a finished turn has no rights left.
         let t = match servitor.store.turn_by_token(mut db, token)? { .Some(t) => t, .None => return }
+        if jhas(q, "id") && !read_from(mut db, c, t, q)?.is_empty() {
+            if !read_together(mut db, c, bot, reads, token, mut link, mut todo)? { return }
+            continue
+        }
+        let _ = todo.remove(0) ?? ""
         if !jhas(q, "id") { continue }
         let answer = reply_rpc(mut db, c, bot, t, q)?
         try { link.send(answer)? } catch { _ => return }
@@ -50,9 +56,13 @@ priv fn reply_rpc(mut db: bsqlite.Database, c: Config, bot: Bot, t: servitor.sto
         match out.image { .Some(i) => content.push(jobj([("type", js("image")), ("data", js(i.1)), ("mimeType", js(i.0))])), .None => {} }
         jobj([("content", jlist(content)), ("isError", jb(!out.ok))])
     } else if method == "ping" { jobj([]) } else {
-        return jobj([("jsonrpc", js("2.0")), ("id", id), ("error", jobj([("code", jn(-32601)), ("message", js("méthode inconnue"))]))]).encode()
+        return rpc_error(q, -32601, "méthode inconnue")
     }
     jobj([("jsonrpc", js("2.0")), ("id", id), ("result", result)]).encode()
+}
+
+priv fn rpc_error(q: std.json.Value, code: i64, why: str) -> str {
+    jobj([("jsonrpc", js("2.0")), ("id", match jat(q, "id") { .Some(x) => x.to_owned(), .None => std.json.Value.Null }), ("error", jobj([("code", jn(code)), ("message", js(why))]))]).encode()
 }
 
 pub fn context_of(mut db: bsqlite.Database, t: servitor.store.Turn) -> Option<Ctx> needs { std.sys.Fs } fails { bsqlite.Error } {
