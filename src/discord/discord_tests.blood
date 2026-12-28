@@ -104,6 +104,10 @@ test "a call left when the queue is full keeps nobody waiting" {
         match first { .Ok(x) => { assert x.path == "/interactions/i/t/callback" && x.secs == 3 && jtext(jparse(x.body), "data.content") == "un" }, .Err(_) => {} }
         assert !(calls.try_recv() is .Ok(_))
     }
+    // Discord refuses a first answer sent after three seconds. A reaction has no such limit.
+    let answer = Call { method: .Post, path: "/interactions/i/t/callback", left_ms: 1000 }
+    assert !too_late(answer, 3500) && too_late(answer, 3501)
+    assert !too_late(Call { method: .Put, path: reaction_path("c", "m", "🛑"), left_ms: 1000 }, 9000)
 }
 
 test "a long work shows that an answer comes" {
