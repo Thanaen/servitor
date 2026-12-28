@@ -394,6 +394,11 @@ async def accords_automatiques(w):
         assert word in m["content"] and "propriétaire" in m["content"], m
         assert word != "RISQUE" or "ne ressemble à aucune demande" in m["content"], m
     n = len(w.sent); await w.ask('outil demander_domaine {"domaine":"api.exemple.fr","raison":"essai"}'); await w.asked(n)
+    # Une commande répétée : la demande du propriétaire suffit, une fois relue. Celle d'un autre l'attend.
+    script = 'outil creer_tache {"type":"script","titre":"s","contenu":"%s","rythme":"*/10 * * * *"}'
+    n = len(w.sent); await w.ask(script % "echo ok"); assert w.sql("select payload from job") == [("echo ok",)] and not [x for x in w.sent[n:] if x.get("components")], w.sent[n:]
+    n = len(w.sent); await w.ask(script % "echo RISQUE"); await w.asked(n); assert len(w.sql("select 1 from job")) == 1
+    n = len(w.sent); await w.ask(script % "echo Leo", who="2"); m = await w.asked(n); assert m["channel_id"] == "dm1" and "Vérification" not in m["content"] and len(w.sql("select 1 from job")) == 1, m
     n = len(w.sent); await w.ask(hidden('outil lire_page {"url":"https://site.test/RISQUE"}')); assert not [x for x in w.sent[n:] if x.get("components")] and "Refusé par la vérification" in w.sent[-1]["content"], w.sent[-1]
     w.pages["site.test/salle"] = lambda: web.Response(text="<p>Programme</p>", content_type="text/html")
     await w.ask(hidden('outil lire_page {"url":"https://site.test/salle"}')); assert "Programme" in w.sent[-1]["content"], w.sent[-1]

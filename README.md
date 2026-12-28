@@ -62,7 +62,7 @@ Chacun voit les commandes dans la langue de son Discord, en français ou en angl
 
 **Mises à jour.** Écris `REPO=Thanaen/servitor` dans `/etc/servitor/update.conf`. Pour une copie dans un dépôt privé, mets un jeton GitHub en lecture seule dans `/etc/servitor/update_token` (droits 600). Chaque nuit, la machine vérifie la signature, attend que le bot soit libre, sauvegarde, bascule, puis teste Discord, Claude et les conteneurs. Une version qui échoue est annulée et n'est plus retentée. Il ne dit rien quand tout s'est bien passé. Il te prévient d'un retour en arrière, ou après deux nuits sans pouvoir se mettre à jour.
 
-**Moins de demandes d'accord.** Avec `approvals = auto` dans `/etc/servitor/servitor.conf`, un modèle relit chaque action sensible et accepte celles qui suivent une demande normale. Les autres passent par les boutons, avec la raison. Un modèle peut se tromper : garde `demander` si une erreur coûterait cher.
+**Accords.** Par défaut (`approvals = auto` dans `/etc/servitor/servitor.conf`), un modèle relit chaque action sensible et accepte celles qui sont ordinaires : le bot tient seul ses souvenirs, ses données et ses routines. Les autres passent par les boutons, avec la raison. Un modèle peut se tromper : écris `demander` si une erreur coûterait cher. Une installation faite avant ce choix garde son réglage.
 
 **Alerte externe.** Range l'adresse d'un contrôle de type healthchecks.io avec `sudo servitor-secret alert_url`. Le bot la contacte chaque minute tant que tout va bien ; le silence déclenche l'alerte.
 
