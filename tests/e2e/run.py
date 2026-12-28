@@ -1265,8 +1265,9 @@ async def attente_connue(w):
     for i in "2345": await w.say("lent 4 ;; dis fini", who=i)
     await w.until(lambda: w.sql("select count(*) from turn where state = 'actif'") == [(4,)], "quatre tours"); t = time.time(); left = 4 - (t - w.sql("select min(started) from turn")[0][0])
     await w.ask("dis enfin"); await w.until(lambda: durations(w)["answer"] > 0, "dates"); d = durations(w); print("     ", d); assert d["wait"] > (left - 1) * 1000 > 1500 and d["wait"] < 7000 and d["behind"] == 0, d
-    # Discord est lent ailleurs : la réponse n'attend pas.
-    w.slow["dm2"] = 3; await w.say("dis long", who="2"); await w.until(lambda: w.sql("select 1 from turn where said_ms > 0 and sent_ms = 0"), "réponse en route"); await asyncio.sleep(0.5)
+    # Discord est lent ailleurs : la réponse n'attend pas. Ailleurs : un lieu confié à un autre des quatre fils qui envoient.
+    spot = lambda who: w.sql(f"select id from place where discord_id = 'dm{who}'")[0][0] % 4; far = next(i for i in "2345" if spot(i) != spot("1"))
+    w.slow["dm" + far] = 3; await w.say("dis long", who=far); await w.until(lambda: w.sql("select 1 from turn where said_ms > 0 and sent_ms = 0"), "réponse en route"); await asyncio.sleep(0.5)
     await w.ask("dis à côté"); await w.until(lambda: durations(w)["answer"] > 0, "dates"); d = durations(w); print("     ", d); assert d["send"] < 1000 and d["discord"] < 500, d
     # Dans le même salon, les réponses gardent leur ordre : la seconde attend la première, et ce temps est compté.
     await w.until(lambda: [x for x in w.sent if x["content"] == "long"], "long"); w.slow = {"dm1": 3}; await w.say("dis devant"); await w.until(lambda: w.sql("select 1 from turn where said_ms > 0 and sent_ms = 0"), "réponse en route"); await asyncio.sleep(0.5); w.slow = {}
