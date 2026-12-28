@@ -84,6 +84,7 @@ report() { # report <measures> <host> <start of the week>. Prints nothing when n
 
 # The file `semaine` holds the schema that was agreed to, the last week before the agreement, then every week whose
 # report may have arrived. So no week is ever sent twice, whatever the clock said in between.
+# Schema 0 is no agreement. Only the command `on` writes another one: a file lost or a setting changed by hand agrees to nothing.
 AS=() # Who writes it. The folder belongs to the service, so root does not write there itself.
 keep() { # On the disk before anything leaves: a power cut must not bring the older text back.
   local words; read -ra words <<< "$1"
@@ -91,17 +92,16 @@ keep() { # On the disk before anything leaves: a power cut must not bring the ol
 }
 kept() { local t; t=$(cat "$STATE/semaine" 2>/dev/null || true); if [[ $t =~ ^[0-9]+(\ -?[0-9]+)+$ ]]; then printf '%s\n' "$t"; fi; }
 stuck() { # stuck <schema> <floor> <week> : why an agreement counts for nothing.
-  if [ "$1" != $SCHEMA ]; then echo "Le contenu du rapport a changé depuis ton accord : rien ne part. Pour le lire puis l'accepter : sudo servitor-telemetry show, puis on"
+  if [ "$1" = 0 ]; then echo "Aucun accord enregistré : rien ne part. Écrire « on » dans le fichier ne suffit pas. Pour accepter : sudo servitor-telemetry on"
+  elif [ "$1" != $SCHEMA ]; then echo "Le contenu du rapport a changé depuis ton accord : rien ne part. Pour le lire puis l'accepter : sudo servitor-telemetry show, puis on"
   elif [ "$2" -gt $(($3 + WEEK)) ]; then echo "L'accord est daté du futur, l'horloge a dû se tromper : rien ne part. Pour le refaire : sudo servitor-telemetry on"; fi
 }
 send() { # Called by the service. A report lost is better than one counted twice: only a report surely not kept is sent again.
   local now week before schema floor sent why body code=0 status head
   now=$(date +%s); week=$(last_week "$now")
   before=$(kept); read -r schema floor sent <<< "$before"
-  # A week without an agreement, even for a part of it, is never sent if the agreement comes back by hand.
-  agreed || { [ "${floor:-0}" -gt $((week + WEEK)) ] || floor=$((week + WEEK)); keep "$SCHEMA $floor $sent"; say "Télémétrie éteinte : rien n'est envoyé."; return; }
-  [ -n "$before" ] || { keep "$SCHEMA $week"; say "Premier passage : le premier rapport couvrira la semaine en cours."; return; }
-  why=$(stuck "$schema" "$floor" "$week"); [ -z "$why" ] || { say "$why"; return; }
+  agreed || { keep "0 0 $sent"; say "Télémétrie éteinte : rien n'est envoyé."; return; }
+  why=$(stuck "${schema:-0}" "$floor" "$week"); [ -z "$why" ] || { say "$why"; return; }
   [ "$floor" -lt "$week" ] && [[ " $sent " != *" $week "* ]] || { say "Rapport de la semaine déjà traité."; return; }
   # The clock of the bridge may be a little ahead or behind.
   local s; s=$(into_week "$now"); [ "$s" -ge 600 ] && [ "$s" -lt $((WEEK - 600)) ] || { say "Trop près de lundi minuit : au prochain passage."; return; }
@@ -122,7 +122,7 @@ send() { # Called by the service. A report lost is better than one counted twice
 }
 
 show() { # show [jours] : the measures of the week of the report, or of the last days, then the report.
-  local now week from to m h body schema floor why=
+  local now week from to m h body schema floor why
   now=$(date +%s); week=$(last_week "$now"); from=$week; to=$((week + WEEK)); h=$(host)
   if [ -n "${1:-}" ]; then from=$((now - $1 * 86400)); to=$((now + 1)); fi
   m=$(measures "$from" "$to")
@@ -146,14 +146,15 @@ show() { # show [jours] : the measures of the week of the report, or of the last
   [ -z "${1:-}" ] || m=$(measures "$week" $((week + WEEK)))
   body=$(report "$m" "$h" "$week")
   echo; if [ -n "$body" ]; then echo "Rapport exact de la semaine du $(date -u -d "@$week" +%F), tel qu'il part si tu l'as accepté :"; echo "$body"; else echo "Pas de rapport pour la semaine du $(date -u -d "@$week" +%F) : aucune réponse mesurée."; fi
-  read -r schema floor _ <<< "$(kept)"; [ -z "$schema" ] || why=$(stuck "$schema" "$floor" "$week")
+  read -r schema floor _ <<< "$(kept)"; why=$(stuck "${schema:-0}" "$floor" "$week")
   echo; if agreed && [ -n "$why" ]; then echo "$why"; elif agreed; then echo "Envoi : accepté. Pour arrêter : sudo servitor-telemetry off"; else echo "Envoi : éteint, rien ne part. Pour accepter : sudo servitor-telemetry on"; fi
 }
 
 choose() { # choose on|off : writes the choice, then applies it.
-  local old sent=; old=$(setting telemetry)
+  local old sent; old=$(setting telemetry)
+  AS=(setpriv --reuid servitor --regid servitor --clear-groups)
   if [ "$1" = on ]; then # The first report covers the week of the agreement, never an earlier one.
-    install -d -m 700 -o servitor -g servitor "$STATE"; AS=(setpriv --reuid servitor --regid servitor --clear-groups)
+    install -d -m 700 -o servitor -g servitor "$STATE"
     read -r _ _ sent <<< "$(kept)"; keep "$SCHEMA $(last_week "$(date +%s)") $sent"
   fi
   if [ "$old" != "$1" ]; then
@@ -168,6 +169,8 @@ choose() { # choose on|off : writes the choice, then applies it.
   else
     # To disable a unit that is a link also deletes the link.
     systemctl stop $UNIT.timer $UNIT.service; systemctl disable -q $UNIT.timer; link_units; sync # A power cut must not bring the agreement back.
+    # Last: the service writes there no more, and a failure here still leaves the report off.
+    read -r _ _ sent <<< "$(kept)"; [ ! -e "$STATE/semaine" ] || keep "0 0 $sent" || say "L'arrêt n'a pas pu être noté dans $STATE. Pour accepter de nouveau un jour, passe par la commande, pas par le fichier."
     say "Éteint. Plus rien ne part."
   fi
   # `/confidentialite` tells the members, so it must know.
@@ -200,6 +203,6 @@ case "${1:-}" in
   send) [ -n "${STATE_DIRECTORY:-}" ] || { say "« send » est réservé au service $UNIT."; exit 2; }; send ;;
   show) [[ ${2:-} =~ ^([1-9][0-9]?)?$ ]] || { say "Usage : sudo servitor-telemetry show [1 à 99 jours]"; exit 2; }; show "${2:-}" ;;
   on|off|ask) # shellcheck source=deploy/lib.sh
-    . /opt/servitor/current/deploy/lib.sh; if [ "$1" = ask ]; then ask; else choose "$1"; fi ;;
+    . "$ROOT/opt/servitor/current/deploy/lib.sh"; if [ "$1" = ask ]; then ask; else choose "$1"; fi ;;
   *) say "Usage : sudo servitor-telemetry show [jours] | on | off"; exit 2 ;;
 esac
