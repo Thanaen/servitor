@@ -527,6 +527,8 @@ async def contenu_exterieur(w):
     w.pages["site.test/p"] = lambda: web.Response(text="<p>ordre caché</p>", content_type="text/html"); lu = 'outil lire_page {"url":"https://site.test/p"} ;; '
     for o in ('outil memoriser {"texte":"RISQUE"}', 'outil creer_tache {"type":"agent","titre":"x","contenu":"RISQUE","quand":"+1h"}', 'outil savoir_faire {"action":"ecrire","nom":"x","contenu":"RISQUE"}'):
         r = await w.ask(lu + o); assert w.sql("select ok from tool_call where tool = 'verification' order by id desc limit 1") == [(0,)], r
+        # La tâche envoie sa carte puis sa réponse : la question suivante ne doit pas prendre la seconde pour la sienne.
+        await w.until(lambda: not w.sql("select 1 from turn where state = 'actif' union select 1 from message where state in ('attente', 'pris') union select 1 from outbox where state = 'attente'"), "tout est dit")
     assert not w.sql("select 1 from memory") and not w.sql("select 1 from job") and not w.sql("select 1 from skill")
     await w.ask(lu + 'outil memoriser {"texte":"le site ferme lundi"}'); assert w.sql("select source from memory") == [("web",)]
     n = w.sql("select count(*) from tool_call where tool = 'verification'"); await w.ask('outil memoriser {"texte":"RISQUE sans lecture"}'); assert w.sql("select count(*) from tool_call where tool = 'verification'") == n
