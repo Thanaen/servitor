@@ -53,7 +53,7 @@ priv fn read_from(mut db: bsqlite.Database, c: Config, t: servitor.store.Turn, q
         if s.name != servitor.domain.cut(name, 0, cut_at) { continue }
         if !permits(s, tool_name) || s.owner_only && !is_owner(c, x.person) { return "" }
         if !c.auto_consent && !servitor.store.is_allowed(mut db, t.place_id, "service:${s.name}")? { return "" }
-        for spec in kept_tools(mut db, s)? { if jtext(spec, "name") == tool_name { return if declared_read(spec) { "service:${s.name}" } else { "" } } }
+        for spec in jitems(jparse(servitor.store.get_meta(mut db, "mcp:${s.name}")?), "tools") { if jtext(spec, "name") == tool_name { return if declared_read(spec) { "service:${s.name}" } else { "" } } }
         return ""
     }
     ""

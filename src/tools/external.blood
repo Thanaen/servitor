@@ -44,9 +44,6 @@ priv fn permits(s: McpServer, tool_name: str) -> bool { s.tools.contains("*") ||
 /// Tools that only read, by the names the services of the owner give them.
 pub fn only_reads(tool_name: str) -> bool { tool_name.starts_with("list_") || tool_name.starts_with("get_") || tool_name.starts_with("lire_") }
 
-/// Tools a server had in its last list, whole.
-priv fn kept_tools(mut db: bsqlite.Database, s: McpServer) -> Vec<std.json.Value> needs { std.sys.Fs } fails { bsqlite.Error } { jitems(jparse(servitor.store.get_meta(mut db, "mcp:${s.name}")?), "tools") }
-
 /// Tools of the external servers, limited to those the owner listed, and kept for one hour.
 pub fn external_tools(mut db: bsqlite.Database, c: Config) -> Vec<std.json.Value> needs { http.Client, std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
     let out: Vec<std.json.Value> = []
