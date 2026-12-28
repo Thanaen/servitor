@@ -107,7 +107,7 @@ priv fn done_upto(s: Session) -> i64 {
     n
 }
 
-/// Marks an event as finished. Written after the event is stored: a crash in between replays it, and storing twice is
+/// Marks an event as finished. Written with the event or after it: a crash in between replays it, and storing twice is
 /// harmless. A crash between the two values only replays more events, which are then known as finished.
 priv fn finish(mut db: bsqlite.Database, mut s: Session, seq: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
     let open: Vec<i64> = []
@@ -134,7 +134,19 @@ priv fn go_on(mut db: bsqlite.Database, c: Config, bot: Bot, lines: Lines, mut s
         match (if answer is .None { known(mut db, c, bot, held[i])? } else { answer }) {
             .Some(welcome) => match try held.remove(i) {
                 .Ok(h) => {
+                    // Apart from the rest: it must still be there when the event stops the process.
                     servitor.store.set_meta(mut db, "ws_try", "${h.seq}")?
+                    if h.kind == "MESSAGE_CREATE" {
+                        // Read before, since a busy place may take long.
+                        let talk = match servitor.store.place_by_discord(mut db, h.place)? { .Some(p) => servitor.store.in_talk(mut db, p.id, jtext(h.d, "author.id"), wall())?, .None => false }
+                        // One write to the disk for all of it: the bot hears nobody meanwhile. Nothing in here may wait
+                        // or read much, since no other thread can write until it ends.
+                        db.transaction_immediate { mut d =>
+                            on_event(mut d, c, bot, lines, h, welcome, .Some(talk))?
+                            finish(mut d, mut s, h.seq)?
+                        }?
+                        continue
+                    }
                     on_event(mut db, c, bot, lines, h, welcome)?
                     finish(mut db, mut s, h.seq)?
                 }
@@ -261,11 +273,11 @@ priv fn serve_socket(mut db: bsqlite.Database, c: Config, bot: Bot, lines: Lines
 }
 
 /// `welcome` tells whether its author may use the bot in direct messages.
-priv fn on_event(mut db: bsqlite.Database, c: Config, bot: Bot, lines: Lines, h: Held, welcome: bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bsqlite.Error } {
+priv fn on_event(mut db: bsqlite.Database, c: Config, bot: Bot, lines: Lines, h: Held, welcome: bool, talk: Option<bool> = .None) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bsqlite.Error } {
     let Held { kind, d, deferred, .. } = h
     if kind == "GUILD_CREATE" { learn_guild(mut db, d, bot.id)? }
     if kind == "CHANNEL_CREATE" || kind == "CHANNEL_UPDATE" || kind == "THREAD_CREATE" || kind == "THREAD_UPDATE" { let _ = learn_channel(mut db, d, "", bot.id)? }
-    if kind == "MESSAGE_CREATE" && welcome { on_message(mut db, c, bot, lines.calls, d, h.heard_ms)? }
+    if kind == "MESSAGE_CREATE" && welcome { on_message(mut db, c, bot, lines.calls, d, h.heard_ms, talk)? }
     if kind == "MESSAGE_UPDATE" && jhas(d, "content") { servitor.store.edit_message(mut db, jtext(d, "id"), std.text.trim("${readable(jtext(d, "content"), d, bot.id, c.name)}${forwarded(d)}"))? }
     if kind == "MESSAGE_DELETE" { servitor.store.delete_message(mut db, jtext(d, "id"), wall())? }
     if kind == "MESSAGE_DELETE_BULK" { for id in jitems(d, "ids") { match id.as_str() { .Some(x) => servitor.store.delete_message(mut db, x, wall())?, .None => {} } } }
@@ -276,8 +288,8 @@ priv fn on_event(mut db: bsqlite.Database, c: Config, bot: Bot, lines: Lines, h:
 
 /// Stores a message whose author the caller has checked, and shows that an order was heard. `heard_ms` is when it came, 0
 /// for a message read after an absence.
-priv fn on_message(mut db: bsqlite.Database, c: Config, bot: Bot, calls: std.sync.Channel<Call>, d: std.json.Value, heard_ms: i64) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bsqlite.Error } {
-    match hear(mut db, c, bot.id, d, wall(), heard_ms)? {
+priv fn on_message(mut db: bsqlite.Database, c: Config, bot: Bot, calls: std.sync.Channel<Call>, d: std.json.Value, heard_ms: i64, talk: Option<bool> = .None) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bsqlite.Error } {
+    match hear(mut db, c, bot.id, d, wall(), heard_ms, talk)? {
         .Stop(_) => { leave(calls, Call { token: bot.token.clone(), method: .Put, path: reaction_path(jtext(d, "channel_id"), jtext(d, "id"), "🛑") }) }
         .Hush(_) => { leave(calls, Call { token: bot.token.clone(), method: .Put, path: reaction_path(jtext(d, "channel_id"), jtext(d, "id"), "🤫") }) }
         _ => {}

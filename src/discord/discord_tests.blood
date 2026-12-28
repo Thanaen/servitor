@@ -105,3 +105,32 @@ test "a call left when the queue is full keeps nobody waiting" {
         assert !(calls.try_recv() is .Ok(_))
     }
 }
+
+test "a message is saved with its links and its number, or not at all" {
+    provide { std.sys.Host } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        servitor.store.prepare(mut db)?
+        let c = Config { owner: "1", name: "Moka" }
+        let bot = Bot { id: ME, name: "Moka", token: "" }
+        let lines = Lines.new()
+        defer Lines.release(move lines)
+        learn_guild(mut db, jparse(r#"{"id":"g","channels":[{"id":"c1","type":0,"name":"salon"}]}"#), ME)?
+        // Event 4 still waits in another place, so a restart must begin again there.
+        let s = Session { id: "s", last: 5, open: [4, 5] }
+        let held: Vec<Held> = [Held { seq: 5, kind: "MESSAGE_CREATE", place: "c1", d: said("1", "c1", "g", "lis https://a.fr/1"), heard_ms: 0 }]
+        go_on(mut db, c, bot, lines, mut s, mut held, "c1", .None)?
+        assert servitor.store.message_by_discord(mut db, "1")? is .Some(_)
+        assert servitor.store.get_meta(mut db, "ws_seq")? == "3" && servitor.store.get_meta(mut db, "ws_held")? == "s 5 4"
+        let c1 = (servitor.store.place_by_discord(mut db, "c1")? ?? servitor.domain.Place { id: 0, kind: .Channel, discord_id: "" }).id
+        assert servitor.store.has_seen_url(mut db, c1, "a.fr/1")?
+        // Without its number, Discord sends the message again: nothing of it may be there.
+        let _ = db.exec("CREATE TRIGGER full BEFORE UPDATE ON meta WHEN NEW.key = 'ws_seq' BEGIN SELECT RAISE(ABORT, 'full'); END")?
+        s.last = 6
+        s.open = [6]
+        held.push(Held { seq: 6, kind: "MESSAGE_CREATE", place: "c1", d: said("2", "c1", "g", "et https://a.fr/2"), heard_ms: 0 })
+        assert (try go_on(mut db, c, bot, lines, mut s, mut held, "c1", .None)).is_err()
+        assert servitor.store.message_by_discord(mut db, "2")? is .None && !servitor.store.has_seen_url(mut db, c1, "a.fr/2")?
+        assert servitor.store.get_meta(mut db, "ws_seq")? == "3"
+    }
+}

@@ -132,8 +132,9 @@ pub enum Heard {
     Hush(i64)
 }
 
-/// Stores a message and decides, without any model, whether the bot answers.
-pub fn hear(mut db: bsqlite.Database, c: Config, me: str, d: std.json.Value, now: i64, heard_ms: i64 = 0) -> Heard needs { std.sys.Fs } fails { bsqlite.Error } {
+/// Stores a message and decides, without any model, whether the bot answers. `talk` is what `in_talk` says, when the
+/// caller already asked.
+pub fn hear(mut db: bsqlite.Database, c: Config, me: str, d: std.json.Value, now: i64, heard_ms: i64 = 0, talk: Option<bool> = .None) -> Heard needs { std.sys.Fs } fails { bsqlite.Error } {
     let t = jint(d, "type")
     if t != 0 && t != 19 { return .Nothing }
     let author = jtext(d, "author.id")
@@ -162,7 +163,7 @@ pub fn hear(mut db: bsqlite.Database, c: Config, me: str, d: std.json.Value, now
         thread_is_mine: p.mine,
         muted: p.muted_until > now && !direct,
         free_mode: p.free_mode,
-        in_talk: servitor.store.in_talk(mut db, p.id, author, now)?,
+        in_talk: match talk { .Some(x) => x, .None => servitor.store.in_talk(mut db, p.id, author, now)? },
         named: servitor.domain.named_in(raw, c.name),
     })
     if choice == .Ignore { return .Nothing }
