@@ -119,10 +119,13 @@ priv const TALKING: str = "SELECT place_id FROM turn WHERE state IN ('actif', 's
 /// Places where an accepted action has not run yet. It runs before the next answer, which then tells everything at once.
 priv const GRANTED: str = "SELECT place_id FROM approval WHERE state = 'accorde'"
 
+/// Places where a command is being shown. It is answered before what was said after it.
+priv const SHOWN_SOON: str = "SELECT place_id FROM message WHERE state = '$SHOWING'"
+
 /// Gives one piece of work, once. A place never has two conversations at a time, nor two automations.
 pub fn take_work(mut db: bsqlite.Database, o: Offer) -> Option<Work> needs { std.sys.Fs } fails { bsqlite.Error } {
     db.transaction_immediate { mut d =>
-        let m = d.query_params("SELECT place_id FROM message WHERE state = '$WAITING' AND not_before <= ? AND place_id NOT IN ($TALKING) AND place_id NOT IN ($GRANTED) GROUP BY place_id ORDER BY min(id) LIMIT 1", [num(o.now)])?
+        let m = d.query_params("SELECT place_id FROM message WHERE state = '$WAITING' AND not_before <= ? AND place_id NOT IN ($TALKING) AND place_id NOT IN ($GRANTED) AND place_id NOT IN ($SHOWN_SOON) GROUP BY place_id ORDER BY min(id) LIMIT 1", [num(o.now)])?
         if !m.is_empty() {
             let place_id = int_at(m, 0, 0)
             // A turn has the rights of one person, so it answers one person: the first who called, or the last
@@ -184,14 +187,6 @@ pub fn weak_tools(mut db: bsqlite.Database, since: i64) -> Vec<(str, i64, i64, s
 
 pub fn log_call(mut db: bsqlite.Database, turn_id: i64, tool: str, args: str, ok: bool, result: str, at: i64, ms: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
     let _ = db.exec_params("INSERT INTO tool_call(turn_id, tool, args, ok, result, at, ms) VALUES(?, ?, ?, ?, ?, ?, ?)", [num(turn_id), txt(tool), txt(servitor.domain.clip(args, 2000)), flag(ok), txt(servitor.domain.clip(result, 2000)), num(at), num(ms)])?
-}
-
-/// The number of the last call, to know later which ones came after now.
-pub fn last_call(mut db: bsqlite.Database) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } { int_at(db.query("SELECT max(id) FROM tool_call")?, 0, 0) }
-
-/// Whether a tool succeeded during a turn, after the call `since`. Tells an explicit silence from a failure.
-pub fn called(mut db: bsqlite.Database, turn_id: i64, tool: str, since: i64) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
-    !db.query_params("SELECT 1 FROM tool_call WHERE turn_id = ? AND tool = ? AND ok = 1 AND id > ? LIMIT 1", [num(turn_id), txt(tool), num(since)])?.is_empty()
 }
 
 /// Names of the tools a turn called, with success or not.
@@ -397,6 +392,7 @@ pub struct Skill {
     pub name: str
     pub about: str
     pub body: str
+    pub updated: i64 = 0
 }
 
 pub fn save_skill(mut db: bsqlite.Database, s: Skill, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
@@ -405,10 +401,10 @@ pub fn save_skill(mut db: bsqlite.Database, s: Skill, now: i64) needs { std.sys.
 
 /// Procedures of a place, then those of its channel for a thread, then the shared ones it does not replace. Bodies are included.
 pub fn skills(mut db: bsqlite.Database, place_id: i64) -> Vec<Skill> needs { std.sys.Fs } fails { bsqlite.Error } {
-    let r = db.query_params("SELECT place_id, name, about, body FROM skill WHERE place_id = ?1 OR place_id = 0 OR place_id = (SELECT parent_id FROM place WHERE id = ?1) ORDER BY place_id = ?1 DESC, place_id = 0, name", [num(place_id)])?
+    let r = db.query_params("SELECT place_id, name, about, body, updated FROM skill WHERE place_id = ?1 OR place_id = 0 OR place_id = (SELECT parent_id FROM place WHERE id = ?1) ORDER BY place_id = ?1 DESC, place_id = 0, name", [num(place_id)])?
     let out: Vec<Skill> = []
     for i in 0..r.len() {
-        let s = Skill { place_id: int_at(r, i, 0), name: text_at(r, i, 1), about: text_at(r, i, 2), body: text_at(r, i, 3) }
+        let s = Skill { place_id: int_at(r, i, 0), name: text_at(r, i, 1), about: text_at(r, i, 2), body: text_at(r, i, 3), updated: int_at(r, i, 4) }
         let hidden = false
         for o in out { if o.name == s.name { hidden = true } }
         if !hidden { out.push(s) }
@@ -418,6 +414,14 @@ pub fn skills(mut db: bsqlite.Database, place_id: i64) -> Vec<Skill> needs { std
 
 pub fn delete_skill(mut db: bsqlite.Database, place_id: i64, name: str) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
     db.exec_params("DELETE FROM skill WHERE place_id = ? AND name = ?", [num(place_id), txt(name)])? > 0
+}
+
+/// The arguments of the calls about procedures that worked in a place since a date.
+pub fn skill_calls(mut db: bsqlite.Database, place_id: i64, since: i64) -> Vec<str> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let r = db.query_params("SELECT c.args FROM tool_call c JOIN turn t ON t.id = c.turn_id WHERE t.place_id = ? AND c.tool = 'savoir_faire' AND c.ok = 1 AND c.at > ?", [num(place_id), num(since)])?
+    let out: Vec<str> = []
+    for i in 0..r.len() { out.push(text_at(r, i, 0)) }
+    out
 }
 
 /// Keeps the last reading of a subscription window, in percent.

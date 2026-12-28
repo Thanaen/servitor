@@ -192,8 +192,8 @@ priv fn on_message(mut db: bsqlite.Database, c: Config, bot: Bot, calls: std.syn
         if jhas(ch, "id") { let _ = learn_channel(mut db, ch, jtext(d, "guild_id"), bot.id)? }
     }
     match hear(mut db, c, bot.id, d, wall(), heard_ms)? {
-        .Stop(_) => { leave(calls, Call { token: bot.token.clone(), method: .Put, path: reaction_path(jtext(d, "channel_id"), jtext(d, "id"), "🛑") }) }
-        .Hush(_) => { leave(calls, Call { token: bot.token.clone(), method: .Put, path: reaction_path(jtext(d, "channel_id"), jtext(d, "id"), "🤫") }) }
+        .Stop(_) => { let _ = leave(calls, Call { token: bot.token.clone(), method: .Put, path: reaction_path(jtext(d, "channel_id"), jtext(d, "id"), "🛑") }) }
+        .Hush(_) => { let _ = leave(calls, Call { token: bot.token.clone(), method: .Put, path: reaction_path(jtext(d, "channel_id"), jtext(d, "id"), "🤫") }) }
         _ => {}
     }
 }

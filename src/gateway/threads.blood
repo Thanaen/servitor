@@ -15,8 +15,8 @@ priv fn thread(c: Config, bot: Bot, calls: std.sync.Channel<Call>, name: str, n:
     assert false
 }
 
-priv fn calls_thread(c: Config, calls: std.sync.Channel<Call>) needs { http.Client } {
-    call_loop(c, calls)
+priv fn calls_thread(c: Config, calls: std.sync.Channel<Call>) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    try { call_loop(c, calls)? } catch { e => log("base de données : $e") }
     assert false
 }
 
