@@ -89,8 +89,8 @@ priv fn schema_v6() -> Vec<str> {
 }
 
 /// Opens the database, creating or upgrading it.
-pub fn open(path: str) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.Error } {
-    let db = bsqlite.Database.open_rw(path)?
+pub fn open(path: str) -> bsqlite.Database needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    let db = connect(path, false)?
     errdefer bsqlite.Database.close(move db)
     prepare(mut db)?
     db
