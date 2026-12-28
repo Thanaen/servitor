@@ -2,7 +2,7 @@
 # servitor-telemetry show [jours] | on | off : le rapport technique de la semaine. Rien ne part sans « on ».
 # Détails : https://servitor.thanaen.dev/telemetrie
 set -euo pipefail
-CONF=${SERVITOR_CONF:-/etc/servitor/servitor.conf}; STATE=${STATE_DIRECTORY:-/var/lib/servitor-telemetry}; TO=telemetry.thanaen.dev
+CONF=${SERVITOR_CONF:-/etc/servitor/servitor.conf}; STATE=${STATE_DIRECTORY:-/var/lib/servitor-telemetry}; ROOT=${SERVITOR_ROOT:-}; TO=telemetry.thanaen.dev
 WEEK=604800; UNIT=servitor-telemetry
 say() { printf '%s\n' "$*" >&2; }
 # Like the bot: the last line wins, and only « on » is a yes.
@@ -54,13 +54,14 @@ SQL
 }
 
 host() { # Peak memory and mean CPU of the gateway since it started. Nothing in its first hour: that says nothing yet.
-  local pid stat up hz age
-  { read -r pid < /sys/fs/cgroup/system.slice/servitor-gateway.service/cgroup.procs && read -r stat < "/proc/$pid/stat" && read -r up _ < /proc/uptime; } 2>/dev/null || { echo '{}'; return; }
+  local pid stat up hz age exe
+  { read -r pid < "$ROOT/sys/fs/cgroup/system.slice/servitor-gateway.service/cgroup.procs" && read -r stat < "$ROOT/proc/$pid/stat" && read -r up _ < "$ROOT/proc/uptime" && exe=$(readlink "$ROOT/proc/$pid/exe"); } 2>/dev/null || { echo '{}'; return; }
   # After the name of the program, which may hold spaces: 12 and 13 are its CPU time, 20 its start.
   # shellcheck disable=SC2086
   set -- ${stat##*) }; hz=$(getconf CLK_TCK); age=$(( ${up%.*} - ${20} / hz ))
   [ $age -ge 3600 ] || { echo '{}'; return; }
-  jq -n --argjson kb "$(awk '/^VmHWM:/ { print $2 }' "/proc/$pid/status")" --argjson cpu $(( ${12} + ${13} )) --argjson all $(( age * hz )) '{ memory_mb: ($kb / 1024), cpu_pct: (100 * $cpu / $all) }'
+  # Each version is installed in a folder of its name.
+  jq -n --arg version "$(basename "$(dirname "$exe")")" --argjson kb "$(awk '/^VmHWM:/ { print $2 }' "$ROOT/proc/$pid/status")" --argjson cpu $(( ${12} + ${13} )) --argjson all $(( age * hz )) '{ version: $version, memory_mb: ($kb / 1024), cpu_pct: (100 * $cpu / $all) }'
 }
 
 # The report: `show` prints the very text that the service sends. Every value is one of those lists, or it is left out.
@@ -75,7 +76,7 @@ report() { # report <measures> <host> <start of the week>. Prints nothing when n
     select(($m.version // "") | test("\\A(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,4})\\z"))
     | { schema: 1, week: $week, version: $m.version, messages: (if $m.last < 10000 then "<10k" elif $m.last < 100000 then "10k-100k" else ">=100k" end),
         ms: part("ms"; up($ms)), pct: part("pct"; near($pct)), tokens: part("tokens"; up($tokens)),
-        host: (($h | if has("memory_mb") then { memory_mb: (.memory_mb | up([32, 64, 96, 128, 192, 256, 384, 512, 768, 1024, 2048, 4096])), cpu_pct: (.cpu_pct | near($pct)) } else {} end)
+        host: (($h | if .version == $m.version then { memory_mb: (.memory_mb | up([32, 64, 96, 128, 192, 256, 384, 512, 768, 1024, 2048, 4096])), cpu_pct: (.cpu_pct | near($pct)) } else {} end)
           + { offline_min: ($m.offline / 60 | up([0, 1, 5, 15, 60, 240, 1440, 10080])) }) }'
 }
 
@@ -126,7 +127,7 @@ show() { # show [jours] : the measures of the week of the report, or of the last
         | to_entries[] | . as $e | get($e.key)
         | "  " + ($e.value | left) + (.v | one + " %" | right) + ("" | right) + (.n | right))
     end,
-    if $h.memory_mb then "  bot, depuis son démarrage : \($h.memory_mb | one) Mo au plus, \($h.cpu_pct | one) % du processeur" else "  mémoire et processeur : bot arrêté ou démarré depuis moins de 60 minutes" end,
+    if $h.memory_mb then "  bot en version \($h.version), depuis son démarrage : \($h.memory_mb | one) Mo au plus, \($h.cpu_pct | one) % du processeur" else "  mémoire et processeur : bot arrêté ou démarré depuis moins de 60 minutes" end,
     if $days == "" then "  sans connexion à Discord cette semaine : \($m.offline) s" else empty end'
   [ -z "${1:-}" ] || m=$(measures "$week" $((week + WEEK)))
   body=$(report "$m" "$h" "$week")

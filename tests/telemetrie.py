@@ -71,7 +71,7 @@ class Machine:
     def week(self): return int((self.state / "semaine").read_text())
 
     def run(self, *args, state=True):
-        env = {"PATH": f"{self.dir}/bin:{os.environ['PATH']}", "SERVITOR_CONF": str(self.conf), "LANG": "C.UTF-8"}
+        env = {"PATH": f"{self.dir}/bin:{os.environ['PATH']}", "SERVITOR_CONF": str(self.conf), "LANG": "C.UTF-8", "SERVITOR_ROOT": str(self.dir)}
         if state: env["STATE_DIRECTORY"] = str(self.state)
         return subprocess.run([SCRIPT, *args], env=env, capture_output=True, text=True, timeout=60)
 
@@ -93,6 +93,14 @@ class Machine:
 
     def empty(self):
         for t in ("turn", "tool_call", "message", "outbox", "meta WHERE key LIKE 'hors_ligne:%'"): self.sql.execute(f"DELETE FROM {t}")
+
+    def gateway(self, version="1.4.61", age=7200, cpu=0, kb=1):
+        """What the system would say of a running bot. `cpu` is in seconds, half for the program and half for the system."""
+        unit, proc = self.dir / "sys/fs/cgroup/system.slice/servitor-gateway.service", self.dir / "proc"
+        shutil.rmtree(proc, ignore_errors=True); unit.mkdir(parents=True, exist_ok=True); (proc / "42").mkdir(parents=True)
+        hz = os.sysconf("SC_CLK_TCK"); (unit / "cgroup.procs").write_text("42\n"); (proc / "uptime").write_text(f"{50000 + age}.25 1.00\n")
+        (proc / "42/stat").write_text(f"42 (un nom) S) S 1 42 42 0 -1 0 1 2 3 4 {cpu * hz // 2} {cpu * hz // 2} 7 7 20 0 9 0 {50000 * hz} 1 1\n")
+        (proc / "42/status").write_text(f"Name:\tx\nVmHWM:\t   {kb} kB\nVmRSS:\t 5 kB\n"); (proc / "42/exe").symlink_to(f"/opt/servitor/versions/{version}/servitor")
 
     def report(self):
         self.seen(); got = self.send()
@@ -243,6 +251,21 @@ def arrondis(m):
         assert m.report()["messages"] == shown, last
 
 
+def memoire_et_processeur(m):
+    for _ in range(30): m.turn()
+    for kb, memory in ((1, 32), (32 * 1024, 32), (32 * 1024 + 1, 64), (700 * 1024, 768), (9 * 1024 * 1024, 4096)):
+        m.gateway(kb=kb); assert m.report()["host"]["memory_mb"] == memory, kb
+    for cpu, percent in ((0, 0), (36, 0), (108, 1), (720, 10), (7200, 100), (20000, 100)):
+        m.gateway(cpu=cpu); got = m.report(); check(got); assert got["host"]["cpu_pct"] == percent, cpu
+    m.gateway(age=3599); assert set(m.report()["host"]) == {"offline_min"}, "la première heure ne dit rien"
+    # Updated since the measured week: the memory of the new version is not that of the version in the report.
+    m.gateway(version="1.5.0"); assert set(m.report()["host"]) == {"offline_min"}
+    for _ in range(40): m.turn(version="1.5.0")
+    got = m.report(); assert got["version"] == "1.5.0" and set(got["host"]) == {"offline_min", "memory_mb", "cpu_pct"}
+    out = m.run("show").stdout; assert re.search(r"version 1\.5\.0, depuis son démarrage", out), out
+    shutil.rmtree(m.dir / "proc")
+
+
 def erreurs_et_quota(m):
     for i in range(100):
         kind = "panne" if i < 5 else "coupure" if i < 10 else "quota" if i < 60 else ""
@@ -349,7 +372,7 @@ def montre_les_mesures(m):
 
 def main():
     m, bad = Machine(sys.argv[1]), 0
-    tests = [silence_sans_accord, seulement_le_service_envoie, premiere_fois, chaque_reponse, destinataire_muet, rien_que_les_champs, valeurs_justes, seuils, arrondis, erreurs_et_quota, semaine_calme, version,
+    tests = [silence_sans_accord, seulement_le_service_envoie, premiere_fois, chaque_reponse, destinataire_muet, rien_que_les_champs, valeurs_justes, seuils, arrondis, memoire_et_processeur, erreurs_et_quota, semaine_calme, version,
              autour_de_lundi, par_la_vraie_sortie, base_illisible, montre_les_mesures]
     for t in tests:
         m.empty(); m.set("on"); m.now(MONDAY + 2 * 86400); m.seen(); m.bridge.plan = 204; m.start = len(m.bridge.got)
