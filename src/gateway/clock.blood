@@ -62,7 +62,8 @@ pub fn recover(mut db: bsqlite.Database, now: i64, english: bool) -> i64 needs {
 pub fn clock_loop(mut db: bsqlite.Database, c: Config, bot: Bot) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { bsqlite.Error } {
     let last_day: i64 = 0
     let last_ping: i64 = 0
-    let last_proof = wall()
+    let next_proof: i64 = 0
+    let next_check: i64 = 0
     let last_sign: i64 = 0
     let last_commands = wall()
     let next_reports: i64 = 0
@@ -96,10 +97,25 @@ pub fn clock_loop(mut db: bsqlite.Database, c: Config, bot: Bot) needs { http.Cl
             }
             last_tools = now
         }
-        // A damaged file must stop the bot, as it does at the start: going on could spread the damage.
-        if now - last_proof >= 3600 {
-            last_proof = now
-            match try servitor.store.prove(c.db) { .Ok(_) => {}, .Err(e) => if e is .Busy { log("base de données : pas vérifiée cette heure-ci ($e)") } else { fail e } }
+        // A damaged file must stop the bot, as it does at the start: going on could spread the damage. The proof takes at
+        // most a hundredth of the time, whatever the size of the file: every few seconds for a year of messages.
+        if now >= next_proof {
+            let start = std.sys.Clock.now()
+            match try servitor.store.prove(c.db) {
+                .Ok(_) => next_proof = now + spent(start, 100),
+                .Err(e) => if e is .Busy { log("base de données : pas vérifiée cette fois ($e)"); next_proof = now + 10 } else { fail e },
+            }
+        }
+        // An index that misses a row hides a message or lets it in twice, but the tables are whole: the owner can repair it.
+        if now >= next_check {
+            let start = std.sys.Clock.now()
+            let fault = servitor.store.index_fault(mut db)?
+            next_check = now + spent(start, 1000)
+            if !fault.is_empty() {
+                next_check = now + 86400
+                log("base de données : $fault")
+                tell_owner(mut db, c, bot, pick(c.english, "⚠️ Un index de ma base de données est abîmé : je peux oublier un message ou le traiter deux fois. Sur ma machine : `sudo sqlite3 -cmd '.timeout 20000' ${c.db} REINDEX`.", "⚠️ An index of my database is damaged: I may miss a message or handle it twice. Run this on my machine: `sudo sqlite3 -cmd '.timeout 20000' ${c.db} REINDEX`."))?
+            }
         }
         if now - last_day >= 86400 {
             last_day = now
@@ -109,6 +125,9 @@ pub fn clock_loop(mut db: bsqlite.Database, c: Config, bot: Bot) needs { http.Cl
         std.sys.Clock.sleep(std.time.seconds(2))
     }
 }
+
+/// Seconds to wait so that what began at `start` takes one part of the time in `parts`.
+priv fn spent(start: u64, parts: u64) -> i64 needs { std.sys.Clock } { ((std.sys.Clock.now() - start) * parts / 1_000_000_000).to_i64() }
 
 /// The part of a failure that we wrote ourselves. What follows a colon or a quote may come from a page or a private talk.
 pub fn reason_of(tool_name: str, result: str, english: bool) -> str {
