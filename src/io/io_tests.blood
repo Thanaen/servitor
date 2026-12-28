@@ -19,7 +19,7 @@ test "only a clear yes turns the report on, and the members are then told" {
         let (c, bad) = read_config(no)
         assert !c.telemetry && bad.is_empty() && privacy(c) == PRIVACY
     }
-    for typo in ["telemetry = On\n", "telemetry = oui\n", "telemetry = on # oui\n", "telemtry = on\n"] {
+    for typo in ["telemetry = On\n", "telemetry = oui\n", "telemetry = on # oui\n", "telemtry = on\n", "telemetry = on\ntelemetry = On\n"] {
         let (c, bad) = read_config(typo)
         assert !c.telemetry && bad.len() == 1
     }

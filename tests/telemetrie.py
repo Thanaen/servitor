@@ -262,6 +262,16 @@ def semaine_calme(m):
 def version(m):
     m.turn(version="1.4.60"); m.turn(version="1.5.0"); m.turn(version="1.6.0", at=MONDAY)
     assert m.report()["version"] == "1.5.0"
+    # Two versions in the same week: the numbers are those of the version in the report, and of no other.
+    for slow, fast in ((30, 25), (25, 30)):
+        m.empty()
+        for _ in range(slow): m.turn(version="1.4.60", heard_ms=FROM * 1000, landed_ms=FROM * 1000 + 50000, first_cached=0, tokens_out=90000, tries=1)
+        for _ in range(3): m.turn(version="1.4.60", state="echec", fault="panne")
+        for _ in range(fast): m.turn(version="1.5.0", heard_ms=FROM * 1000, landed_ms=FROM * 1000 + 900)
+        got = m.report(); check(got); old = slow > fast
+        assert got["version"] == ("1.4.60" if old else "1.5.0") and got["ms"]["answer_p50"] == (60000 if old else 1200) and got["pct"]["failed"] == (10 if old else 0) and got["pct"]["retried"] == (100 if old else 0) and got["pct"]["cache_cold"] == (90 if old else 0), got
+    # Automations alone still say which version runs.
+    m.empty(); m.turn(version="1.4.60", job_run_id=2); m.turn(version="1.5.0", job_run_id=2); assert m.report()["version"] == "1.5.0"
     for odd in ("dev", "1.4", "01.4.6", "1.4.06", "1.4.6-rc1", "1.4.6\n", "Camille-Nom", "1234.1.1"):
         m.empty(); m.turn(version=odd); m.seen(); assert m.send() == [], odd
     m.empty(); m.turn(version="0.0.0"); assert m.report()["version"] == "0.0.0"
