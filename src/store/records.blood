@@ -40,8 +40,8 @@ pub fn turn_by_token(mut db: bsqlite.Database, token: str) -> Option<Turn> needs
     turn_of(db.query_params("SELECT id, place_id, person_id, job_run_id, token, state FROM turn WHERE token = ? AND state = 'actif'", [txt(token)])?)
 }
 
-priv fn start_turn(mut db: bsqlite.Database, place_id: i64, person_id: i64, run_id: i64, token: str, model: str, now: i64) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
-    let _ = db.exec_params("INSERT INTO turn(place_id, person_id, job_run_id, token, model, state, started) VALUES(?, ?, ?, ?, ?, 'actif', ?)", [num(place_id), num(person_id), num(run_id), txt(token), txt(model), num(now)])?
+priv fn start_turn(mut db: bsqlite.Database, place_id: i64, person_id: i64, run_id: i64, token: str, model: str, version: str, now: i64) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("INSERT INTO turn(place_id, person_id, job_run_id, token, model, version, state, started) VALUES(?, ?, ?, ?, ?, ?, 'actif', ?)", [num(place_id), num(person_id), num(run_id), txt(token), txt(model), txt(version), num(now)])?
     db.last_insert_rowid()
 }
 
@@ -51,12 +51,26 @@ priv fn start_turn(mut db: bsqlite.Database, place_id: i64, person_id: i64, run_
 pub struct Usage {
     pub tokens_in: i64 = 0
     pub tokens_out: i64 = 0
+    pub tokens_cached: i64 = 0
     pub first_in: i64 = 0
     pub first_cached: i64 = 0
 }
 
-pub fn end_turn(mut db: bsqlite.Database, id: i64, state: str, error: str, now: i64, used: Usage = Usage {}) needs { std.sys.Fs } fails { bsqlite.Error } {
-    let _ = db.exec_params("UPDATE turn SET state = ?, error = ?, tokens_in = ?, tokens_out = ?, first_in = ?, first_cached = ?, ended = ? WHERE id = ?", [txt(state), txt(servitor.domain.clip(error, 500)), num(used.tokens_in), num(used.tokens_out), num(used.first_in), num(used.first_cached), num(now), num(id)])?
+/// The dates of a turn, in milliseconds, and why it failed: `panne`, `deconnecte` or `quota`. A turn cut by a stop of
+/// the program gets `coupure` at the next start.
+@derive(Eq, Show)
+pub struct Trace {
+    pub fault: str = ""
+    /// A worker took it.
+    pub taken_ms: i64 = 0
+    /// Claude was ready to read.
+    pub ready_ms: i64 = 0
+    /// Claude gave its last word.
+    pub said_ms: i64 = 0
+}
+
+pub fn end_turn(mut db: bsqlite.Database, id: i64, state: str, error: str, now: i64, used: Usage = Usage {}, trace: Trace = Trace {}) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("UPDATE turn SET state = ?, error = ?, tokens_in = ?, tokens_out = ?, tokens_cached = ?, first_in = ?, first_cached = ?, fault = ?, taken_ms = ?, ready_ms = ?, said_ms = ?, ended = ? WHERE id = ?", [txt(state), txt(servitor.domain.clip(error, 500)), num(used.tokens_in), num(used.tokens_out), num(used.tokens_cached), num(used.first_in), num(used.first_cached), txt(trace.fault), num(trace.taken_ms), num(trace.ready_ms), num(trace.said_ms), num(now), num(id)])?
 }
 
 /// Share of the first request of conversations that came from the cache, in percent. `.None` when none was measured.
@@ -89,6 +103,8 @@ pub struct Offer {
     pub no_brain: bool = false
     /// The last summary failed: leave them for a while.
     pub no_summary: bool = false
+    /// The version of this program, kept with each turn.
+    pub version: str = ""
     pub now: i64
 }
 
@@ -113,16 +129,19 @@ pub fn take_work(mut db: bsqlite.Database, o: Offer) -> Option<Work> needs { std
             // who spoke when nobody did. The next caller gets the next turn.
             let who = int_at(d.query_params("SELECT person_id FROM message WHERE place_id = ? AND state = '$WAITING' AND not_before <= ? ORDER BY called DESC, CASE called WHEN 1 THEN id ELSE -id END LIMIT 1", [num(place_id), num(o.now)])?, 0, 0)
             let next = int_at(d.query_params("SELECT min(id) FROM message WHERE place_id = ? AND state = '$WAITING' AND called = 1 AND person_id <> ? AND not_before <= ?", [num(place_id), num(who), num(o.now)])?, 0, 0)
-            let t = start_turn(mut d, place_id, who, 0, o.token, o.model, o.now)?
+            let t = start_turn(mut d, place_id, who, 0, o.token, o.model, o.version, o.now)?
             let _ = d.exec_params("UPDATE message SET state = '$TAKEN' WHERE place_id = ?1 AND state = '$WAITING' AND person_id = ?2 AND (?3 = 0 OR id < ?3)", [num(place_id), num(who), num(next)])?
             // What the others said to nobody is context.
             let _ = d.exec_params("UPDATE message SET state = '$SEEN' WHERE place_id = ? AND state = '$WAITING' AND called = 0", [num(place_id)])?
+            // People wait since the first of these messages. One without a date leaves the turn out of the measures.
+            let q = d.query_params("SELECT min(heard_ms), max(behind), max(tries) FROM message WHERE place_id = ? AND state = '$TAKEN'", [num(place_id)])?
+            let _ = d.exec_params("UPDATE turn SET heard_ms = ?, behind = ?, tries = ? WHERE id = ?", [num(int_at(q, 0, 0)), num(int_at(q, 0, 1)), num(int_at(q, 0, 2)), num(t)])?
             return .Some(Work.Talk { place_id, turn: t })
         }
         let a = approvals_of(d.query("SELECT $APPROVAL_COLS FROM approval WHERE state = 'accorde' AND place_id NOT IN ($TALKING) ORDER BY id LIMIT 1")?)
         if a.len() > 0 {
             let _ = d.exec_params("UPDATE approval SET state = 'en_cours' WHERE id = ?", [num(a[0].id)])?
-            let t = start_turn(mut d, a[0].place_id, a[0].person_id, 0, o.token, "", o.now)?
+            let t = start_turn(mut d, a[0].place_id, a[0].person_id, 0, o.token, "", o.version, o.now)?
             return .Some(Work.Granted { approval: a[0].clone(), turn: t })
         }
         if o.talk_only { return .None }
@@ -133,7 +152,7 @@ pub fn take_work(mut db: bsqlite.Database, o: Offer) -> Option<Work> needs { std
             match job(mut d, int_at(r, 0, 1))? {
                 .Some(j) => {
                     let _ = d.exec_params("UPDATE job_run SET state = 'en_cours' WHERE id = ?", [num(run_id)])?
-                    let t = start_turn(mut d, j.place_id, j.person_id, run_id, o.token, o.job_model, o.now)?
+                    let t = start_turn(mut d, j.place_id, j.person_id, run_id, o.token, o.job_model, o.version, o.now)?
                     return .Some(Work.Task { run_id, job: j, turn: t })
                 }
                 .None => {}
@@ -142,7 +161,7 @@ pub fn take_work(mut db: bsqlite.Database, o: Offer) -> Option<Work> needs { std
         if o.short_quota || o.no_brain || o.no_summary { return .None }
         let s = d.query("SELECT m.place_id FROM message m JOIN place p ON p.id = m.place_id WHERE m.id > p.summary_upto AND m.place_id NOT IN ($BUSY) AND m.place_id IN (SELECT b.place_id FROM message b WHERE b.person_id = 0) GROUP BY m.place_id HAVING count(*) > 90 LIMIT 1")?
         if !s.is_empty() {
-            let t = start_turn(mut d, int_at(s, 0, 0), 0, 0, o.token, o.small_model, o.now)?
+            let t = start_turn(mut d, int_at(s, 0, 0), 0, 0, o.token, o.small_model, o.version, o.now)?
             return .Some(Work.Shorten { place_id: int_at(s, 0, 0), turn: t })
         }
         // Once a day per place, an hour after the talk ended.
@@ -150,7 +169,7 @@ pub fn take_work(mut db: bsqlite.Database, o: Offer) -> Option<Work> needs { std
         if v.is_empty() { return .None }
         let place_id = int_at(v, 0, 0)
         set_meta(mut d, "revue:$place_id", "${o.now}")?
-        let t = start_turn(mut d, place_id, 0, 0, o.token, o.small_model, o.now)?
+        let t = start_turn(mut d, place_id, 0, 0, o.token, o.small_model, o.version, o.now)?
         Option.Some(Work.Review { place_id, turn: t })
     }?
 }
@@ -165,14 +184,6 @@ pub fn weak_tools(mut db: bsqlite.Database, since: i64) -> Vec<(str, i64, i64, s
 
 pub fn log_call(mut db: bsqlite.Database, turn_id: i64, tool: str, args: str, ok: bool, result: str, at: i64, ms: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
     let _ = db.exec_params("INSERT INTO tool_call(turn_id, tool, args, ok, result, at, ms) VALUES(?, ?, ?, ?, ?, ?, ?)", [num(turn_id), txt(tool), txt(servitor.domain.clip(args, 2000)), flag(ok), txt(servitor.domain.clip(result, 2000)), num(at), num(ms)])?
-}
-
-/// The number of the last call, to know later which ones came after now.
-pub fn last_call(mut db: bsqlite.Database) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } { int_at(db.query("SELECT max(id) FROM tool_call")?, 0, 0) }
-
-/// Whether a tool succeeded during a turn, after the call `since`. Tells an explicit silence from a failure.
-pub fn called(mut db: bsqlite.Database, turn_id: i64, tool: str, since: i64) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
-    !db.query_params("SELECT 1 FROM tool_call WHERE turn_id = ? AND tool = ? AND ok = 1 AND id > ? LIMIT 1", [num(turn_id), txt(tool), num(since)])?.is_empty()
 }
 
 /// Names of the tools a turn called, with success or not.
@@ -378,6 +389,7 @@ pub struct Skill {
     pub name: str
     pub about: str
     pub body: str
+    pub updated: i64 = 0
 }
 
 pub fn save_skill(mut db: bsqlite.Database, s: Skill, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
@@ -386,10 +398,10 @@ pub fn save_skill(mut db: bsqlite.Database, s: Skill, now: i64) needs { std.sys.
 
 /// Procedures of a place, then those of its channel for a thread, then the shared ones it does not replace. Bodies are included.
 pub fn skills(mut db: bsqlite.Database, place_id: i64) -> Vec<Skill> needs { std.sys.Fs } fails { bsqlite.Error } {
-    let r = db.query_params("SELECT place_id, name, about, body FROM skill WHERE place_id = ?1 OR place_id = 0 OR place_id = (SELECT parent_id FROM place WHERE id = ?1) ORDER BY place_id = ?1 DESC, place_id = 0, name", [num(place_id)])?
+    let r = db.query_params("SELECT place_id, name, about, body, updated FROM skill WHERE place_id = ?1 OR place_id = 0 OR place_id = (SELECT parent_id FROM place WHERE id = ?1) ORDER BY place_id = ?1 DESC, place_id = 0, name", [num(place_id)])?
     let out: Vec<Skill> = []
     for i in 0..r.len() {
-        let s = Skill { place_id: int_at(r, i, 0), name: text_at(r, i, 1), about: text_at(r, i, 2), body: text_at(r, i, 3) }
+        let s = Skill { place_id: int_at(r, i, 0), name: text_at(r, i, 1), about: text_at(r, i, 2), body: text_at(r, i, 3), updated: int_at(r, i, 4) }
         let hidden = false
         for o in out { if o.name == s.name { hidden = true } }
         if !hidden { out.push(s) }
@@ -399,6 +411,14 @@ pub fn skills(mut db: bsqlite.Database, place_id: i64) -> Vec<Skill> needs { std
 
 pub fn delete_skill(mut db: bsqlite.Database, place_id: i64, name: str) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
     db.exec_params("DELETE FROM skill WHERE place_id = ? AND name = ?", [num(place_id), txt(name)])? > 0
+}
+
+/// The arguments of the calls about procedures that worked in a place since a date.
+pub fn skill_calls(mut db: bsqlite.Database, place_id: i64, since: i64) -> Vec<str> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let r = db.query_params("SELECT c.args FROM tool_call c JOIN turn t ON t.id = c.turn_id WHERE t.place_id = ? AND c.tool = 'savoir_faire' AND c.ok = 1 AND c.at > ?", [num(place_id), num(since)])?
+    let out: Vec<str> = []
+    for i in 0..r.len() { out.push(text_at(r, i, 0)) }
+    out
 }
 
 /// Keeps the last reading of a subscription window, in percent.
@@ -423,7 +443,16 @@ pub fn tidy(mut db: bsqlite.Database, now: i64) needs { std.sys.Fs } fails { bsq
     let _ = db.exec_params("DELETE FROM outbox WHERE at < ? AND state <> 'attente'", [num(now - 7 * 86400)])?
     let _ = db.exec_params("DELETE FROM seen_url WHERE at < ?", [num(old)])?
     let _ = db.exec("DELETE FROM meta WHERE key LIKE 'membre:%'")?
+    let _ = db.exec_params("DELETE FROM meta WHERE key LIKE 'hors_ligne:%' AND CAST(substr(key, 12) AS INTEGER) < ?", [num(old / 86400)])?
     let _ = db.exec_params("DELETE FROM approval WHERE created < ? AND state NOT IN ('attente', 'accorde', 'en_cours')", [num(old)])?
+}
+
+/// Adds seconds without a connection to Discord to the week they belong to, named by the day number of its Monday, in UTC.
+pub fn add_offline(mut db: bsqlite.Database, secs: i64, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    if secs <= 0 { return }
+    let day = now / 86400
+    // Day 0, in 1970, was a Thursday.
+    let _ = db.exec_params("INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + excluded.value", [txt("hors_ligne:${day - (day + 3) % 7}"), txt("$secs")])?
 }
 
 /// A granted action cut by a stop may be half done: it is never run again by itself. Returns those actions.
@@ -435,5 +464,5 @@ pub fn fail_granted(mut db: bsqlite.Database) -> Vec<Approval> needs { std.sys.F
 
 /// A turn without place, for checks.
 pub fn probe_turn(mut db: bsqlite.Database, now: i64) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
-    start_turn(mut db, 0, 0, 0, "essai-$now", "", now)?
+    start_turn(mut db, 0, 0, 0, "essai-$now", "", "", now)?
 }
