@@ -152,7 +152,7 @@ pub fn reaction_path(channel: str, message: str, emoji: str) -> str {
 pub fn show_command(calls: std.sync.Channel<Call>, d: std.json.Value, body: str, s: Shown) -> bool needs { std.sys.Stdio } {
     let data = jobj([("content", js(servitor.domain.clip(body, 1900))), ("flags", jn(4)), ("allowed_mentions", jparse(r#"{"parse":[]}"#))])
     // Discord may show it in time and say so later.
-    leave(calls, Call { method: .Post, path: "/interactions/${jtext(d, "id")}/${jtext(d, "token")}/callback?with_response=true", body: jobj([("type", jn(4)), ("data", data)]).encode(), secs: 30, show: .Some(s) })
+    leave(calls, Call { method: .Post, path: "/interactions/${jtext(d, "id")}/${jtext(d, "token")}/callback?with_response=true", body: jobj([("type", jn(4)), ("data", data)]).encode(), secs: 30, show: .Some(s.clone()) })
 }
 
 /// Offers values for the option somebody is typing: each with the text shown for it. Discord takes 25 at most.

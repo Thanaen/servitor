@@ -751,11 +751,14 @@ async def savoir_faire_quand_discord_est_lent(w):
     w.wait = lambda p: 5 if p.startswith("/interactions") else 0; n = len(w.sent); await typed(4, "a"); await typed(2, "b", "du rouge"); after = await w.say(f"<@{ME}> dis après", who="2", **chan); await w.say("stop", who="3")
     await w.until(lambda: w.sql("select 1 from turn where state = 'arrete'"), "arrêt", 4); assert rows() == [("affichage", "r:b")] and w.sql(f"select 1 from message where discord_id = '{after['id']}'"), rows()
     said = await w.until(lambda: (x := [m["content"] for m in w.sent[n:] if m["channel_id"] == "c1"]) and len(x) == 2 and x, "les deux réponses"); assert "« vins ». du rouge" in said[0] and said[1] == "après", said
-    assert rows()[0][1].isdigit() and len(rows()) == 1 and [r["type"] for r in w.replies[-2:]] == [8, 4] and w.replies[-1]["data"]["content"] == "**vins** : du rouge", (rows(), w.replies)
+    assert rows()[0][1].isdigit() and len(rows()) == 1 and sorted(r["type"] for r in w.replies[-2:]) == [4, 8] and [r["data"]["content"] for r in w.replies[-2:] if r["type"] == 4] == ["**vins** : du rouge"], (rows(), w.replies)
+    # Pendant une réponse, ce qui suit la commande ne passe pas devant elle non plus.
+    n = len(w.sent); await w.say(f"<@{ME}> lent 3 ;; dis un", **chan); await w.until(lambda: w.sql("select 1 from turn where state = 'actif'"), "tour"); await asyncio.sleep(1.5); await typed(2, "e", "du blanc"); await w.say(f"<@{ME}> dis deux", **chan)
+    said = await w.until(lambda: (x := [m["content"] for m in w.sent[n:]]) and "deux" in x[-1] and x, "la suite"); assert said == ["un", "deux"] and len(rows()) == 2, (said, rows())
     # Discord ne la prend pas : la personne le lit, et rien n'est demandé au modèle.
-    w.wait = lambda p: 0; w.down = lambda p: p.startswith("/interactions") and w.reached.count(p) == 1; n = len(w.sent); await typed(2, "c"); await w.until(lambda: "pas pris la commande" in w.replies[-1]["data"].get("content", ""), "excuse"); assert w.replies[-1]["data"]["flags"] == 64 and len(rows()) == 1
+    w.wait = lambda p: 0; w.down = lambda p: p.startswith("/interactions") and w.reached.count(p) == 1; n = len(w.sent); await typed(2, "c"); await w.until(lambda: "pas pris la commande" in w.replies[-1]["data"].get("content", ""), "excuse"); assert w.replies[-1]["data"]["flags"] == 64 and len(rows()) == 2
     # Coupé pendant ce temps : la commande est oubliée, et le salon n'attend plus rien.
-    w.wait = lambda p: 20 if p.startswith("/interactions") else 0; w.down = lambda p: False; await typed(2, "d"); await w.until(lambda: len(rows()) == 2, "gardée"); w.kill(); w.up(); await w.until(lambda: w.ws is not None and len(rows()) == 1, "oubliée")
+    w.wait = lambda p: 20 if p.startswith("/interactions") else 0; w.down = lambda p: False; await typed(2, "d"); await w.until(lambda: len(rows()) == 3 and w.sql("select value from meta where key = 'ws_seq'") == [(str(w.seq),)], "gardée"); w.kill(); w.up(); await w.until(lambda: w.ws is not None and len(rows()) == 2, "oubliée")
     assert (await w.ask(f"<@{ME}> dis encore", **chan))["content"] == "encore" and len(w.sent) == n + 1
 
 @scenario
