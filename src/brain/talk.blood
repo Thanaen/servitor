@@ -17,10 +17,12 @@ pub struct Fault { pub kind: FaultKind, pub why: str }
 @derive(Eq, Show)
 pub struct Told {
     pub outcome: Outcome
-    pub tokens_in: i64 = 0
-    pub tokens_out: i64 = 0
+    pub used: servitor.store.Usage = servitor.store.Usage {}
     /// The last tool call before the last correction: an earlier silence no longer counts.
     pub since: i64 = 0
+    /// When Claude was ready to read, and when it gave its last word, in milliseconds.
+    pub ready_ms: i64 = 0
+    pub said_ms: i64 = 0
 }
 
 /// A question for the model.
@@ -31,6 +33,8 @@ pub struct Question {
     pub system: str
     /// Content blocks of the user message: texts and images.
     pub content: Vec<std.json.Value>
+    /// How many of these blocks, from the first, will be the same at the next turn. They are kept in the cache.
+    pub stable: u64 = 0
     pub tools: bool = true
     /// The place served, 0 when the turn is not a conversation: then no new message may correct it.
     pub place_id: i64 = 0
@@ -53,6 +57,9 @@ pub fn stray_tool(init: std.json.Value) -> str from {} {
     }
     ""
 }
+
+/// Whether Claude refused the request because of the cache mark: a later version may set all four itself.
+priv fn mark_refused(o: Outcome) -> bool { match o { .Failed(f) => f.why.contains("cache_control"), _ => false } }
 
 /// Sorts the failures of `claude` by what must be done about them.
 pub fn fault_of(result: str) -> Fault {
@@ -80,6 +87,9 @@ priv fn note_search(mut db: bsqlite.Database, turn: i64, place_id: i64, line: st
     }
 }
 
+/// Everything the model read for a `usage` of the API, which counts apart what went through the cache.
+priv fn read_in(v: std.json.Value, at: str) -> i64 { jint(v, "$at.input_tokens") + jint(v, "$at.cache_creation_input_tokens") + jint(v, "$at.cache_read_input_tokens") }
+
 /// Asks the model and follows the turn to its end: corrections, stop request, quota and searches included.
 pub fn ask_model(mut db: bsqlite.Database, c: Config, bot: Bot, q: Question, search_place: i64) -> Told needs { Door, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, http.Client } fails { bsqlite.Error } {
     let dial = try Link.connect(c.brain)
@@ -97,10 +107,10 @@ pub fn ask_model(mut db: bsqlite.Database, c: Config, bot: Bot, q: Question, sea
 priv fn broken(why: str) -> Told { Told { outcome: .Failed(Fault { kind: .Broken, why: why.clone() }) } }
 
 priv fn follow(mut db: bsqlite.Database, c: Config, bot: Bot, q: Question, search_place: i64, mut link: Link) -> Told needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, http.Client } fails { bsqlite.Error } {
-    let start = jobj([("model", js(q.model)), ("system", js(q.system)), ("tools", jb(q.tools)), ("token", js(q.token)), ("socket", js(c.tools))]).encode()
+    let start = jobj([("model", js(q.model)), ("system", js(q.system)), ("tools", jb(q.tools)), ("cache", js(cache_life(q.stable, q.tools))), ("token", js(q.token)), ("socket", js(c.tools))]).encode()
     let first = try { link.send(start)?; link.next(20_000)? } catch { _ => return broken(pick(c.english, "le service du cerveau a coupé", "the brain service hung up")) }
     match first { .Line(s) => { if jtext(jparse(s), "type") != "ready" { return broken(pick(c.english, "le cerveau n'a pas démarré", "the brain did not start")) } }, _ => return broken(pick(c.english, "le cerveau n'a pas démarré", "the brain did not start")) }
-    try { link.send(user_line(q.content))? } catch { _ => return broken(pick(c.english, "le cerveau a coupé", "the brain hung up")) }
+    try { link.send(user_line(marked(q.content, q.stable)))? } catch { _ => return broken(pick(c.english, "le cerveau a coupé", "the brain hung up")) }
     let began = wall()
     let sent: i64 = 1
     let since: i64 = 0
@@ -109,6 +119,8 @@ priv fn follow(mut db: bsqlite.Database, c: Config, bot: Bot, q: Question, searc
     let stopping: i64 = 0
     let last_error: str = ""
     let said: str = ""
+    let ready_ms: i64 = 0
+    let used = servitor.store.Usage {}
     loop {
         let now = wall()
         if stopping > 0 && now - stopping > 8 { return Told { outcome: .Stopped } }
@@ -143,6 +155,7 @@ priv fn follow(mut db: bsqlite.Database, c: Config, bot: Bot, q: Question, searc
                 let v = jparse(s)
                 let kind = jtext(v, "type")
                 if kind == "" && !s.starts_with("{") { last_error = s.clone() }
+                if kind == "system" && jtext(v, "subtype") == "init" && ready_ms == 0 { ready_ms = wall_ms() }
                 if kind == "system" && jtext(v, "subtype") == "init" && q.tools {
                     let odd = stray_tool(v)
                     if !odd.is_empty() { return broken(pick(c.english, "outil inattendu dans Claude : $odd", "unexpected tool in Claude: $odd")) }
@@ -151,14 +164,16 @@ priv fn follow(mut db: bsqlite.Database, c: Config, bot: Bot, q: Question, searc
                 if kind == "user" && jbool(v, "isReplay") { taken += 1 }
                 if kind == "user" { note_search(mut db, q.turn, search_place, v)? }
                 if kind == "rate_limit_event" { match jat(v, "rate_limit_info") { .Some(i) => note_quota(mut db, i)?, .None => {} } }
+                if kind == "assistant" && used.first_in == 0 { used.first_in = read_in(v, "message.usage"); used.first_cached = jint(v, "message.usage.cache_read_input_tokens") }
                 if kind == "result" {
-                    let tokens_in = jint(v, "usage.input_tokens") + jint(v, "usage.cache_creation_input_tokens") + jint(v, "usage.cache_read_input_tokens")
-                    let tokens_out = jint(v, "usage.output_tokens")
-                    if stopping > 0 { return Told { outcome: .Stopped, tokens_in, tokens_out } }
-                    if jbool(v, "is_error") { return Told { outcome: .Failed(fault_of(if jhas(v, "result") { jtext(v, "result") } else { jtext(v, "errors.0") })), tokens_in, tokens_out } }
+                    used.tokens_in = read_in(v, "usage")
+                    used.tokens_cached = jint(v, "usage.cache_read_input_tokens")
+                    used.tokens_out = jint(v, "usage.output_tokens")
+                    if stopping > 0 { return Told { outcome: .Stopped, used } }
+                    if jbool(v, "is_error") { return Told { outcome: .Failed(fault_of(if jhas(v, "result") { jtext(v, "result") } else { jtext(v, "errors.0") })), used } }
                     said = std.text.trim("$said\n\n${jtext(v, "result")}")
                     // A correction sent too late for this answer gets its own.
-                    if taken >= sent { return Told { outcome: .Said(said), tokens_in, tokens_out, since } }
+                    if taken >= sent { return Told { outcome: .Said(said), used, since, ready_ms, said_ms: wall_ms() } }
                 }
             }
         }
