@@ -85,7 +85,8 @@ pub fn call_loop(c: Config, calls: std.sync.Channel<Call>) needs { http.Client, 
                     if early && x.misses < 4 && calls.try_send(Call { due_ms: wall_ms() + 1000, misses: x.misses + 1, ..x.clone() }) is .Ok(_) { continue }
                     made = match got { .Ok(r) => r.json(), .Err(_) => .Null }
                 }
-                let in_time = !too_late(x, wall_ms())
+                // An edit that took long to fail can still be followed by another.
+                let in_time = !lost && (x.path.starts_with("/webhooks/") || !too_late(x, wall_ms()))
                 match x.show { .Some(s) => { let id = jtext(made, if s.late.is_empty() { "resource.message.id" } else { "id" }); end_shown(c, calls, s, id, in_time)? }, .None => {} }
             }
             .Err(_) => return,
