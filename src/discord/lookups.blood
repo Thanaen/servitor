@@ -14,23 +14,31 @@ pub struct Held {
 }
 
 /// Asks whether `user` may use the bot or, when it is empty, what the channel `place` is.
-pub struct Lookup { pub place: str, pub guild: str, pub user: str }
+pub struct Lookup {
+    pub place: str
+    pub guild: str
+    pub user: str
+    /// When a thread first took it, 0 before.
+    pub began: i64 = 0
+    /// Not to be asked before this date, and how long to wait after the next failure.
+    pub due: i64 = 0
+    pub pause: i64 = 2
+}
 
 pub struct Found { pub place: str, pub user: str, pub welcome: bool }
 
-/// How many questions may wait, and how many are asked at the same time.
-pub const LOOKUPS: u64 = 256
+/// How many questions are asked at the same time.
 pub const LOOKERS: u64 = 4
 
-/// How the thread that hears Discord reaches those that call it.
+/// How the thread that hears Discord reaches those that call it. It never waits for them: the questions have no limit, and
+/// neither have the events that wait for an answer.
 pub linear struct Lines {
     pub calls: std.sync.Channel<Call>
     pub lookups: std.sync.Channel<Lookup>
-    /// Never full: each question is about another place, and gives one answer.
     pub found: std.sync.Channel<Found>
 }
 
-pub fn Lines.new() -> Lines { Lines { calls: std.sync.Channel.new(CALLS), lookups: std.sync.Channel.new(LOOKUPS), found: std.sync.Channel.new(LOOKUPS + LOOKERS + 1) } }
+pub fn Lines.new() -> Lines { Lines { calls: std.sync.Channel.new(CALLS), lookups: std.sync.Channel.unbounded(), found: std.sync.Channel.unbounded() } }
 
 pub fn Lines.release(move l: Lines) {
     let Lines { calls, lookups, found } = move l
@@ -69,8 +77,13 @@ pub fn lookup_loop(mut db: bsqlite.Database, c: Config, bot: Bot, lookups: std.s
     while true {
         match try lookups.recv() {
             .Ok(x) => {
-                let welcome = if x.user.is_empty() { learn_unknown(mut db, c, bot, x)?; true } else { patiently_admits(mut db, c, bot, x.user)? }
-                let _ = found.send(Found { place: x.place, user: x.user, welcome })
+                let q = x
+                let answer: Option<bool> = if q.user.is_empty() { learn_unknown(mut db, c, bot, q)?; .Some(true) } else { patiently_admits(mut db, c, bot, mut q)? }
+                match answer {
+                    .Some(welcome) => { let _ = found.send(Found { place: q.place, user: q.user, welcome }) }
+                    // Back behind the others: people Discord says nothing about must not keep the next ones waiting.
+                    .None => { let _ = lookups.send(q) },
+                }
             }
             .Err(_) => return,
         }
@@ -83,15 +96,20 @@ priv fn learn_unknown(mut db: bsqlite.Database, c: Config, bot: Bot, x: Lookup) 
     if jhas(ch, "id") { let _ = learn_channel(mut db, ch, x.guild, bot.id)? }
 }
 
-/// Like `admits`, but a new person is not taken for a stranger as soon as Discord is slow or down.
-priv fn patiently_admits(mut db: bsqlite.Database, c: Config, bot: Bot, user: str) -> bool needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bsqlite.Error } {
-    let began = wall()
-    let pause: i64 = 2
-    loop {
-        match admitted(mut db, c, bot, user)? { .Some(x) => return x, .None => {} }
-        let allowed = std.num.parse_i64(servitor.store.get_meta(mut db, "membres_apres")?) ?? 0
-        if std.num.max(wall(), allowed) - began > PATIENCE { log("discord: impossible de savoir si quelqu'un est membre, son message privé est perdu"); return false }
-        std.sys.Clock.sleep(std.time.seconds(std.num.max(pause, allowed - wall())))
-        pause *= 2
-    }
+/// When Discord limited us, the date before which it must not be asked.
+priv fn allowed_from(mut db: bsqlite.Database) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } { std.num.parse_i64(servitor.store.get_meta(mut db, "membres_apres")?) ?? 0 }
+
+/// Like `admits`, but a new person is not taken for a stranger as soon as Discord is slow or down. `.None` when the
+/// question must be asked again later.
+priv fn patiently_admits(mut db: bsqlite.Database, c: Config, bot: Bot, mut q: Lookup) -> Option<bool> needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bsqlite.Error } {
+    if wall() < q.due { std.sys.Clock.sleep(std.time.millis(50)); return .None }
+    if q.began == 0 { q.began = wall() }
+    let allowed = allowed_from(mut db)?
+    // A known member gets in all the same. A limit too long to wait for is checked once.
+    if allowed <= wall() || allowed - q.began > PATIENCE || was_member(mut db, q.user)? { match admitted(mut db, c, bot, q.user)? { .Some(x) => return .Some(x), .None => {} } }
+    allowed = allowed_from(mut db)?
+    if std.num.max(wall(), allowed) - q.began > PATIENCE { log("discord: impossible de savoir si quelqu'un est membre, son message privé est perdu"); return .Some(false) }
+    q.due = std.num.max(wall() + q.pause, allowed)
+    q.pause *= 2
+    .None
 }

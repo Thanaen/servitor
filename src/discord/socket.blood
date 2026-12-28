@@ -140,7 +140,6 @@ priv fn go_on(mut db: bsqlite.Database, c: Config, bot: Bot, lines: Lines, mut s
                 }
                 .Err(_) => return,
             },
-            // Waits, and the heartbeats with it, only when `LOOKUPS` questions already do.
             .None => { let _ = lines.lookups.send(Lookup { place: place.clone(), guild: jtext(held[i].d, "guild_id"), user }); return }
         }
     }
@@ -242,10 +241,13 @@ priv fn serve_socket(mut db: bsqlite.Database, c: Config, bot: Bot, lines: Lines
             let place = if kind == "INTERACTION_CREATE" { jtext(d, "channel.id") } else { jtext(d, "channel_id") }
             let first = true
             for h in held { if h.place == place { first = false } }
-            held.push(Held { seq: s.seq, kind: kind.clone(), place: place.clone(), d, heard_ms: if live { wall_ms() } else { 0 } })
+            // Sent again after a stop, a command may already have its first answer. Discord then takes only an edit.
+            let deferred = kind == "INTERACTION_CREATE" && !live
+            if deferred { defer_answer(lines.calls, d) }
+            held.push(Held { seq: s.seq, kind: kind.clone(), place: place.clone(), d, heard_ms: if live { wall_ms() } else { 0 }, deferred })
             if first { go_on(mut db, c, bot, lines, mut s, mut held, place, .None)? }
             // It waits, and Discord takes no first answer after three seconds.
-            if kind == "INTERACTION_CREATE" { for h in mut held { if h.seq == s.seq { h.deferred = true; defer_answer(lines.calls, h.d) } } }
+            if kind == "INTERACTION_CREATE" { for h in mut held { if h.seq == s.seq && !h.deferred { h.deferred = true; defer_answer(lines.calls, h.d) } } }
         }
         if kind == "READY" || kind == "RESUMED" {
             log("discord: $kind")
