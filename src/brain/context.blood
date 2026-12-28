@@ -29,7 +29,7 @@ pub fn system_prompt(mut db: bsqlite.Database, c: Config, t: Ctx) -> str needs {
         out.push("\n")
     }
     let boss = match servitor.store.person_by_discord(mut db, c.owner)? { .Some(x) => flat(x.name), .None => "" }
-    out.push("${if boss.is_empty() { "" } else { "Ton propriétaire est $boss. " }}Les gens ont aussi des commandes, à citer seulement si elles les aident, et seulement sous le nom de leur langue. En français : /stop, /chut (silence), /memoire, /oublier, /taches, /fuseau, /confidentialite, /effacer-historique ; pour le propriétaire : /mode-libre, /personnalite, /autorisations, /etat. En anglais, dans le même ordre : /stop, /hush, /memory, /forget, /tasks, /timezone, /privacy, /clear-history ; /free-mode, /personality, /permissions, /status. Pour toute autre langue : les noms ${if c.english { "anglais" } else { "français" }}.\n")
+    out.push("${if boss.is_empty() { "" } else { "Ton propriétaire est $boss. " }}Les gens ont aussi des commandes, à citer seulement si elles les aident, et seulement sous le nom de leur langue. En français : /stop, /chut (silence), /memoire, /oublier, /taches, /savoir-faire (lancer une de tes procédures), /fuseau, /confidentialite, /effacer-historique ; pour le propriétaire : /mode-libre, /personnalite, /autorisations, /etat. En anglais, dans le même ordre : /stop, /hush, /memory, /forget, /tasks, /skill, /timezone, /privacy, /clear-history ; /free-mode, /personality, /permissions, /status. Pour toute autre langue : les noms ${if c.english { "anglais" } else { "français" }}.\n")
     let better = servitor.store.fixed_lately(mut db)?
     if !better.is_empty() {
         out.push("\n# Corrigé cette semaine grâce à tes signalements\n")
@@ -40,7 +40,7 @@ pub fn system_prompt(mut db: bsqlite.Database, c: Config, t: Ctx) -> str needs {
         out.push("\n# Savoir-faire (à ouvrir avec l'outil savoir_faire)\n")
         let size: u64 = 0
         for s in how {
-            let line = "- ${s.name} : ${s.about}\n"
+            let line = "- ${s.name}${if s.place_id == 0 { " (commun à tous les lieux)" } else { "" }} : ${s.about}\n"
             size += line.len()
             if size <= MOST_SKILLS { out.push(line) }
         }
@@ -98,7 +98,7 @@ priv fn place_tz(c: Config, t: Ctx) -> str { if t.place.kind is .Dm { t.person.t
 /// A text somebody wrote, unable to close one of our parts or to pass for the line of someone else.
 priv fn quoted_text(s: str) -> str {
     let out = std.text.replace(s, "\r", "")
-    for tag in ["historique", "nouveaux_messages", "resume_du_passe", "maintenant", "a_suivre", "souvenirs", "deja_fait", "salon_d_origine", "messages"] { out = std.text.replace(out, "</$tag", "‹/$tag") }
+    for tag in ["historique", "nouveaux_messages", "resume_du_passe", "maintenant", "a_suivre", "souvenirs", "deja_fait", "salon_d_origine", "savoir_faire_ouverts", "messages"] { out = std.text.replace(out, "</$tag", "‹/$tag") }
     std.text.replace(out, "\n", "\n    ")
 }
 
@@ -192,7 +192,7 @@ priv fn new_line(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, raw: ser
 pub fn added_content(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, m: servitor.store.Message) -> Vec<std.json.Value> needs { std.sys.Fs, http.Client } fails { bsqlite.Error } {
     let shown = Shown {}
     let line = new_line(mut db, c, bot, t, m, mut shown)?
-    let out: Vec<std.json.Value> = [text_block("Nouveau message pendant ton travail, tiens-en compte sans repartir de zéro :\n${std.text.trim(line)}")]
+    let out: Vec<std.json.Value> = [text_block("Nouveau message pendant ton travail. Si ta réponse n'est pas encore écrite, tiens-en compte sans repartir de zéro. Si elle est déjà écrite, elle part telle quelle, juste avant la prochaine : écris seulement ce qui s'y ajoute, sans rien en redire, ou appelle rien_a_dire s'il n'y a rien à ajouter.\n${std.text.trim(line)}")]
     for b in shown.blocks { out.push(b.clone()) }
     out
 }
@@ -206,6 +206,24 @@ priv fn done_lately(mut db: bsqlite.Database, tz: time.TimeZone, place_id: i64, 
         out.push("[${servitor.agenda.local_text(tz, x.at, "%d/%m %H:%M")}] ${x.tool} ${one_line(x.args, 300)}${if x.ok { "" } else { " (échec)" }}${if x.cut { " (tour interrompu ensuite)" } else { "" }}$what\n")
     }
     if out.is_empty() { "" } else { "<deja_fait>\n$out</deja_fait>\nCe sont tes derniers appels d'outils ici. Ne refais pas ce qui est fait.\n" }
+}
+
+/// Seconds during which a procedure stays in the request once opened, and the bytes given to all of them.
+priv const SKILL_OPEN: i64 = 1800
+priv const MOST_OPEN_SKILLS: u64 = 16_000
+
+/// The procedures read or written here a moment ago, as they are now, so that the next question does not read them again.
+priv fn open_skills(mut db: bsqlite.Database, place_id: i64, now: i64) -> str needs { std.sys.Fs } fails { bsqlite.Error } {
+    let names: Vec<str> = []
+    for a in servitor.store.skill_calls(mut db, place_id, now - SKILL_OPEN)? { names.push(std.text.trim(jtext(jparse(a), "nom"))) }
+    let out: str = ""
+    for s in servitor.store.skills(mut db, place_id)? {
+        // The arguments of a long writing are kept cut, without a readable name: its date tells it.
+        if !names.contains(s.name) && !(s.place_id == place_id && s.updated > now - SKILL_OPEN) { continue }
+        let one = "« ${flat(s.name)} » :\n    ${quoted_text(s.body)}\n"
+        if out.len() + one.len() <= MOST_OPEN_SKILLS { out.push(one) }
+    }
+    if out.is_empty() { "" } else { "<savoir_faire_ouverts>\n$out</savoir_faire_ouverts>\nTu as ouvert ces savoir-faire il y a peu. Ils sont entiers et à jour : sers-t'en sans les relire.\n" }
 }
 
 /// The conversation so far, then the messages to answer. What stays from one turn to the next comes first, and the
@@ -232,7 +250,7 @@ pub fn talk_content(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, now: 
             continue
         }
         let line = line_of(tz, m, c.name, "")
-        if m.state == servitor.store.WAITING && m.called { later.push(line) } else if fresh.is_empty() && later.is_empty() { past.push(line) } else { beside.push(line) }
+        if (m.state == servitor.store.WAITING || m.state == servitor.store.SHOWING) && m.called { later.push(line) } else if fresh.is_empty() && later.is_empty() { past.push(line) } else { beside.push(line) }
     }
     // « Regarde », then a call to the bot in the next message: the last images of the talk count too.
     let most = std.num.min(shown.count + 2, 8)
@@ -255,6 +273,7 @@ pub fn talk_content(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, now: 
         body.push("</salon_d_origine>\n")
     }
     body.push(done_lately(mut db, tz, t.place.id, now)?)
+    body.push(open_skills(mut db, t.place.id, now)?)
     body.push(known.since)
     if !useful.is_empty() { body.push("<souvenirs_utiles>\n$useful</souvenirs_utiles>\n") }
     let theirs = servitor.agenda.zone_or_utc(t.person.tz)

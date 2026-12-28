@@ -26,6 +26,8 @@ pub struct Message {
 
 pub const WAITING: str = "attente"
 pub const TAKEN: str = "pris"
+/// A command that Discord does not show yet. Its place answers nobody until then.
+pub const SHOWING: str = "affichage"
 pub const SEEN: str = "vu"
 
 priv const MSG_COLS: str = "id, place_id, person_id, coalesce(discord_id, ''), author, body, files, reply_to, job_id, state, at, called"
@@ -113,8 +115,17 @@ pub fn give_up(mut db: bsqlite.Database) -> Vec<i64> needs { std.sys.Fs } fails 
     out
 }
 
-/// After a crash, messages whose turn never finished are answered again, except where somebody said stop.
+/// Ends the wait of a command stored under `key`: `id` is the message Discord made of it, empty when it made none. The
+/// command is then forgotten, as when that message is already stored or deleted.
+pub fn shown(mut db: bsqlite.Database, key: str, id: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("UPDATE message SET state = '$WAITING', discord_id = ?2 WHERE discord_id = ?1 AND ?2 <> '' AND NOT EXISTS (SELECT 1 FROM message WHERE discord_id = ?2) AND NOT EXISTS (SELECT 1 FROM tombstone WHERE kind = 'message' AND ref = ?2)", [txt(key), txt(id)])?
+    let _ = db.exec_params("DELETE FROM message WHERE discord_id = ?", [txt(key)])?
+}
+
+/// After a crash, messages whose turn never finished are answered again, except where somebody said stop. A command whose
+/// showing was cut is forgotten: nobody knows whether Discord took it.
 pub fn requeue_taken(mut db: bsqlite.Database) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec("DELETE FROM message WHERE state = '$SHOWING'")?
     let _ = db.exec_params("UPDATE message SET state = '$SEEN' WHERE state = '$TAKEN' AND place_id IN (SELECT place_id FROM turn WHERE state = 'stop')", [])?
     let _ = db.exec("UPDATE turn SET fault = CASE state WHEN 'stop' THEN '' ELSE 'coupure' END, state = 'perdu' WHERE state IN ('actif', 'stop')")?
     let _ = db.exec_params("UPDATE message SET behind = 1 WHERE state = '$WAITING'", [])?
