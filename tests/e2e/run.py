@@ -526,6 +526,8 @@ async def contenu_exterieur(w):
     # La page lue au tour d'avant compte encore pour une tâche, même une consigne répétée en DM.
     w.set("delete from tool_call"); await w.ask('outil creer_tache {"type":"agent","titre":"avant","contenu":"RISQUE","rythme":"0 9 * * *"}'); assert w.sql("select title from job") == [("avant",)]
     await w.ask(lu + "dis lu"); n = len(w.sent); await w.ask('outil creer_tache {"type":"agent","titre":"x","contenu":"RISQUE","rythme":"0 9 * * *"}'); m = await w.asked(n); assert "contenu extérieur" in m["content"] and len(w.sql("select 1 from job")) == 1, m
+    # Une recherche web est notée sans ses arguments : elle compte aussi.
+    w.set("delete from tool_call"); w.set("insert into tool_call(turn_id, tool, args, ok, result, at, ms) select max(id), 'WebSearch', '', 1, '', strftime('%s','now'), 0 from turn")
     n = len(w.sent); await w.ask('outil modifier_tache {"id":1,"contenu":"RISQUE encore"}'); await w.asked(n); assert w.sql("select payload from job") == [("RISQUE",)]
     await w.ask(lu + 'outil memoriser {"texte":"le site ferme lundi"}'); assert w.sql("select source from memory") == [("web",)]
     n = w.sql("select count(*) from tool_call where tool = 'verification'"); await w.ask('outil memoriser {"texte":"RISQUE sans lecture"}'); assert w.sql("select count(*) from tool_call where tool = 'verification'") == n

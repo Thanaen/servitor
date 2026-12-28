@@ -194,6 +194,14 @@ pub fn tools_tried(mut db: bsqlite.Database, turn_id: i64) -> Vec<str> needs { s
     out
 }
 
+/// The same for every turn of a place since a moment.
+pub fn tools_tried_since(mut db: bsqlite.Database, place_id: i64, since: i64) -> Vec<str> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let r = db.query_params("SELECT DISTINCT c.tool FROM turn t JOIN tool_call c ON c.turn_id = t.id WHERE t.place_id = ? AND c.at > ?", [num(place_id), num(since)])?
+    let out: Vec<str> = []
+    for i in 0..r.len() { out.push(text_at(r, i, 0)) }
+    out
+}
+
 /// A tool call of the past, for the model to know what it already did.
 @derive(Eq, Show)
 pub struct PastCall { pub at: i64, pub tool: str, pub args: str, pub ok: bool, pub result: str, pub cut: bool }

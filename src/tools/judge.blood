@@ -133,7 +133,7 @@ priv fn read_outside(mut db: bsqlite.Database, turn_id: i64) -> bool needs { std
 
 /// The same for the talk of the last hour: what the bot wrote about a page can come back as a task in a later turn.
 priv fn read_lately(mut db: bsqlite.Database, t: Ctx) -> bool needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
-    for x in servitor.store.past_calls(mut db, t.place.id, wall() - 3600, 100)? { if is_outside(x.tool) { return true } }
+    for x in servitor.store.tools_tried_since(mut db, t.place.id, wall() - 3600)? { if is_outside(x) { return true } }
     read_outside(mut db, t.turn)?
 }
 
