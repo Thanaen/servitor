@@ -172,9 +172,11 @@ pub fn take_work(mut db: bsqlite.Database, o: Offer) -> Option<Work> needs { std
         if o.short_quota || o.no_brain || o.no_summary { return .None }
         // One place at a time: a join on `summary_upto` reads the whole table of messages.
         let places = d.query("SELECT id, summary_upto FROM place WHERE id NOT IN ($BUSY) ORDER BY id")?
+        let wiped = wipes(mut d)?
         for i in 0..places.len() {
             let place_id = int_at(places, i, 0)
             let upto = int_at(places, i, 1)
+            if (wiped.any { w => w.place_id == place_id }) { continue }
             // Without a summary, the whole history of a place where the bot only listens would be read each time.
             if upto == 0 && !has_spoken(mut d, place_id)? { continue }
             if d.query_params("SELECT id FROM message WHERE place_id = ? AND id > ? LIMIT 1 OFFSET 90", [num(place_id), num(upto)])?.is_empty() || !has_spoken(mut d, place_id)? { continue }

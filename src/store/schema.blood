@@ -199,4 +199,5 @@ pub fn prepare(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Er
             set_meta(mut d, "schema", "$SCHEMA_VERSION")?
         }?
     }
+    check_wipes(mut db)?
 }
