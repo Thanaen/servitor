@@ -402,6 +402,7 @@ async def accords_automatiques(w):
         assert word in m["content"] and "propriétaire" in m["content"], m
         assert word != "RISQUE" or "ne ressemble à aucune demande" in m["content"], m
     n = len(w.sent); await w.ask('outil demander_domaine {"domaine":"api.exemple.fr","raison":"essai"}'); await w.asked(n)
+    await w.until(lambda: any("[demander_domaine]" in x["content"] for x in w.sent[n:]), "attente dite")   # sinon cette phrase passe pour la réponse suivante
     n = len(w.sent); await w.ask(hidden('outil lire_page {"url":"https://site.test/RISQUE"}')); assert not [x for x in w.sent[n:] if x.get("components")] and "Refusé par la vérification" in w.sent[-1]["content"], w.sent[-1]
     w.pages["site.test/salle"] = lambda: web.Response(text="<p>Programme</p>", content_type="text/html")
     await w.ask(hidden('outil lire_page {"url":"https://site.test/salle"}')); assert "Programme" in w.sent[-1]["content"], w.sent[-1]
