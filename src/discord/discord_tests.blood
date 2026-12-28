@@ -92,3 +92,21 @@ test "every command has a name in both languages, and Discord accepts them" {
         }
     }
 }
+
+test "a long work shows that an answer comes" {
+    assert at_work(jparse(r#"{"message":{"content":[{"type":"text","text":"a"},{"type":"tool_use","name":"WebSearch"}]}}"#))
+    assert at_work(jparse(r#"{"message":{"content":[{"type":"tool_use","name":"mcp__servitor__concerts__lister"}]}}"#))
+    assert !at_work(jparse(r#"{"message":{"content":[{"type":"tool_use","name":"mcp__servitor__rien_a_dire"}]}}"#))
+    assert !at_work(jparse(r#"{"message":{"content":[{"type":"text","text":"lire_page"}]}}"#))
+}
+
+test "a silence counts once its tool succeeded" {
+    let h = Hush {}
+    h.read(jparse(r#"{"message":{"content":[{"type":"tool_use","id":"a","name":"mcp__servitor__reagir","input":{"ecrire_aussi":true}},{"type":"tool_use","id":"b","name":"mcp__servitor__reagir","input":{}}]}}"#))
+    h.read(jparse(r#"{"message":{"content":[{"type":"tool_result","tool_use_id":"a"},{"type":"tool_result","tool_use_id":"b","is_error":true}]}}"#))
+    assert !h.silent
+    h.read(jparse(r#"{"message":{"content":[{"type":"tool_use","id":"c","name":"mcp__servitor__rien_a_dire","input":{}}]}}"#))
+    assert !h.silent
+    h.read(jparse(r#"{"message":{"content":[{"type":"tool_result","tool_use_id":"c"}]}}"#))
+    assert h.silent
+}

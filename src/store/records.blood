@@ -186,14 +186,6 @@ pub fn log_call(mut db: bsqlite.Database, turn_id: i64, tool: str, args: str, ok
     let _ = db.exec_params("INSERT INTO tool_call(turn_id, tool, args, ok, result, at, ms) VALUES(?, ?, ?, ?, ?, ?, ?)", [num(turn_id), txt(tool), txt(servitor.domain.clip(args, 2000)), flag(ok), txt(servitor.domain.clip(result, 2000)), num(at), num(ms)])?
 }
 
-/// The number of the last call, to know later which ones came after now.
-pub fn last_call(mut db: bsqlite.Database) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } { int_at(db.query("SELECT max(id) FROM tool_call")?, 0, 0) }
-
-/// Whether a tool succeeded during a turn, after the call `since`. Tells an explicit silence from a failure.
-pub fn called(mut db: bsqlite.Database, turn_id: i64, tool: str, since: i64) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
-    !db.query_params("SELECT 1 FROM tool_call WHERE turn_id = ? AND tool = ? AND ok = 1 AND id > ? LIMIT 1", [num(turn_id), txt(tool), num(since)])?.is_empty()
-}
-
 /// Names of the tools a turn called, with success or not.
 pub fn tools_tried(mut db: bsqlite.Database, turn_id: i64) -> Vec<str> needs { std.sys.Fs } fails { bsqlite.Error } {
     let r = db.query_params("SELECT DISTINCT tool FROM tool_call WHERE turn_id = ?", [num(turn_id)])?
@@ -401,6 +393,7 @@ pub struct Skill {
     pub name: str
     pub about: str
     pub body: str
+    pub updated: i64 = 0
 }
 
 pub fn save_skill(mut db: bsqlite.Database, s: Skill, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
@@ -409,10 +402,10 @@ pub fn save_skill(mut db: bsqlite.Database, s: Skill, now: i64) needs { std.sys.
 
 /// Procedures of a place, then those of its channel for a thread, then the shared ones it does not replace. Bodies are included.
 pub fn skills(mut db: bsqlite.Database, place_id: i64) -> Vec<Skill> needs { std.sys.Fs } fails { bsqlite.Error } {
-    let r = db.query_params("SELECT place_id, name, about, body FROM skill WHERE place_id = ?1 OR place_id = 0 OR place_id = (SELECT parent_id FROM place WHERE id = ?1) ORDER BY place_id = ?1 DESC, place_id = 0, name", [num(place_id)])?
+    let r = db.query_params("SELECT place_id, name, about, body, updated FROM skill WHERE place_id = ?1 OR place_id = 0 OR place_id = (SELECT parent_id FROM place WHERE id = ?1) ORDER BY place_id = ?1 DESC, place_id = 0, name", [num(place_id)])?
     let out: Vec<Skill> = []
     for i in 0..r.len() {
-        let s = Skill { place_id: int_at(r, i, 0), name: text_at(r, i, 1), about: text_at(r, i, 2), body: text_at(r, i, 3) }
+        let s = Skill { place_id: int_at(r, i, 0), name: text_at(r, i, 1), about: text_at(r, i, 2), body: text_at(r, i, 3), updated: int_at(r, i, 4) }
         let hidden = false
         for o in out { if o.name == s.name { hidden = true } }
         if !hidden { out.push(s) }
@@ -422,6 +415,14 @@ pub fn skills(mut db: bsqlite.Database, place_id: i64) -> Vec<Skill> needs { std
 
 pub fn delete_skill(mut db: bsqlite.Database, place_id: i64, name: str) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
     db.exec_params("DELETE FROM skill WHERE place_id = ? AND name = ?", [num(place_id), txt(name)])? > 0
+}
+
+/// The arguments of the calls about procedures that worked in a place since a date.
+pub fn skill_calls(mut db: bsqlite.Database, place_id: i64, since: i64) -> Vec<str> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let r = db.query_params("SELECT c.args FROM tool_call c JOIN turn t ON t.id = c.turn_id WHERE t.place_id = ? AND c.tool = 'savoir_faire' AND c.ok = 1 AND c.at > ?", [num(place_id), num(since)])?
+    let out: Vec<str> = []
+    for i in 0..r.len() { out.push(text_at(r, i, 0)) }
+    out
 }
 
 /// Keeps the last reading of a subscription window, in percent.
