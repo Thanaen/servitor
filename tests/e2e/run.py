@@ -1151,7 +1151,7 @@ async def savoir_faire_quand_discord_est_lent(w):
     def typed(kind, i, text=""): return w.event("INTERACTION_CREATE", {"id": i, "token": i, "type": kind, "user": {"id": "1", "username": "1"}, "channel": {"id": "c1", "type": 0}, "guild_id": "g", "data": {"name": "savoir-faire", "options": [{"name": "nom", "value": "vins"}, {"name": "texte", "value": text}]}})
     rows = lambda: w.sql("select state, discord_id from message where body like 'Sers-toi%' order by id")
     await w.say("lent 30", who="3"); await w.until(lambda: w.sql("select 1 from turn where state = 'actif'"), "tour"); await asyncio.sleep(1.5)
-    w.wait = lambda p: 5 if p.startswith("/interactions") else 0; n = len(w.sent); await typed(4, "a"); await typed(2, "b", "du rouge"); after = await w.say(f"<@{ME}> dis après", who="2", **chan); await w.say("stop", who="3")
+    w.wait = lambda p: 5 if p.startswith("/interactions/b/") else 2 if p.startswith("/interactions") else 0; n = len(w.sent); await typed(4, "a"); await typed(2, "b", "du rouge"); after = await w.say(f"<@{ME}> dis après", who="2", **chan); await w.say("stop", who="3")
     await w.until(lambda: w.sql("select 1 from turn where state = 'arrete'"), "arrêt", 4); assert rows() == [("affichage", "r:b")] and w.sql(f"select 1 from message where discord_id = '{after['id']}'"), rows()
     said = await w.until(lambda: (x := [m["content"] for m in w.sent[n:] if m["channel_id"] == "c1"]) and len(x) == 2 and x, "les deux réponses"); assert "« vins ». du rouge" in said[0] and said[1] == "après", said
     assert rows()[0][1].isdigit() and len(rows()) == 1 and sorted(r["type"] for r in w.replies[-2:]) == [4, 8] and [r["data"]["content"] for r in w.replies[-2:] if r["type"] == 4] == ["**vins** : du rouge"], (rows(), w.replies)
