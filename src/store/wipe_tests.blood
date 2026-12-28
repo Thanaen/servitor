@@ -18,12 +18,13 @@ priv fn told(all: Vec<Message>) -> str {
     "$out)\n"
 }
 
-/// All that can be read of two places and of a thread of the first one.
+/// All that can be read of two places and of a thread of the first one. During a wipe, only each read itself hides what
+/// is not erased yet: ADD HERE every new function that reads messages or tool calls.
 priv fn readable_rows(mut db: bsqlite.Database, ids: Vec<str>, now: i64) -> str from {} needs { std.sys.Fs } fails { bsqlite.Error } {
     let out: str = ""
     for p in [1i64, 2, 3] {
         let (text, upto) = summary(mut db, p)?
-        out.push("$text ${last_own_message(mut db, p)?} ${newest_message(mut db, p)?} ${last_message_of(mut db, p, 0)?} ${last_message_of(mut db, p, 1)?} ${in_talk(mut db, p, "1", now)?} ${is_called(mut db, p)?}\n")
+        out.push("$text ${last_own_message(mut db, p)?} ${newest_message(mut db, p)?} ${last_message_of(mut db, p, 0)?} ${last_message_of(mut db, p, 1)?} ${in_talk(mut db, p, "1", now)?} ${is_called(mut db, p)?} ${already_tried(mut db, p)?}\n")
         for v in [recent(mut db, p, 0, 12)?, recent(mut db, p, upto, 500)?, since_summary(mut db, p, upto)?, oldest(mut db, p, upto, 400)?, oldest(mut db, p, 0, 5)?, waiting(mut db, p)?] { out.push(told(v)) }
         match place(mut db, p)? {
             .Some(here) => for w in [Wanted { words: "secret" }, Wanted { words: "secret 7" }, Wanted { author: "x" }, Wanted { since: 1, until: now }] { out.push(told(search_messages(mut db, here, w, 300)?)) },
@@ -34,6 +35,7 @@ priv fn readable_rows(mut db: bsqlite.Database, ids: Vec<str>, now: i64) -> str 
     }
     for x in ids { match message_by_discord(mut db, x)? { .Some(m) => out.push(told([m])), .None => {} } }
     out.push("${last_heard(mut db)?}\n")
+    for x in weak_tools(mut db, now - 86400)? { out.push(x.3) }
     out
 }
 
@@ -198,5 +200,40 @@ test "a wipe that an older version of the program did again meanwhile takes noth
         assert recent(mut db, 1, 0, 100)?.len() == 1
         let _ = end_wipes(mut db, 1090)?
         assert recent(mut db, 1, 0, 100)?.len() == 1
+    }
+}
+
+test "right after a wipe, before any step, nothing that reads the store returns what it erased" {
+    provide { std.sys.Host } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        let empty = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move empty)
+        let ids: Vec<str> = []
+        seed_places(mut db)?
+        seed_places(mut empty)?
+        for i in 0..400i64 {
+            let state = if i < 390 { SEEN } else if i % 3 == 0 { WAITING } else if i % 3 == 1 { TAKEN } else { SHOWING }
+            ids.push(if i % 9 == 0 { "r:secret$i" } else { "secret$i" })
+            let _ = add_message(mut db, Message { place_id: 1, person_id: i % 2, discord_id: ids[i.to_u64()].clone(), author: "x", body: "secret $i", state, called: true, at: 1000 + i })?
+        }
+        for i in 0..3i64 {
+            let t = start_turn(mut db, 1, 1, 0, "t$i", "m", "", 1300)?
+            log_call(mut db, t, if i == 0 { "savoir_faire" } else { "chercher" }, "secret", true, "secret", 1300, 0)?
+            for _ in 0..3 { log_call(mut db, t, "lire", "secret", false, "secret", 1300, 0)? }
+            end_turn(mut db, t, "fini", "", 1300)?
+        }
+        set_summary(mut db, 1, "secret", 200)?
+        answer_later(mut db, 1, 0, 1400, .Failed)?
+        for m in waiting(mut db, 1)? { if m.state == WAITING && m.id % 2 == 0 { set_message_state(mut db, m.id, TAKEN)? } }
+        assert in_talk(mut db, 1, "1", 1400)? && is_called(mut db, 1)? && already_tried(mut db, 1)?
+        // Each kind of read finds it before.
+        let before = readable_rows(mut db, ids, 1400)?
+        let blank = readable_rows(mut empty, ids, 1400)?
+        assert std.text.split(before, "secret").len() > 1000
+        wipe_history(mut db, 1, 1400)?
+        assert int_at(db.query("SELECT count(*) FROM message")?, 0, 0) > 300
+        assert difference(readable_rows(mut db, ids, 1400)?, blank) == ""
+        assert take_work(mut db, Offer { token: "t", model: "m", small_model: "m", job_model: "m", version: "", now: 1400 })? is .None
     }
 }
