@@ -323,7 +323,8 @@ priv fn catch_up(mut db: bsqlite.Database, c: Config, bot: Bot, mut w: http.WsCo
     }
     for id in last { first.push(id.clone()) }
     s.unread = if banned.load(.Relaxed) || s.reads > READS { [] } else { first }
-    // While places are left, a stop makes the next start read again.
+    // While places are left, a stop makes the next start read again. Back to 1: this reading ended, and only those cut in
+    // the middle count towards giving up.
     servitor.store.set_meta(mut db, "ws_missed", if s.unread.is_empty() { "" } else { "1" })?
     beat_if_due(mut w, s, every, mut next_beat)
     if missed > 0 { log("discord: $missed messages rattrapés") }
