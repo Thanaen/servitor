@@ -12,8 +12,9 @@ lines = queue.Queue()
 def reader():
     for l in sys.stdin: lines.put(json.loads(l))
     lines.put(None)
-threading.Thread(target=reader, daemon=True).start()
+    if mcp: mcp.stdin.close()  # nobody waits for this turn any more
 mcp = None; tools = []
+threading.Thread(target=reader, daemon=True).start()
 if arg("--mcp-config"):
     s = json.load(open(arg("--mcp-config")))["mcpServers"]["servitor"]
     mcp = subprocess.Popen([s["command"], *s["args"]], env={**__import__("os").environ, **s["env"]}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)

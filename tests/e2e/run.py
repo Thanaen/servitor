@@ -362,10 +362,13 @@ async def lien_sans_ordre(w):
         x, wx = await w.link(tok); wx.write(jamais(8).encode()); await w.until(lambda: w.now.get("c.test") == 6, "six lectures", 5); wx.close(); await w.until(lambda: w.now["c.test"] == 0, "lectures arrêtées", 3)
     # Un site muet pris par un tour ne retient ni un autre tour, ni un autre site.
     wr.write(jamais(6).encode()); await w.until(lambda: w.now["c.test"] == 6, "six lectures", 5); assert "lu a.test/vite" in (await w.ask('https://a.test/vite ;; outil lire_page {"url":"https://a.test/vite"}', who="2"))["content"]
-    await w.say('https://c.test/jamais ;; outil lire_page {"url":"https://c.test/jamais"}', who="2"); await w.until(lambda: w.now["c.test"] == 7, "la première lecture d'un tour passe toujours", 5)
+    await w.say("https://c.test/jamais ;; ensemble " + " && ".join(['lire_page {"url":"https://c.test/jamais"}'] * 3), who="2"); await w.until(lambda: w.now["c.test"] == 7, "la première lecture d'un tour passe toujours", 5)
+    await asyncio.sleep(0.5); assert w.now["c.test"] == 7, w.now; wr.close(); await w.until(lambda: w.now["c.test"] == 3, "les deux autres suivent", 5)
+    # « stop » arrête les lectures, sans les compter comme des pannes de l'outil.
+    await w.say("stop", who="2"); await w.until(lambda: w.sql("select 1 from turn where state = 'arrete'") and w.now["c.test"] == 0, "arrêt", 12); assert not w.sql("select 1 from tool_call where ok = 0")
     # Un tour fini n'a plus de droits, même au milieu d'un groupe.
-    wr.close(); r, wr = await w.link(tok); wr.write(jamais(2).encode()); await w.until(lambda: w.now["c.test"] == 3, "deux lectures", 5)
-    n = len(w.hits); w.set("update turn set state = 'fini' where token = ?", tok); wr.write(page("tard", "b.test/apres").encode()); assert await asyncio.wait_for(r.read(), 5) == b"" and not [h for h in w.hits[n:] if h[0] == "b.test"]; await w.until(lambda: w.now["c.test"] == 1, "lectures arrêtées", 3)
+    r, wr = await w.link(tok); wr.write(jamais(2).encode()); await w.until(lambda: w.now["c.test"] == 2, "deux lectures", 5)
+    n = len(w.hits); w.set("update turn set state = 'fini' where token = ?", tok); wr.write(page("tard", "b.test/apres").encode()); assert await asyncio.wait_for(r.read(), 5) == b"" and not [h for h in w.hits[n:] if h[0] == "b.test"]; await w.until(lambda: w.now["c.test"] == 0, "lectures arrêtées", 3)
 
 @scenario
 async def signalement(w):

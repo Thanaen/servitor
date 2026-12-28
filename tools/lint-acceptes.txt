@@ -19,6 +19,7 @@
 1 silent_catch servitor.app.read_apart
 3 silent_catch servitor.app.read_together
 1 silent_catch servitor.app.register_commands
+1 silent_catch servitor.app.ring_then_ask
 1 silent_catch servitor.app.run
 1 silent_catch servitor.app.send
 3 silent_catch servitor.app.serve_one

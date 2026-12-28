@@ -1,24 +1,44 @@
 namespace servitor.app
 
 /// Reads of one message that run together, and requests one site gets from us at once. A browser opens as many.
+/// The site is the one that was asked: where it sends us after that is not counted.
 priv const AT_ONCE: u64 = 6
+
+/// Reads of every turn that run together: a page takes memory until it is answered.
+priv const IN_ALL: u64 = 12
 
 /// Calls of one message that may wait for their turn. `claude` never sends more than ten.
 priv const WAITING: u64 = 100
 
-/// The sites and services that are being read now, once per read, for every turn.
-pub struct Reads { priv busy: std.sync.Mutex<Vec<str>> }
+/// What the reads of every turn share.
+pub struct Reads {
+    /// The sites and services that are being read now, once per read.
+    priv busy: std.sync.Mutex<Vec<str>>
+    /// Connections to the database that wait for the next read: opening one takes longer when the database is large.
+    priv spare: std.sync.Channel<bsqlite.Database>
+}
 
-pub fn Reads.new() -> Reads { Reads { busy: std.sync.Mutex.new([]) } }
+pub fn Reads.new() -> Reads { Reads { busy: std.sync.Mutex.new([]), spare: std.sync.Channel.new(AT_ONCE) } }
 
-pub fn Reads.close(move r: Reads) { let Reads { busy } = move r; let _ = std.sync.Mutex.into_inner(move busy) }
+pub fn Reads.close(move r: Reads) needs { std.sys.Fs } {
+    let Reads { busy, spare } = move r
+    let _ = std.sync.Mutex.into_inner(move busy)
+    std.sync.Channel.close_drain(move spare) { move db => bsqlite.Database.close(move db) }
+}
 
-/// Takes a place among the reads of a site. The first read of a turn always gets one, so no turn waits for another.
+priv fn Reads.put_back(r: Reads, move db: bsqlite.Database) needs { std.sys.Fs } {
+    match r.spare.try_send(move db) {
+        .Ok(_) => {}
+        .Err(e) => match move e { .Full { item } => bsqlite.Database.close(move item), .Closed { item } => bsqlite.Database.close(move item) },
+    }
+}
+
+/// Takes a place among the reads of a site and of every turn. The first read of a turn always gets one, so no turn waits for another.
 pub fn Reads.enter(r: Reads, site: str, first: bool) -> bool {
     r.busy.with { mut busy =>
         let here: u64 = 0
         for s in busy { if s == site { here += 1 } }
-        if here >= AT_ONCE && !first { return false }
+        if !first && (here >= AT_ONCE || busy.len() >= IN_ALL) { return false }
         busy.push(site.clone())
         true
     }
@@ -61,13 +81,15 @@ priv fn read_from(mut db: bsqlite.Database, c: Config, t: servitor.store.Turn, q
 
 priv struct ReadJob { site: str, turn: servitor.store.Turn, q: std.json.Value }
 
-/// Takes one read and answers it, on its own connection to the database.
+/// Takes one read and answers it, on a connection to the database that no other thread uses.
 priv fn read_apart(c: Config, bot: Bot, reads: Reads, jobs: std.sync.Channel<ReadJob>, answers: std.sync.Channel<str>) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } {
     let job = match jobs.try_recv() { .Ok(j) => j, .Err(_) => return }
     let answer = try {
-        let db = servitor.store.join(c.db)?
-        defer bsqlite.Database.close(move db)
-        reply_rpc(mut db, c, bot, job.turn, job.q)?
+        let db = match reads.spare.try_recv() { .Ok(d) => move d, .Err(_) => servitor.store.join(c.db)? }
+        errdefer bsqlite.Database.close(move db)
+        let said = reply_rpc(mut db, c, bot, job.turn, job.q)?
+        reads.put_back(move db)
+        said
     } catch { _ => rpc_error(job.q, -32603, "base de données occupée") }
     reads.leave(job.site)
     let _ = answers.send(answer)
@@ -88,7 +110,7 @@ priv fn read_together(mut db: bsqlite.Database, c: Config, bot: Bot, reads: Read
         let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
         let served = try {
             loop {
-                // Other turns read this site: their end rings no bell here, so look again soon.
+                // Other turns hold the places: their end rings no bell here, so look again soon.
                 let held = false
                 while !over && !todo.is_empty() && running < AT_ONCE {
                     let q = jparse(todo[0])
