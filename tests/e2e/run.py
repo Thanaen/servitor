@@ -787,7 +787,7 @@ async def durees_connues(w):
     w.slow["dm1"] = 0.7; await w.ask('demarre 1.5 ;; lent 1 ;; outil shell {"commande":"sleep 1"}'); await w.until(lambda: durations(w)["answer"] > 0, "dates"); d = durations(w)
     print("     ", d); assert near(d["start"], 1.5) and near(d["model"], 2) and near(d["tools"], 1) and near(d["discord"], 0.7) and d["wait"] < 2300 and d["send"] < 1300 and near(d["answer"], 4.2, 4), d
     assert abs(d["answer"] - sum(d[k] for k in ("wait", "start", "model", "send", "discord"))) < 5 and (d["behind"], d["tries"], d["fault"]) == (0, 0, ""), d
-    # Deux outils demandés ensemble passent l'un après l'autre : leurs temps s'ajoutent sans se recouvrir.
+    # Deux outils demandés ensemble, sauf des lectures, passent l'un après l'autre : leurs temps s'ajoutent sans se recouvrir.
     w.slow.clear(); await w.ask('deux_a_la_fois shell {"commande":"sleep 1"}'); d = durations(w); assert near(d["tools"], 2) and d["tools"] <= d["model"], d
     # Discord refuse d'abord : c'est du temps de Discord, pas le nôtre.
     w.fail = [lambda: web.json_response({"retry_after": 1.2}, status=429)]; await w.ask("dis encore"); await w.until(lambda: durations(w)["answer"] > 0, "dates"); d = durations(w); assert near(d["discord"], 1.2, 3) and d["send"] < 1300, d
