@@ -27,12 +27,12 @@ pub struct Call {
     pub body: str = ""
     /// Short: a silent call keeps one of the `CALLERS`, and an answer to a click cannot wait.
     pub secs: u64 = 10
-    pub show: Option<Shown> = .None
+    pub show: Option<ShownCommand> = .None
 }
 
 /// A command that everybody must see before it is answered: the message stored under `key` waits for it. When Discord
 /// does not take it, who typed `d` reads `sorry`. `late` is as for `respond`.
-pub struct Shown { pub key: str, pub d: std.json.Value, pub sorry: str, pub late: str }
+pub struct ShownCommand { pub key: str, pub d: std.json.Value, pub sorry: str, pub late: str }
 
 /// How many calls may wait, and how many leave at the same time.
 pub const CALLS: u64 = 256
@@ -66,7 +66,7 @@ pub fn call_loop(c: Config, calls: std.sync.Channel<Call>) needs { http.Client, 
     }
 }
 
-priv fn end_shown(c: Config, calls: std.sync.Channel<Call>, s: Shown, id: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bsqlite.Error } {
+priv fn end_shown(c: Config, calls: std.sync.Channel<Call>, s: ShownCommand, id: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bsqlite.Error } {
     // Rare enough not to keep a connection in each of these threads.
     let db = servitor.store.join(c.db)?
     defer bsqlite.Database.close(move db)
@@ -156,7 +156,7 @@ pub fn reaction_path(channel: str, message: str, emoji: str) -> str {
 }
 
 /// Shows everybody the command somebody typed, then ends the wait of `s`. Returns false when it could not be left.
-pub fn show_command(calls: std.sync.Channel<Call>, d: std.json.Value, body: str, s: Shown) -> bool needs { std.sys.Stdio } {
+pub fn show_command(calls: std.sync.Channel<Call>, d: std.json.Value, body: str, s: ShownCommand) -> bool needs { std.sys.Stdio } {
     let data = jobj([("content", js(servitor.domain.clip(body, 1900))), ("flags", jn(4)), ("allowed_mentions", jparse(r#"{"parse":[]}"#))])
     if !s.late.is_empty() { return leave(calls, Call { method: .Patch, path: "/webhooks/${s.late}/${jtext(d, "token")}/messages/@original", body: data.encode(), secs: 30, show: .Some(s.clone()) }) }
     // Discord may show it in time and say so later.
