@@ -138,6 +138,11 @@ def silence_sans_accord(m):
             m.now(MONDAY + day * 86400); assert m.send() == [], text
         # The agreement comes back by hand: the week without it stays here.
         m.set("on"); assert m.send() == [], text
+        # Nor does the week that was only agreed to for a part. The next one leaves.
+        assert re.fullmatch(r"\d+( \d+)+\n", (m.state / "semaine").read_text()), text
+        for week in (1, 2): m.turn(at=MONDAY + (week - 1) * WEEK + 3600)
+        m.now(MONDAY + WEEK + 86400); assert m.send() == [], text
+        m.now(MONDAY + 2 * WEEK + 86400); assert [json.loads(b)["week"] for _, b in m.send()] == ["2027-01-18"], text
     for text in ["telemetry = on", "  telemetry=on  ", "telemetry = off\ntelemetry = on"]:
         m.lines(text); m.seen(); assert len(m.send()) == 1, text
         assert m.send() == [], "deux fois la même semaine"
@@ -324,7 +329,7 @@ def horloge_fausse(m):
     m.seen(MONDAY + 5 * WEEK); assert on(1) == [] and "L'accord est daté du futur" in m.run("send").stderr
     out = m.run("show").stdout; assert "sudo servitor-telemetry on" in out and "Envoi : accepté" not in out
     # Off during that time, then on by hand: still nothing from the weeks without an agreement, nor from a week that left.
-    m.set("off"); m.seen(FROM - WEEK, FROM); on(1); m.set("on"); assert on(1) == [] and on(0) == [] and on(2) == ["2027-01-18"]
+    m.set("off"); m.seen(FROM - WEEK, FROM); on(1); m.set("on"); assert on(1) == [] and on(0) == [] and on(2) == [] and on(3) == ["2027-01-25"]
 
 
 def un_autre_rapport_redemande_l_accord(m):

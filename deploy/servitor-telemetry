@@ -86,19 +86,20 @@ report() { # report <measures> <host> <start of the week>. Prints nothing when n
 # report may have arrived. So no week is ever sent twice, whatever the clock said in between.
 AS=() # Who writes it. The folder belongs to the service, so root does not write there itself.
 keep() { # On the disk before anything leaves: a power cut must not bring the older text back.
-  printf '%s\n' "$1" | "${AS[@]}" tee "$STATE/semaine.new" > /dev/null && "${AS[@]}" sync "$STATE/semaine.new" && "${AS[@]}" mv "$STATE/semaine.new" "$STATE/semaine" && "${AS[@]}" sync "$STATE"
+  local words; read -ra words <<< "$1"
+  printf '%s\n' "${words[*]}" | "${AS[@]}" tee "$STATE/semaine.new" > /dev/null && "${AS[@]}" sync "$STATE/semaine.new" && "${AS[@]}" mv "$STATE/semaine.new" "$STATE/semaine" && "${AS[@]}" sync "$STATE"
 }
 kept() { local t; t=$(cat "$STATE/semaine" 2>/dev/null || true); if [[ $t =~ ^[0-9]+(\ -?[0-9]+)+$ ]]; then printf '%s\n' "$t"; fi; }
 stuck() { # stuck <schema> <floor> <week> : why an agreement counts for nothing.
   if [ "$1" != $SCHEMA ]; then echo "Le contenu du rapport a changé depuis ton accord : rien ne part. Pour le lire puis l'accepter : sudo servitor-telemetry show, puis on"
-  elif [ "$2" -gt "$3" ]; then echo "L'accord est daté du futur, l'horloge a dû se tromper : rien ne part. Pour le refaire : sudo servitor-telemetry on"; fi
+  elif [ "$2" -gt $(($3 + WEEK)) ]; then echo "L'accord est daté du futur, l'horloge a dû se tromper : rien ne part. Pour le refaire : sudo servitor-telemetry on"; fi
 }
 send() { # Called by the service. A report lost is better than one counted twice: only a report surely not kept is sent again.
   local now week before schema floor sent why body code=0 status head
   now=$(date +%s); week=$(last_week "$now")
   before=$(kept); read -r schema floor sent <<< "$before"
-  # A week without an agreement is never sent, even if the agreement comes back.
-  agreed || { [ "${floor:-$week}" -gt "$week" ] || floor=$week; keep "$SCHEMA $floor $sent"; say "Télémétrie éteinte : rien n'est envoyé."; return; }
+  # A week without an agreement, even for a part of it, is never sent if the agreement comes back by hand.
+  agreed || { [ "${floor:-0}" -gt $((week + WEEK)) ] || floor=$((week + WEEK)); keep "$SCHEMA $floor $sent"; say "Télémétrie éteinte : rien n'est envoyé."; return; }
   [ -n "$before" ] || { keep "$SCHEMA $week"; say "Premier passage : le premier rapport couvrira la semaine en cours."; return; }
   why=$(stuck "$schema" "$floor" "$week"); [ -z "$why" ] || { say "$why"; return; }
   [ "$floor" -lt "$week" ] && [[ " $sent " != *" $week "* ]] || { say "Rapport de la semaine déjà traité."; return; }
