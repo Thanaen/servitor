@@ -41,6 +41,29 @@ test "messages are answered or only kept, as the rules say" {
     }
 }
 
+priv fn known(mut db: bsqlite.Database, discord_id: str) -> servitor.domain.Place needs { std.sys.Fs } fails { bsqlite.Error } {
+    servitor.store.place_by_discord(mut db, discord_id)? ?? servitor.domain.Place { id: 0, kind: .Dm, discord_id: "" }
+}
+
+test "a server described again keeps its places and what people set there" {
+    provide { std.sys.Host } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        servitor.store.prepare(mut db)?
+        // The parent of `t1` is not in the list.
+        learn_guild(mut db, jparse(r#"{"id":"g","channels":[{"id":"c1","type":0,"name":"salon"}],"threads":[{"id":"t1","type":11,"name":"fil","parent_id":"c9","owner_id":"900"}]}"#), ME)?
+        let c1 = known(mut db, "c1")?.id
+        let c9 = known(mut db, "c9")?.id
+        servitor.store.set_muted(mut db, c1, 50)?
+        learn_guild(mut db, jparse(r#"{"id":"g","channels":[{"id":"c1","type":0,"name":"accueil"},{"id":"c2","type":0,"name":"neuf"}],"threads":[{"id":"t1","type":11,"parent_id":"c9","owner_id":"5"}]}"#), ME)?
+        let c = known(mut db, "c1")?
+        assert c.id == c1 && c.name == "accueil" && c.muted_until == 50 && c.guild_id == "g"
+        let t = known(mut db, "t1")?
+        assert t.kind is .Thread && t.name == "fil" && t.mine && t.parent_id == c9 && c9 != 0
+        assert known(mut db, "c2")?.id != 0
+    }
+}
+
 test "a message can notify people but never everyone" {
     let v = jparse(message_json(servitor.store.Outgoing { place_id: 1, body: "@everyone é\"", nonce: "n", reply_to: "5" }, true))
     assert jtext(v, "allowed_mentions.parse.0") == "users" && !jhas(v, "allowed_mentions.parse.1")
