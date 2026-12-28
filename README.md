@@ -67,7 +67,7 @@ Chacun voit les commandes dans la langue de son Discord, en français ou en angl
 
 **Services MCP.** Une ligne par service dans `servitor.conf`, avec la liste des outils permis. Chaque lieu demande ton accord au premier usage. Le mot `proprietaire` avant les outils te réserve le service.
 
-**Rapport technique.** Une fois par semaine, la machine peut envoyer au projet la version du bot, la taille de sa base en trois classes et des mesures de performance arrondies. Il n'y a ni message, ni nom, ni identifiant. Rien ne part tant que tu n'as pas dit oui. Sur une machine déjà installée, la première fois : `sudo /opt/servitor/current/deploy/servitor-telemetry on`. [Ce qui part, qui le reçoit et pour combien de temps](https://servitor.thanaen.dev/telemetrie).
+**Rapport technique.** Une fois par semaine, la machine peut envoyer au projet la version du bot, la taille de sa base en trois classes et des mesures de performance arrondies. Il n'y a ni message, ni nom, ni identifiant. Rien ne part tant que tu n'as pas dit oui : l'installation pose la question une seule fois, une mise à jour jamais. Sur une machine déjà installée, la première fois : `sudo /opt/servitor/current/deploy/servitor-telemetry on`. [Ce qui part, qui le reçoit et pour combien de temps](https://servitor.thanaen.dev/telemetrie).
 
 **S'il ne peut pas répondre.** Une panne passagère est réessayée sans bruit. Quand l'abonnement est épuisé, il le dit une fois, garde les messages et y répond à son retour. Les automatisations attendent.
 
@@ -98,6 +98,7 @@ python3 tests/telemetrie.py dist/servitor # le rapport technique : ce qui part, 
 sudo python3 tests/cache.py               # sur une machine installée : ce que le cache de Claude relit à chaque tour
 tests/juge.py <hôte ssh>                  # le vrai juge face à des cas étiquetés, sur une machine installée
 sudo tests/securite.sh                    # isolation, sur une machine installée
+sudo python3 tests/accord.py              # la question sur le rapport technique, sur une machine installée
 sudo tests/majs.sh                        # mises à jour, retour arrière, restauration
 ```
 

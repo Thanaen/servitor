@@ -153,10 +153,32 @@ choose() { # choose on|off : writes the choice, then applies it.
   if [ "$old" != "$1" ] && [[ "$old $1" = *on* ]] && systemctl is-active -q servitor-gateway; then systemctl restart servitor-gateway; fi
 }
 
+ask() { # Called at the end of an installation. Anything but a clear yes is a no, and the answer is kept.
+  case "$(setting telemetry)" in on|off) return ;; esac
+  [ -t 0 ] && [ -t 2 ] || { say "Rapport technique hebdomadaire : éteint. Le lire, puis choisir : sudo servitor-telemetry show, on ou off"; return; }
+  cat >&2 <<'TEXT'
+
+Aider à améliorer servitor ?
+Une fois par semaine, cette machine peut envoyer un rapport technique au projet : la version du bot, la taille de sa base en trois classes et des mesures de performance arrondies (temps de réponse, part du cache, taux d'échec, taille des requêtes, mémoire, processeur, coupures). Il ne contient ni message, ni nom, ni identifiant.
+Vercel, qui le reçoit, voit ton adresse IP pendant l'envoi. Elle n'est ni dans le rapport, ni transmise à PostHog, qui garde le rapport.
+C'est facultatif et tu peux changer d'avis. Détails, dont la durée de conservation : https://servitor.thanaen.dev/telemetrie
+
+Help improve servitor?
+Once a week, this machine can send a technical report to the project: the version of the bot, the size of its database in three classes and rounded performance figures (response times, cache share, failure rate, request size, memory, processor, disconnections). It contains no message, no name and no identifier.
+Vercel, which receives it, sees your IP address while it is sent. The address is not in the report and is not passed on to PostHog, which keeps the report.
+It is optional and you can change your mind. Details, including how long it is kept: https://servitor.thanaen.dev/en/telemetry
+
+TEXT
+  # What was typed during the installation answers nothing.
+  local answer=; while read -rs -t 0.1 -n 1000 _; do :; done
+  read -r -t 120 -p "Envoyer ce rapport ? [o/N]   Send this report? [y/N] " answer || { answer=; say; }
+  case "${answer,,}" in o|oui|y|yes) choose on ;; *) choose off ;; esac
+}
+
 case "${1:-}" in
   send) [ -n "${STATE_DIRECTORY:-}" ] || { say "« send » est réservé au service $UNIT."; exit 2; }; send ;;
   show) [[ ${2:-} =~ ^([1-9][0-9]?)?$ ]] || { say "Usage : sudo servitor-telemetry show [1 à 99 jours]"; exit 2; }; show "${2:-}" ;;
-  on|off) # shellcheck source=deploy/lib.sh
-    . /opt/servitor/current/deploy/lib.sh; choose "$1" ;;
+  on|off|ask) # shellcheck source=deploy/lib.sh
+    . /opt/servitor/current/deploy/lib.sh; if [ "$1" = ask ]; then ask; else choose "$1"; fi ;;
   *) say "Usage : sudo servitor-telemetry show [jours] | on | off"; exit 2 ;;
 esac

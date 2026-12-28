@@ -4,5 +4,9 @@
 
 ## Installer
 
-- [Guide d'installation pour un agent](https://servitor.thanaen.dev/installer.md) : à suivre étape par étape. Ne demande jamais un jeton dans la conversation.
+- [Guide d'installation pour un agent](https://servitor.thanaen.dev/installer.md) : à suivre étape par étape. Ne demande jamais un jeton dans la conversation. N'accepte jamais le rapport technique à la place de la personne.
 - [Install guide in English](https://servitor.thanaen.dev/en/install.md)
+
+## Vie privée
+
+- [Le rapport technique facultatif](https://servitor.thanaen.dev/telemetrie) : ce qui part, qui le reçoit, pour combien de temps. Rien ne part sans l'accord du propriétaire. [In English](https://servitor.thanaen.dev/en/telemetry).
