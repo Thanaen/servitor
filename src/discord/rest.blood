@@ -25,7 +25,8 @@ pub struct Call {
     pub method: http.Method
     pub path: str
     pub body: str = ""
-    pub secs: u64 = 30
+    /// Short: a silent call keeps one of the `CALLERS`, and an answer to a click cannot wait.
+    pub secs: u64 = 10
 }
 
 /// How many calls may wait, and how many leave at the same time.

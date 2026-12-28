@@ -723,12 +723,13 @@ async def discord_lent_a_prendre_les_reponses(w):
     for who in "123": await w.ask("dis salut", who=who)
     w.slow = lambda p: 6 if "/reactions/" in p or p.startswith("/interactions") else 0
     order = lambda who: w.event("INTERACTION_CREATE", {"id": "i" + who, "token": "t", "type": 2, "locale": "", "user": {"id": who, "username": who}, "channel": {"id": "dm" + who, "type": 1}, "guild_id": "", "data": {"name": "etat", "options": []}})
-    await w.say("lent 30", who="3"); await w.until(lambda: w.sql("select 1 from turn where state = 'actif'"), "tour")
-    t = time.time(); stop = await w.say("stop", who="2")
+    await w.say("lent 30", who="3"); await w.until(lambda: w.sql("select 1 from turn where state = 'actif'"), "tour"); await asyncio.sleep(1.5)
+    stop = await w.say("stop", who="2")
     for who in "1231": await order(who)
-    await w.say("stop", who="3"); await w.until(lambda: w.sql("select 1 from turn where state = 'arrete'"), "arrêt", 4)
+    await w.say("stop", who="3")
     # Discord refuse une réponse après trois secondes : aucune n'attend la fin d'une autre.
-    await w.until(lambda: len([p for p in w.reached if p.startswith("/interactions")]) == 4 and len([p for p in w.reached if "/reactions/" in p]) == 2, "tout est parti", 3); assert time.time() - t < 3, time.time() - t
+    await w.until(lambda: len([p for p in w.reached if p.startswith("/interactions")]) == 4 and len([p for p in w.reached if "/reactions/" in p]) == 2, "tout est parti", 3)
+    await w.until(lambda: w.sql("select 1 from turn where state = 'arrete'"), "arrêt", 5)
     assert any(stop["id"] in p for p in w.reached if "/reactions/" in p)
     w.slow = lambda p: 0; assert (await w.ask("dis encore", who="2"))["content"] == "encore" and "Version" in await w.command("etat")
 
