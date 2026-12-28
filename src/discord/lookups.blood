@@ -7,6 +7,8 @@ pub struct Held {
     /// The channel it happened in, empty when its order does not matter.
     pub place: str
     pub d: std.json.Value
+    /// When it came, 0 when Discord sent it after an absence.
+    pub heard_ms: i64
 }
 
 /// Asks whether `user` may use the bot or, when it is empty, what the channel `place` is.

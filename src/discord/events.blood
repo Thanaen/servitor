@@ -125,7 +125,7 @@ pub enum Heard {
 }
 
 /// Stores a message and decides, without any model, whether the bot answers.
-pub fn hear(mut db: bsqlite.Database, c: Config, me: str, d: std.json.Value, now: i64) -> Heard needs { std.sys.Fs } fails { bsqlite.Error } {
+pub fn hear(mut db: bsqlite.Database, c: Config, me: str, d: std.json.Value, now: i64, heard_ms: i64 = 0) -> Heard needs { std.sys.Fs } fails { bsqlite.Error } {
     let t = jint(d, "type")
     if t != 0 && t != 19 { return .Nothing }
     let author = jtext(d, "author.id")
@@ -170,7 +170,7 @@ pub fn hear(mut db: bsqlite.Database, c: Config, me: str, d: std.json.Value, now
     let is_order = answer && (order == "stop" || order == "chut" || order == "hush")
     let added = servitor.store.add_message(mut db, servitor.store.Message {
         place_id: p.id, person_id, discord_id: jtext(d, "id"), author: name, body: std.text.trim("$body${forwarded(d)}"), files: files_json(d), reply_to: if jint(d, "message_reference.type") == 1 { "" } else { jtext(d, "message_reference.message_id") },
-        state: if answer && !is_order { servitor.store.WAITING } else { servitor.store.SEEN }, called: choice == .Reply, at: now,
+        state: if answer && !is_order { servitor.store.WAITING } else { servitor.store.SEEN }, called: choice == .Reply, at: now, heard_ms,
     })?
     if added is .None { return .Nothing }
     if direct && p.muted_until > now && !(jbool(d, "author.bot")) { servitor.store.set_muted(mut db, p.id, 0)? }
