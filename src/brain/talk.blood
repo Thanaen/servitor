@@ -20,6 +20,9 @@ pub struct Told {
     pub used: servitor.store.Usage = servitor.store.Usage {}
     /// The last tool call before the last correction: an earlier silence no longer counts.
     pub since: i64 = 0
+    /// When Claude was ready to read, and when it gave its last word, in milliseconds.
+    pub ready_ms: i64 = 0
+    pub said_ms: i64 = 0
 }
 
 /// A question for the model.
@@ -116,6 +119,7 @@ priv fn follow(mut db: bsqlite.Database, c: Config, bot: Bot, q: Question, searc
     let stopping: i64 = 0
     let last_error: str = ""
     let said: str = ""
+    let ready_ms: i64 = 0
     let used = servitor.store.Usage {}
     loop {
         let now = wall()
@@ -151,6 +155,7 @@ priv fn follow(mut db: bsqlite.Database, c: Config, bot: Bot, q: Question, searc
                 let v = jparse(s)
                 let kind = jtext(v, "type")
                 if kind == "" && !s.starts_with("{") { last_error = s.clone() }
+                if kind == "system" && jtext(v, "subtype") == "init" && ready_ms == 0 { ready_ms = wall_ms() }
                 if kind == "system" && jtext(v, "subtype") == "init" && q.tools {
                     let odd = stray_tool(v)
                     if !odd.is_empty() { return broken(pick(c.english, "outil inattendu dans Claude : $odd", "unexpected tool in Claude: $odd")) }
@@ -162,12 +167,13 @@ priv fn follow(mut db: bsqlite.Database, c: Config, bot: Bot, q: Question, searc
                 if kind == "assistant" && used.first_in == 0 { used.first_in = read_in(v, "message.usage"); used.first_cached = jint(v, "message.usage.cache_read_input_tokens") }
                 if kind == "result" {
                     used.tokens_in = read_in(v, "usage")
+                    used.tokens_cached = jint(v, "usage.cache_read_input_tokens")
                     used.tokens_out = jint(v, "usage.output_tokens")
                     if stopping > 0 { return Told { outcome: .Stopped, used } }
                     if jbool(v, "is_error") { return Told { outcome: .Failed(fault_of(if jhas(v, "result") { jtext(v, "result") } else { jtext(v, "errors.0") })), used } }
                     said = std.text.trim("$said\n\n${jtext(v, "result")}")
                     // A correction sent too late for this answer gets its own.
-                    if taken >= sent { return Told { outcome: .Said(said), used, since } }
+                    if taken >= sent { return Told { outcome: .Said(said), used, since, ready_ms, said_ms: wall_ms() } }
                 }
             }
         }
