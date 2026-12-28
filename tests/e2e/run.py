@@ -1145,6 +1145,14 @@ async def coupure_apres_l_annonce(w):
     w.kill(); w.set("insert into place(kind, discord_id, guild_id) values('channel', 'u9', 'g')"); w.up(); await w.until(lambda: late(w, "1"), "réponse"); await asyncio.sleep(1); assert len(late(w, "1")) == 1
 
 @scenario
+async def annonces_refusees(w):
+    # Discord refuse d'un coup beaucoup d'annonces : les réponses qui les suivent sont réessayées sans faire attendre les autres.
+    await known(w, "2"); w.wait = lambda p: 1 if lookup(p) else 0; w.down = lambda p: p.startswith("/interactions")
+    for i in range(24): await etat(w, str(700 + i))
+    await w.until(lambda: len({p for p in w.reached if p.startswith("/webhooks")}) > 8, "les réponses partent"); w.down = lambda p: None
+    n = len(w.replies); await etat(w, "2", "c1"); await w.until(lambda: w.replies[n:], "les autres ont leur réponse", 2.5)
+
+@scenario
 async def discord_limite_les_questions(w):
     # Discord dit quand redemander qui parle : pas de question avant.
     await known(w, "2"); w.down = lambda p: web.json_response({"retry_after": 5.0}, status=429) if lookup(p) else None
