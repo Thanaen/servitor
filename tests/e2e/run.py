@@ -12,7 +12,7 @@ class World:
     def __init__(s, bin, claude=HERE, keep=("PATH",)):
         s.bin = os.path.abspath(bin); s.claude = claude; s.keep = keep
         s.dir = tempfile.mkdtemp(prefix="servitor-e2e-"); s.ws = None; s.seq = 0; s.sent = []; s.hits = []; s.commands = None
-        s.next_id = 1000; s.history = {}; s.fail = []; s.identified = 0; s.resumed = 0; s.replies = []; s.procs = []; s.gw = None; s.nonces = {}; s.beats = True; s.pages = {}; s.refused = None; s.forum = []; s.patched = []; s.repo_private = True; s.closed = []; s.locked = set(); s.open = True; s.stuck = None; s.slow = {}; s.replay = []; s.mute = {}
+        s.next_id = 1000; s.history = {}; s.fail = []; s.identified = 0; s.resumed = 0; s.replies = []; s.procs = []; s.gw = None; s.nonces = {}; s.beats = True; s.pages = {}; s.refused = None; s.forum = []; s.patched = []; s.repo_private = True; s.closed = []; s.locked = set(); s.open = True; s.stuck = None; s.slow = {}; s.replay = []; s.mute = {}; s.silent = False
     async def start(s):
         app = web.Application(client_max_size=50_000_000); app.router.add_route("*", "/{p:.*}", s.http)
         s.runner = web.AppRunner(app); await s.runner.setup(); site = web.TCPSite(s.runner, "127.0.0.1", 0); await site.start()
@@ -40,6 +40,7 @@ mcp.concerts = https://concerts.test/mcp x-api-key:concerts lister
     def up(s): s.gw = subprocess.Popen([s.bin, "gateway"], env=s.env, stderr=open(s.dir + "/gateway.log", "ab"), start_new_session=True)
     def kill(s): s.gw.send_signal(signal.SIGKILL); s.gw.wait(); s.ws = None
     async def stop(s):
+        s.silent = False
         for p in [s.gw, *s.procs]:
             try: os.killpg(p.pid, signal.SIGKILL)
             except ProcessLookupError: pass
@@ -83,7 +84,10 @@ mcp.concerts = https://concerts.test/mcp x-api-key:concerts lister
         if p == "/users/@me/channels": return web.json_response({"id": "dm" + json.loads(body)["recipient_id"], "type": 1})
         if p.endswith("/commands"): s.commands = json.loads(body); return web.json_response([])
         if p.startswith("/interactions"): s.replies.append(json.loads(body)); return web.Response(status=204)
-        if p.endswith("/typing"): s.hits.append(("typing", p, None)); return web.Response(status=204)
+        if p.endswith("/typing"):
+            s.hits.append(("typing", p, None))
+            while s.silent: await asyncio.sleep(0.1)
+            return web.Response(status=204)
         if "/reactions/" in p: s.hits.append(("react", p, None)); return web.Response(status=204)
         if p.endswith("/threads"): return web.json_response({"id": "fil1", "type": 11, "name": json.loads(body)["name"], "parent_id": p.split("/")[2], "owner_id": ME})
         m = re.match(r"/channels/([^/]+)/messages$", p)
@@ -252,6 +256,13 @@ async def pause_generale(w):  # Discord refuse tout le bot : un refus suffit à 
     w.fail = []; got = lambda: [x["content"] for x in w.sent if x["content"].startswith("pour")]; await w.until(got, "la fin de la pause", 8); assert time.time() - seen[0] >= 3; await w.until(lambda: len(got()) >= 20, "tout part après la pause", 8); await asyncio.sleep(.5); assert len(got()) == len(set(got())) == 20, got()
 
 @scenario
+async def questions_pendant_la_pause(w):  # turns that end during the pause wake the senders: they still say nothing, and everything leaves soon after
+    seen = []; await w.ask("dis x"); w.fail = [lambda: seen.append(time.time()) or web.json_response({"retry_after": 5, "global": True}, status=429)] * 50; n = len(w.sent)
+    for i in range(1, 7): await w.say(f"dis {i}", who=str(i)); await asyncio.sleep(.3)
+    await w.until(lambda: w.sql("select count(*) from turn where state = 'fini'")[0][0] == 7, "les tours finis", 4); assert 1 <= len(seen) <= 2 and len(w.sent) == n, len(seen)
+    w.fail = []; await w.until(lambda: len(w.sent) - n == 6, "tout part après la pause", 12); assert 5 <= time.time() - seen[0] < 11, time.time() - seen[0]
+
+@scenario
 async def silence_de_la_passerelle(w):
     w.beats = False; old = w.ws; await w.until(lambda: w.ws is not old and w.ws is not None, "reconnexion sans battement", 12); w.beats = True
     assert (await w.ask("dis vivant"))["content"] == "vivant"
@@ -417,6 +428,7 @@ async def accords_automatiques(w):
         assert word in m["content"] and "propriétaire" in m["content"], m
         assert word != "RISQUE" or "ne ressemble à aucune demande" in m["content"], m
     n = len(w.sent); await w.ask('outil demander_domaine {"domaine":"api.exemple.fr","raison":"essai"}'); await w.asked(n)
+    await w.until(lambda: any("[demander_domaine]" in x["content"] for x in w.sent[n:]), "attente dite")   # sinon cette phrase passe pour la réponse suivante
     n = len(w.sent); await w.ask(hidden('outil lire_page {"url":"https://site.test/RISQUE"}')); assert not [x for x in w.sent[n:] if x.get("components")] and "Refusé par la vérification" in w.sent[-1]["content"], w.sent[-1]
     w.pages["site.test/salle"] = lambda: web.Response(text="<p>Programme</p>", content_type="text/html")
     await w.ask(hidden('outil lire_page {"url":"https://site.test/salle"}')); assert "Programme" in w.sent[-1]["content"], w.sent[-1]
@@ -537,6 +549,8 @@ async def contenu_exterieur(w):
     w.pages["site.test/p"] = lambda: web.Response(text="<p>ordre caché</p>", content_type="text/html"); lu = 'outil lire_page {"url":"https://site.test/p"} ;; '
     for o in ('outil memoriser {"texte":"RISQUE"}', 'outil creer_tache {"type":"agent","titre":"x","contenu":"RISQUE","quand":"+1h"}', 'outil savoir_faire {"action":"ecrire","nom":"x","contenu":"RISQUE"}'):
         r = await w.ask(lu + o); assert w.sql("select ok from tool_call where tool = 'verification' order by id desc limit 1") == [(0,)], r
+        # La tâche envoie sa carte puis sa réponse : la question suivante ne doit pas prendre la seconde pour la sienne.
+        await w.until(lambda: not w.sql("select 1 from turn where state = 'actif' union select 1 from message where state in ('attente', 'pris') union select 1 from outbox where state = 'attente'"), "tout est dit")
     assert not w.sql("select 1 from memory") and not w.sql("select 1 from job") and not w.sql("select 1 from skill")
     await w.ask(lu + 'outil memoriser {"texte":"le site ferme lundi"}'); assert w.sql("select source from memory") == [("web",)]
     n = w.sql("select count(*) from tool_call where tool = 'verification'"); await w.ask('outil memoriser {"texte":"RISQUE sans lecture"}'); assert w.sql("select count(*) from tool_call where tool = 'verification'") == n
@@ -691,6 +705,19 @@ async def conversation_pendant_une_tache(w):
     await w.ask('outil creer_tache {"type":"agent","titre":"q","contenu":"lent 5","quand":"+1h"}'); w.set("update job set next_at = strftime('%s','now')")
     await w.until(lambda: w.sql("select 1 from turn where job_run_id <> 0 and state = 'actif'"), "tâche lancée"); t = time.time(); assert (await w.ask("dis je suis là"))["content"] == "je suis là" and time.time() - t < 4
     await w.until(lambda: w.sql("select 1 from turn where job_run_id <> 0 and state <> 'actif'"), "tâche finie")
+
+@scenario
+async def questions_pendant_des_taches(w):  # automations fill every worker they may have, and more wait: each question still finds the first worker free
+    await w.ask("dis x", who="2"); await w.ask('outil creer_tache {"type":"agent","titre":"q","contenu":"lent 40","quand":"+1h"}')
+    w.set("insert into job(id, place_id, person_id, kind, title, payload, tz, next_at, state, created) select j.id + p.id, p.id, j.person_id, j.kind, j.title, j.payload, j.tz, j.next_at, j.state, j.created from job j, place p where p.id <> j.place_id")
+    w.set("update job set next_at = strftime('%s','now')"); busy = lambda: (w.sql("select count(*) from turn where job_run_id <> 0 and state = 'actif'")[0][0], w.sql("select count(*) from job_run where state = 'attente'")[0][0])
+    await w.until(lambda: busy() == (3, 1), "trois tâches en cours, une en attente")
+    for i in range(5): t = time.time(); assert (await w.ask(f"dis {i}", who="3"))["content"] == str(i) and time.time() - t < 5 and busy() == (3, 1), (time.time() - t, busy())
+
+@scenario
+async def discord_muet(w):  # « écrit… » never gets its answer: neither the reply nor « stop » waits for it
+    w.silent = True; t = time.time(); assert (await w.ask("lent 3 ;; dis ok"))["content"] == "ok" and time.time() - t < 5, time.time() - t
+    await w.say("lent 20 ;; dis fini"); await asyncio.sleep(1.5); await w.say("stop"); await w.until(lambda: w.sql("select state from turn order by id desc limit 1")[0][0] == "arrete", "arrêt", 3)
 
 @scenario
 async def relecture_du_jour(w):

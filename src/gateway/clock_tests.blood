@@ -33,20 +33,27 @@ test "a month with stops: each date runs once, reminders are never lost" {
     }
 }
 
-test "a write ends the rest, silence lets it last, a stamp just made is not trusted" {
+test "a write of anybody or a bell ends the rest, silence lets it last, a stamp just made is not trusted" {
     provide { std.sys.Host } {
         let path = "/tmp/servitor-repos-${std.sys.Clock.now()}.db"
         let a = servitor.store.open(path)?
         defer bsqlite.Database.close(move a)
+        let bell: std.sync.Channel<u8> = std.sync.Channel.new(2)
+        defer std.sync.Channel.release(move bell)
         let start = std.sys.Clock.now()
-        rest("$path-absent", 0, 600)
+        rest("$path-absent", 0, 600, bell)
         assert std.sys.Clock.now() - start >= 600_000_000
+        // Rung before the sleep, and more often than there are sleepers: neither lost nor blocking.
+        for _ in 0..3 { ring(bell) }
+        let rung = std.sys.Clock.now()
+        for _ in 0..2 { rest("$path-absent", 0, 5000, bell) }
+        assert std.sys.Clock.now() - rung < 2_000_000_000
         let seen = servitor.store.stamp(path)
         servitor.store.set_meta(mut a, "x", "1")?
         assert servitor.store.stamp(path) != 0
         for old in [0i64, seen, servitor.store.stamp(path)] {
             let again = std.sys.Clock.now()
-            rest(path, old, 5000)
+            rest(path, old, 5000, bell)
             assert std.sys.Clock.now() - again < 2_000_000_000
         }
         for end in ["", "-wal", "-shm"] { let _ = try std.sys.Fs.remove("$path$end") }

@@ -2,21 +2,46 @@ namespace servitor.app
 
 priv fn new_token() -> str needs { std.sys.Random } { std.text.to_hex(std.sys.Random.bytes(24) ?? []) }
 
-/// Sleeps until another thread writes in the database, and `most` milliseconds at the longest: some work waits
-/// for an hour and not for a write. `seen` is the stamp read before the last look. The system dates files in steps of
-/// a few milliseconds, so two writes can share a stamp: right after a write, one step is enough before looking again.
-pub fn rest(path: str, seen: i64, most: u64) needs { std.sys.Fs, std.sys.Clock } {
+/// Rung after the commit, by a thread of the gateway that just left work for another. One ring wakes one thread, and a
+/// ring that comes before the sleep is kept.
+pub linear struct Bells {
+    /// A message or a click, for the workers.
+    pub work: std.sync.Channel<u8>
+    /// The end of a turn. One for each thread that sends: a shared one would mostly wake a thread that has nothing to send.
+    pub out: Vec<std.sync.Channel<u8>>
+}
+
+pub fn Bells.new(workers: u64) -> Bells {
+    let out: Vec<std.sync.Channel<u8>> = []
+    for _ in 0..SENDERS { out.push(std.sync.Channel.new(1)) }
+    Bells { work: std.sync.Channel.new(workers), out: move out }
+}
+
+pub fn Bells.release(move b: Bells) {
+    let Bells { work, out } = move b
+    std.sync.Channel.release(move work)
+    for o in move out { std.sync.Channel.release(move o) }
+}
+
+/// When the bell is full, enough threads are about to look already.
+pub fn ring(bell: std.sync.Channel<u8>) { let _ = bell.try_send(1u8) }
+
+/// Sleeps until the bell rings or somebody writes in the database, and `most` milliseconds at the longest: some work
+/// waits for an hour and not for a write. Other programs write too, and they have no bell. `seen` is the stamp read
+/// before the last look. The system dates files in steps of a few milliseconds, so two writes can share a stamp: right
+/// after a write, one step is enough before looking again.
+pub fn rest(path: str, seen: i64, most: u64, bell: std.sync.Channel<u8>) needs { std.sys.Fs, std.sys.Clock } {
     let fresh = wall() - seen / 1_000_000_000 <= 1
     let slept: u64 = 0
     while slept < most {
-        std.sys.Clock.sleep(std.time.millis(200))
+        if bell.recv_timeout(200_000_000) is .Ok(_) { return }
         slept += 200
         if fresh || servitor.store.stamp(path) != seen { return }
     }
 }
 
 /// Takes work for ever: conversations first, then granted requests, automations and summaries.
-pub fn work_loop(mut db: bsqlite.Database, c: Config, bot: Bot, talk_only: bool) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
+pub fn work_loop(mut db: bsqlite.Database, c: Config, bot: Bot, bells: Bells, talk_only: bool) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
     while true {
         let token = new_token()
         // Without randomness there is no safe token, so no turn.
@@ -29,8 +54,9 @@ pub fn work_loop(mut db: bsqlite.Database, c: Config, bot: Bot, talk_only: bool)
         let down = std.num.parse_i64(servitor.store.get_meta(mut db, "brain_down_at")?) ?? 0
         let offer = servitor.store.Offer { token, model: c.model.clone(), job_model: c.job_model.clone(), small_model: c.small_model.clone(), talk_only, short_quota: tight, no_brain: down > 0 && now - down < 900, no_summary: meta_time(mut db, "summary_after")? > now, version: VERSION, now }
         match servitor.store.take_work(mut db, offer)? {
-            .Some(w) => do_work(mut db, c, bot, w)?,
-            .None => rest(c.db, seen, 2000),
+            // A turn can write in several places, so in the share of any sender.
+            .Some(w) => { do_work(mut db, c, bot, w)?; for b in bells.out { ring(b) } }
+            .None => rest(c.db, seen, 2000, bells.work),
         }
     }
 }
