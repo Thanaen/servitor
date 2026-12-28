@@ -82,6 +82,15 @@ class Machine:
         assert r.returncode == 0, r.stderr
         return self.bridge.got[before:]
 
+    def command(self, choice):
+        """`on` or `off`, as the owner runs it. Only what needs root or systemd is fake."""
+        lib = self.dir / "paquet/deploy/lib.sh"; lib.parent.mkdir(parents=True, exist_ok=True); lib.write_text("OPT=/opt/servitor\nlink_units() { :; }\n")
+        link = self.dir / "opt/servitor/current"; link.parent.mkdir(parents=True, exist_ok=True); link.unlink(missing_ok=True); link.symlink_to(self.dir / "paquet")
+        for tool, does in (("systemctl", f'echo "$*" >> {self.dir}/systemctl; [ "$1" != is-active ]'), ("setpriv", 'shift 5; exec "$@"'), ("install", ":"), ("ln", ":"), ("chown", ":")):
+            (self.dir / "bin" / tool).write_text(f"#!/bin/bash\n{does}\n"); (self.dir / "bin" / tool).chmod(0o755)
+        (self.dir / "systemctl").unlink(missing_ok=True); r = self.run(choice); assert r.returncode == 0, r.stderr
+        return r.stderr, (self.dir / "systemctl").read_text()
+
     def turn(self, at=FROM + 3600, tools=(), **over):
         self.id += 1
         t = at * 1000
@@ -136,13 +145,9 @@ def silence_sans_accord(m):
         m.lines(text); m.seen()
         for day in range(1, 7):
             m.now(MONDAY + day * 86400); assert m.send() == [], text
-        # The agreement comes back by hand: the week without it stays here.
-        m.set("on"); assert m.send() == [], text
-        # Nor does the week that was only agreed to for a part. The next one leaves.
-        assert re.fullmatch(r"\d+( \d+)+\n", (m.state / "semaine").read_text()), text
-        for week in (1, 2): m.turn(at=MONDAY + (week - 1) * WEEK + 3600)
-        m.now(MONDAY + WEEK + 86400); assert m.send() == [], text
-        m.now(MONDAY + 2 * WEEK + 86400); assert [json.loads(b)["week"] for _, b in m.send()] == ["2027-01-18"], text
+        # « on » comes back by hand: that is not an agreement.
+        m.set("on"); m.turn(at=MONDAY + 3600)
+        for week in (0, 1): m.now(MONDAY + week * WEEK + 6 * 86400); assert m.send() == [], text
     for text in ["telemetry = on", "  telemetry=on  ", "telemetry = off\ntelemetry = on"]:
         m.lines(text); m.seen(); assert len(m.send()) == 1, text
         assert m.send() == [], "deux fois la même semaine"
@@ -155,14 +160,36 @@ def seulement_le_service_envoie(m):
     assert m.run("show").returncode == 0 and not m.bridge.got[m.start:]
 
 
-def premiere_fois(m):
-    for _ in range(30): m.turn(); m.turn(at=MONDAY + 3600)
+def accord_perdu(m):
+    """« on » in the settings, but no readable agreement: nothing leaves until the command `on`."""
+    for week in range(-1, 3): m.turn(at=MONDAY + week * WEEK + 3600)
     for state in [None, "", "abîmé", "1", "1 x", f"{FROM - WEEK}"]:
-        m.now(MONDAY + 2 * 86400); (m.state / "semaine").unlink(missing_ok=True)
+        m.set("on"); (m.state / "semaine").unlink(missing_ok=True)
         if state is not None: (m.state / "semaine").write_text(state)
-        assert m.send() == [] and m.week() == FROM, "une semaine d'avant l'accord"
-        m.now(MONDAY + WEEK + 86400); got = m.send()
-        assert len(got) == 1 and json.loads(got[0][1])["week"] == "2027-01-11"
+        for week in (0, 1): m.now(MONDAY + week * WEEK + 86400); assert m.send() == [], state
+        assert "Aucun accord enregistré" in m.run("send").stderr
+        out = m.run("show").stdout; assert "Aucun accord enregistré" in out and "Envoi : accepté" not in out
+        m.command("on"); assert m.send() == [], "une semaine d'avant l'accord"
+        assert "Envoi : accepté" in m.run("show").stdout
+        m.now(MONDAY + 2 * WEEK + 86400); assert [json.loads(b)["week"] for _, b in m.send()] == ["2027-01-18"], state
+
+
+def eteint_par_la_commande(m):
+    for week in range(-1, 6): m.turn(at=MONDAY + week * WEEK + 3600)
+    # Off by the command, so no passage sees it. Weeks later, the setting and the timer come back by hand.
+    m.seen(); assert len(m.send()) == 1; _, asked = m.command("off")
+    assert "stop servitor-telemetry.timer servitor-telemetry.service" in asked and "disable -q servitor-telemetry.timer" in asked
+    m.set("on")
+    for week in (4, 5): m.now(MONDAY + week * WEEK + 86400); assert m.send() == [], "une semaine où l'envoi était éteint"
+    # Off then on by the command, in the same week: that week leaves, once, and no week that already left.
+    m.seen(FROM - WEEK, FROM); m.set("on"); m.now(MONDAY + 86400); m.command("off"); m.command("on"); assert m.send() == []
+    m.now(MONDAY + WEEK + 86400); assert [json.loads(b)["week"] for _, b in m.send()] == ["2027-01-11"] and m.send() == []
+    assert str(FROM) in (m.state / "semaine").read_text().split()[2:]
+    # A folder that refuses to write: it is off all the same, and it says so.
+    (m.state / "semaine.new").mkdir(); said, asked = m.command("off"); (m.state / "semaine.new").rmdir()
+    assert "telemetry = off" in m.conf.read_text() and "disable -q servitor-telemetry.timer" in asked and "n'a pas pu être noté" in said and "Plus rien ne part" in said
+
+
 
 
 def chaque_reponse(m):
@@ -328,13 +355,13 @@ def horloge_fausse(m):
     # The agreement itself is dated by a wrong clock: nothing leaves, and both commands say how to repair it.
     m.seen(MONDAY + 5 * WEEK); assert on(1) == [] and "L'accord est daté du futur" in m.run("send").stderr
     out = m.run("show").stdout; assert "sudo servitor-telemetry on" in out and "Envoi : accepté" not in out
-    # Off during that time, then on by hand: still nothing from the weeks without an agreement, nor from a week that left.
-    m.set("off"); m.seen(FROM - WEEK, FROM); on(1); m.set("on"); assert on(1) == [] and on(0) == [] and on(2) == [] and on(3) == ["2027-01-25"]
+    # Off during that time, then `on`: still nothing from the weeks without an agreement, nor from a week that left.
+    m.set("off"); m.seen(FROM - WEEK, FROM); on(1); m.command("on"); assert on(1) == [] and on(0) == [] and on(2) == ["2027-01-18"] and on(3) == ["2027-01-25"]
 
 
 def un_autre_rapport_redemande_l_accord(m):
     for _ in range(3): m.turn()
-    for schema in (0, 2): m.seen(schema=schema); assert m.send() == [] and "a changé depuis ton accord" in m.run("send").stderr and "a changé depuis ton accord" in m.run("show").stdout
+    for schema in (2, 9): m.seen(schema=schema); assert m.send() == [] and "a changé depuis ton accord" in m.run("send").stderr and "a changé depuis ton accord" in m.run("show").stdout
     m.seen(); assert len(m.send()) == 1
 
 
@@ -421,7 +448,7 @@ def montre_les_mesures(m):
 
 def main():
     m, bad = Machine(sys.argv[1]), 0
-    tests = [silence_sans_accord, seulement_le_service_envoie, premiere_fois, chaque_reponse, destinataire_muet, rien_que_les_champs, valeurs_justes, seuils, arrondis, memoire_et_processeur, erreurs_et_quota, semaine_calme, version,
+    tests = [silence_sans_accord, seulement_le_service_envoie, accord_perdu, eteint_par_la_commande, chaque_reponse, destinataire_muet, rien_que_les_champs, valeurs_justes, seuils, arrondis, memoire_et_processeur, erreurs_et_quota, semaine_calme, version,
              autour_de_lundi, horloge_fausse, un_autre_rapport_redemande_l_accord, coupure_de_courant, coupures_de_discord, par_la_vraie_sortie, base_illisible, montre_les_mesures]
     for t in tests:
         m.empty(); m.set("on"); m.now(MONDAY + 2 * 86400); m.seen(); m.bridge.plan = 204; m.start = len(m.bridge.got)
