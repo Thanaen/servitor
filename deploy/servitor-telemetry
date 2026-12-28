@@ -15,9 +15,12 @@ last_week() { echo $(( $1 - $(into_week "$1") - WEEK )); } # The start of the la
 measures() { # measures <from> <to>, in seconds
   local db; db=$(setting db)
   sqlite3 -batch -noheader -cmd '.timeout 20000' "file:${db:-/var/lib/servitor/servitor.db}?mode=ro" <<SQL
-WITH talk AS MATERIALIZED (
+WITH every AS MATERIALIZED (
   SELECT * FROM turn WHERE version <> '' AND started >= $1 AND started < $2 AND job_run_id = 0 AND person_id <> 0 AND model <> '' AND state NOT IN ('actif', 'stop', 'arrete')
     AND NOT (state = 'perdu' AND fault = '')), -- Somebody stopped it, then the bot was cut.
+-- After an update, two versions share the week. Mixed, their numbers would say nothing of either: the busiest one is measured.
+main AS (SELECT version FROM every GROUP BY version ORDER BY count(*) DESC, max(id) DESC LIMIT 1),
+talk AS MATERIALIZED (SELECT * FROM every WHERE version = (SELECT version FROM main)),
 done AS (SELECT * FROM talk WHERE state = 'fini'),
 -- A turn runs its tools one after the other, so their times never overlap. WebSearch runs at Anthropic.
 used AS (SELECT sum(ms) x FROM tool_call WHERE turn_id IN (SELECT id FROM done) AND tool <> 'WebSearch' GROUP BY turn_id),
@@ -43,7 +46,7 @@ item(part, name, v, n) AS (
   UNION ALL SELECT part, name || '_p95', x, n FROM ranked WHERE i = (n * 95 + 99) / 100
   UNION ALL SELECT 'pct', name, v, n FROM pct WHERE n > 0)
 SELECT json_object(
-  'version', (SELECT version FROM turn WHERE version <> '' AND state = 'fini' AND started >= $1 AND started < $2 AND (job_run_id > 0 OR person_id > 0) ORDER BY id DESC LIMIT 1),
+  'version', (SELECT coalesce((SELECT version FROM main), version) FROM turn WHERE version <> '' AND state = 'fini' AND started >= $1 AND started < $2 AND (job_run_id > 0 OR person_id > 0) ORDER BY id DESC LIMIT 1),
   'last', (SELECT coalesce(max(id), 0) FROM message),
   'offline', (SELECT coalesce(sum(CAST(value AS INTEGER)), 0) FROM meta WHERE key = 'hors_ligne:' || ($1 / 86400)),
   'items', (SELECT json_group_array(json_object('part', part, 'name', name, 'v', v, 'n', n)) FROM item));
@@ -108,7 +111,7 @@ show() { # show [jours] : the measures of the week of the report, or of the last
   now=$(date +%s); week=$(last_week "$now"); from=$week; to=$((week + WEEK)); h=$(host)
   if [ -n "${1:-}" ]; then from=$((now - $1 * 86400)); to=$((now + 1)); fi
   m=$(measures "$from" "$to")
-  echo "Mesures exactes, du $(date -u -d "@$from" '+%F %H:%M') au $(date -u -d "@$to" '+%F %H:%M') UTC. Elles restent sur cette machine."
+  echo "Mesures exactes de la version $(jq -r '.version // "?"' <<< "$m"), du $(date -u -d "@$from" '+%F %H:%M') au $(date -u -d "@$to" '+%F %H:%M') UTC. Elles restent sur cette machine."
   jq -nr --argjson m "$m" --argjson h "$h" --arg days "${1:-}" '
     def left: . + " " * (36 - length);
     def right: tostring | " " * ([10 - length, 1] | max) + .;
@@ -150,7 +153,7 @@ choose() { # choose on|off : writes the choice, then applies it.
     say "Éteint. Plus rien ne part."
   fi
   # `/confidentialite` tells the members, so it must know.
-  if [ "$old" != "$1" ] && [[ "$old $1" = *on* ]] && systemctl is-active -q servitor-gateway; then systemctl restart servitor-gateway; fi
+  if [ "$old" != "$1" ] && { [ "$old" = on ] || [ "$1" = on ]; } && systemctl is-active -q servitor-gateway; then systemctl restart servitor-gateway; fi
 }
 
 ask() { # Called at the end of an installation. Anything but a clear yes is a no, and the answer is kept.

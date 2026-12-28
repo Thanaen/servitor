@@ -39,7 +39,7 @@ sudo servitor-telemetry off    # stop</pre>
   "tokens": {"context_p50": 20000, "context_p95": 50000, "output_p50": 500},
   "host": {"memory_mb": 64, "cpu_pct": 5, "offline_min": 1}
 }</pre>
-  <p>There is no other field. Every value is rounded and comes from a closed list, published in the <a href="/telemetry.schema.json">schema</a>. A value that rests on too few answers is left out: a median (<code>p50</code>) or a percentage needs 20, a 95th percentile (<code>p95</code>) needs 100.</p>
+  <p>There is no other field. Every value is rounded and comes from a closed list, published in the <a href="/telemetry.schema.json">schema</a>. A value that rests on too few answers is left out: a median (<code>p50</code>) or a percentage needs 20, a 95th percentile (<code>p95</code>) needs 100. If the bot changed version during the week, the answers measured are those of the version that ran the most.</p>
   <div class="wide" tabindex="0"><table>
 <thead><tr><th scope="col">Field</th><th scope="col">What it measures</th></tr></thead>
 <tbody>
