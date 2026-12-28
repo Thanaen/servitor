@@ -21,16 +21,17 @@ pub fn gateway(c: Config) needs { std.tasks.Tasks, http.Client, http.HostLookup,
     try { std.sys.Fs.remove(c.tools)? } catch { _ => {} }
     let door = Door.open_door(c.tools, 0o660)?
     defer std.sys.Net.close_quiet(move door)
-    // Four single threads, then the workers, then as many tool servers. The first worker is kept for
-    // conversations, so automations never make people wait.
+    // Three single threads, then the senders, then the workers, then as many tool servers. The first worker is
+    // kept for conversations, so automations never make people wait.
     let workers = c.workers + 1
-    let all = 4 + workers * 2
+    let first_worker = 3 + SENDERS
+    let all = first_worker + workers * 2
     std.tasks.for_n_unordered(all, all, { i =>
         if i == 0 { thread(c, bot, "discord", 0) }
         else if i == 1 { thread(c, bot, "horloge", 0) }
-        else if i == 2 { thread(c, bot, "envoi", 0) }
-        else if i == 3 { thread(c, bot, "services", 0) }
-        else if i < 4 + workers { thread(c, bot, "travail", i - 4) }
+        else if i == 2 { thread(c, bot, "services", 0) }
+        else if i < first_worker { thread(c, bot, "envoi", i - 3) }
+        else if i < first_worker + workers { thread(c, bot, "travail", i - first_worker) }
         else { tools_thread(c, bot, door) }
     })
 }

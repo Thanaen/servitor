@@ -362,18 +362,17 @@ pub struct Feedback {
 /// Adds a report, or counts it again. Returns its id and whether it is new.
 pub fn add_feedback(mut db: bsqlite.Database, title: str, body: str, grave: bool, now: i64, english: bool) -> (i64, bool) needs { std.sys.Fs } fails { bsqlite.Error } {
     let sig = std.text.join(fts_words(std.text.lower(title)), " ")
+    // The insertion decides: two threads can report the same problem at once.
+    let n = db.exec_params("INSERT INTO feedback(sig, title, body, grave, first, last) VALUES(?, ?, ?, ?, ?, ?) ON CONFLICT(sig) DO NOTHING", [txt(sig), txt(title), txt(body), flag(grave), num(now), num(now)])?
+    if n == 1 { return (db.last_insert_rowid(), true) }
     let old = db.query_params("SELECT id, state FROM feedback WHERE sig = ?", [txt(sig)])?
-    if !old.is_empty() && text_at(old, 0, 1) == "corrige" {
+    if text_at(old, 0, 1) == "corrige" {
         // It was fixed, and it is back: that is news.
-        let _ = db.exec_params("UPDATE feedback SET state = 'nouveau', body = ?, grave = ?, seen = 1, last = ? WHERE id = ?", [txt("${if english { "Fixed once already, and back." } else { "Déjà corrigé une fois, et de retour." }}\n$body"), flag(grave), num(now), num(int_at(old, 0, 0))])?
-        return (int_at(old, 0, 0), true)
+        let first = db.exec_params("UPDATE feedback SET state = 'nouveau', body = ?, grave = ?, seen = 1, last = ? WHERE id = ? AND state = 'corrige'", [txt("${if english { "Fixed once already, and back." } else { "Déjà corrigé une fois, et de retour." }}\n$body"), flag(grave), num(now), num(int_at(old, 0, 0))])?
+        if first == 1 { return (int_at(old, 0, 0), true) }
     }
-    if !old.is_empty() {
-        let _ = db.exec_params("UPDATE feedback SET seen = seen + 1, last = ?, grave = max(grave, ?) WHERE id = ?", [num(now), flag(grave), num(int_at(old, 0, 0))])?
-        return (int_at(old, 0, 0), false)
-    }
-    let _ = db.exec_params("INSERT INTO feedback(sig, title, body, grave, first, last) VALUES(?, ?, ?, ?, ?, ?)", [txt(sig), txt(title), txt(body), flag(grave), num(now), num(now)])?
-    (db.last_insert_rowid(), true)
+    let _ = db.exec_params("UPDATE feedback SET seen = seen + 1, last = ?, grave = max(grave, ?) WHERE id = ?", [num(now), flag(grave), num(int_at(old, 0, 0))])?
+    (int_at(old, 0, 0), false)
 }
 
 /// The issue of a report was closed: `corrige`, or `ecarte` when nothing will be done.

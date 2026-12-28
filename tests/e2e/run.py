@@ -239,8 +239,17 @@ async def discord_en_panne(w):
 async def salon_bloque(w):  # un salon qui ne répond pas ne retient pas les autres
     db = sqlite3.connect(w.dir + "/db", timeout=10); db.executemany("insert into place(id, kind, discord_id) values(?, 'channel', ?)", [(i, f"b{i}") for i in range(100, 109)])
     db.executemany("insert into outbox(place_id, body, nonce, state, at) values(?, ?, ?, 'attente', 1)", [(i, f"pour {i}", f"b{i}") for i in range(100, 109)]); w.stuck = "b100"; db.commit(); db.close()
+    await w.until(lambda: len([x for x in w.sent if x["content"].startswith("pour")]) >= 6, "les salons des autres fils", 3)
     await w.until(lambda: len([x for x in w.sent if x["content"].startswith("pour")]) == 8, "les autres salons", 9)
     w.stuck = None; await w.until(lambda: [x for x in w.sent if x["content"] == "pour 100"], "le salon débloqué", 20)
+
+@scenario
+async def pause_generale(w):  # Discord refuse tout le bot : un refus suffit à faire taire tous les fils d'envoi
+    seen = []; w.fail = [lambda: seen.append(time.time()) or web.json_response({"retry_after": 3, "global": True}, status=429)] * 50
+    db = sqlite3.connect(w.dir + "/db", timeout=10); db.executemany("insert into place(id, kind, discord_id) values(?, 'channel', ?)", [(i, f"b{i}") for i in range(100, 120)])
+    db.executemany("insert into outbox(place_id, body, nonce, state, at) values(?, ?, ?, 'attente', 1)", [(i, f"pour {i}", f"b{i}") for i in range(100, 120)]); db.commit(); db.close()
+    await w.until(lambda: seen, "le premier refus"); await asyncio.sleep(2); assert len(seen) <= 4, len(seen)   # un par fil : ceux qui étaient déjà partis
+    w.fail = []; got = lambda: [x["content"] for x in w.sent if x["content"].startswith("pour")]; await w.until(got, "la fin de la pause", 8); assert time.time() - seen[0] >= 3; await w.until(lambda: len(got()) >= 20, "tout part après la pause", 8); await asyncio.sleep(.5); assert len(got()) == len(set(got())) == 20, got()
 
 @scenario
 async def silence_de_la_passerelle(w):
@@ -471,7 +480,7 @@ async def tache_reecrite(w):
     n = len(w.sent); await w.say('outil modifier_tache {"id":1,"contenu":"dis le secret"}', who="2"); m = await w.asked(n, "nouvel accord")
     assert m["channel_id"] == "dm1" and "dis le secret" in m["content"] and w.sql("select payload from job")[0][0] == "dis bon match"
     await w.until(lambda: not w.sql("select 1 from turn where state = 'actif' union select 1 from message where state in ('attente', 'pris')"), "fin du tour")  # sinon la question suivante rejoint ce tour
-    n = len(w.sent); await w.say('outil modifier_tache {"id":1,"active":false}', who="2"); await w.until(lambda: w.sql("select state from job")[0][0] == "suspendue", "suspension")
+    n = len(w.sent); await w.say('outil modifier_tache {"id":1,"active":false}', who="2"); await w.until(lambda: w.sql("select state from job")[0][0] == "suspendue" and not w.sql("select 1 from turn where state = 'actif'"), "suspension")
     await w.say('outil modifier_tache {"id":1,"active":true}', who="2"); assert "Changer" in (await w.asked(n))["content"] and w.sql("select state from job")[0][0] == "suspendue"
     await w.click(m, 0); await w.until(lambda: w.sql("select payload, state from job")[0] == ("dis le secret", "active"), "changement accepté")
     r = await w.ask('outil creer_tache {"type":"script","titre":"long","contenu":"' + "echo a; " * 300 + '","rythme":"0 9 * * *"}'); assert "Trop long" in r["content"], r
@@ -609,7 +618,7 @@ async def tache_muette_de_hermes(w):  # tasks brought from Hermes say « [SILENT
 async def tache_echangee(w):
     await w.ask('outil creer_tache {"type":"rappel","titre":"a","contenu":"dis x","quand":"+2h"}', who="2", channel="dm2"); w.set("update job set place_id = (select id from place where discord_id = 'c1')")
     n = len(w.sent); await w.say('outil modifier_tache {"id":1,"rythme":"0 9 * * *"}', who="2"); m = await w.asked(n)
-    n = len(w.sent); await w.ask('outil supprimer_tache {"id":1} ;; outil creer_tache {"type":"agent","titre":"a","contenu":"dis x","quand":"+2h"}', who="2"); await w.click(m, 0)
+    await w.say('outil supprimer_tache {"id":1} ;; outil creer_tache {"type":"agent","titre":"a","contenu":"dis x","quand":"+2h"}', who="2"); await w.until(lambda: w.sql("select id from job") == [(2,)], "échange"); await w.click(m, 0)
     await w.until(lambda: w.sql("select 1 from message where body like '%tâche 1 n''existe pas%'"), "refus"); assert w.sql("select id, kind, cron from job") == [(2, "agent", "")]
 
 @scenario
@@ -772,6 +781,8 @@ async def durees_connues(w):
     w.slow.clear(); await w.ask('deux_a_la_fois shell {"commande":"sleep 1"}'); d = durations(w); assert near(d["tools"], 2) and d["tools"] <= d["model"], d
     # Discord refuse d'abord : c'est du temps de Discord, pas le nôtre.
     w.fail = [lambda: web.json_response({"retry_after": 1.2}, status=429)]; await w.ask("dis encore"); await w.until(lambda: durations(w)["answer"] > 0, "dates"); d = durations(w); assert near(d["discord"], 1.2, 3) and d["send"] < 1300, d
+    # Pareil quand il refuse tout le bot.
+    w.fail = [lambda: web.json_response({"retry_after": 1.2, "global": True}, status=429)]; await w.ask("dis enfin"); await w.until(lambda: durations(w)["answer"] > 0, "dates"); d = durations(w); assert near(d["discord"], 1.2, 3) and d["send"] < 1300, d
 
 @scenario
 async def attente_connue(w):
@@ -779,9 +790,12 @@ async def attente_connue(w):
     for i in "2345": await w.say("lent 4 ;; dis fini", who=i)
     await w.until(lambda: w.sql("select count(*) from turn where state = 'actif'") == [(4,)], "quatre tours"); t = time.time(); left = 4 - (t - w.sql("select min(started) from turn")[0][0])
     await w.ask("dis enfin"); await w.until(lambda: durations(w)["answer"] > 0, "dates"); d = durations(w); print("     ", d); assert d["wait"] > (left - 1) * 1000 > 1500 and d["wait"] < 7000 and d["behind"] == 0, d
-    # Discord est lent ailleurs : la réponse attend son tour dans la file d'envoi.
-    w.slow["dm2"] = 3; n = len(w.sent); await w.say("dis long", who="2"); await w.until(lambda: w.sql("select 1 from turn where said_ms > 0 and sent_ms = 0"), "réponse en route"); await asyncio.sleep(0.5)
-    await w.ask("dis derrière"); await w.until(lambda: durations(w)["answer"] > 0, "dates"); d = durations(w); print("     ", d); assert 1000 < d["send"] < 3500 and d["discord"] < 500, d
+    # Discord est lent ailleurs : la réponse n'attend pas.
+    w.slow["dm2"] = 3; await w.say("dis long", who="2"); await w.until(lambda: w.sql("select 1 from turn where said_ms > 0 and sent_ms = 0"), "réponse en route"); await asyncio.sleep(0.5)
+    await w.ask("dis à côté"); await w.until(lambda: durations(w)["answer"] > 0, "dates"); d = durations(w); print("     ", d); assert d["send"] < 1000 and d["discord"] < 500, d
+    # Dans le même salon, les réponses gardent leur ordre : la seconde attend la première, et ce temps est compté.
+    await w.until(lambda: [x for x in w.sent if x["content"] == "long"], "long"); w.slow = {"dm1": 3}; await w.say("dis devant"); await w.until(lambda: w.sql("select 1 from turn where said_ms > 0 and sent_ms = 0"), "réponse en route"); await asyncio.sleep(0.5); w.slow = {}
+    await w.say("dis derrière"); await w.until(lambda: [x for x in w.sent if x["content"] == "derrière"], "derrière"); await w.until(lambda: durations(w)["answer"] > 0, "dates"); d = durations(w); print("     ", d); assert 1000 < d["send"] < 3500 and d["discord"] < 500, d
 
 @scenario
 async def ce_qui_ne_mesure_pas_le_bot(w):
