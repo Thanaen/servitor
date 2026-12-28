@@ -100,7 +100,8 @@ class Machine:
         shutil.rmtree(proc, ignore_errors=True); unit.mkdir(parents=True, exist_ok=True); (proc / "42").mkdir(parents=True)
         hz = os.sysconf("SC_CLK_TCK"); (unit / "cgroup.procs").write_text("42\n"); (proc / "uptime").write_text(f"{50000 + age}.25 1.00\n")
         (proc / "42/stat").write_text(f"42 (un nom) S) S 1 42 42 0 -1 0 1 2 3 4 {cpu * hz // 2} {cpu * hz // 2} 7 7 20 0 9 0 {50000 * hz} 1 1\n")
-        (proc / "42/status").write_text(f"Name:\tx\nVmHWM:\t   {kb} kB\nVmRSS:\t 5 kB\n"); (proc / "42/exe").symlink_to(f"/opt/servitor/versions/{version}/servitor")
+        (proc / "42/status").write_text(f"Name:\tx\nVmHWM:\t   {kb} kB\nVmRSS:\t 5 kB\n")
+        link = self.dir / "opt/servitor/current"; link.parent.mkdir(parents=True, exist_ok=True); link.unlink(missing_ok=True); link.symlink_to(f"/opt/servitor/versions/{version}")
 
     def report(self):
         self.seen(); got = self.send()
