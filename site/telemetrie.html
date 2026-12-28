@@ -39,7 +39,7 @@ sudo servitor-telemetry off    # arrêter</pre>
   "tokens": {"context_p50": 20000, "context_p95": 50000, "output_p50": 500},
   "host": {"memory_mb": 64, "cpu_pct": 5, "offline_min": 1}
 }</pre>
-  <p>Il n’y a pas d’autre champ. Chaque valeur est arrondie et prise dans une liste fermée, publiée dans le <a href="/telemetry.schema.json">schéma</a>. Une valeur qui repose sur trop peu de réponses est laissée de côté : il en faut 20 pour une médiane (<code>p50</code>) ou un pourcentage, 100 pour un 95<sup>e</sup> centile (<code>p95</code>). Si le bot a changé de version dans la semaine, les réponses mesurées sont celles de la version qui a le plus servi.</p>
+  <p>Il n’y a pas d’autre champ. Chaque valeur est arrondie et prise dans une liste fermée, publiée dans le <a href="/telemetry.schema.json">schéma</a>. Une valeur qui repose sur trop peu de réponses est laissée de côté : il en faut 20 pour une médiane (<code>p50</code>) ou un pourcentage, 100 pour un 95<sup>e</sup> centile (<code>p95</code>). Si le bot a changé de version dans la semaine, les réponses mesurées sont celles de la version qui a le plus servi. La mémoire et le processeur ne partent que si cette version tourne encore.</p>
   <div class="wide" tabindex="0"><table>
 <thead><tr><th scope="col">Champ</th><th scope="col">Ce qu’il mesure</th></tr></thead>
 <tbody>
