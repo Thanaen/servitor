@@ -119,7 +119,7 @@ priv fn run_skill(mut db: bsqlite.Database, c: Config, d: std.json.Value, p: ser
     let now = wall()
     if p.muted_until > now { servitor.store.set_muted(mut db, p.id, 0)? }
     servitor.store.touch_member(mut db, p.id, who.id, now)?
-    for u in servitor.domain.find_urls(more) { servitor.store.see_url(mut db, p.id, u.key, now)? }
+    servitor.store.see_urls(mut db, p.id, servitor.domain.find_urls(more), now)?
     let name = match servitor.store.person(mut db, who.id)? { .Some(x) => x.name, .None => "" }
     let _ = servitor.store.add_message(mut db, servitor.store.Message { place_id: p.id, person_id: who.id, discord_id: shown, author: name, body: "Sers-toi de ton savoir-faire « $what ».${if more.is_empty() { "" } else { " $more" }}", state: servitor.store.WAITING, called: true, at: now, heard_ms })?
     ""
