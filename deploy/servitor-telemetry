@@ -150,7 +150,7 @@ choose() { # choose on|off : writes the choice, then applies it.
     say "Éteint. Plus rien ne part."
   fi
   # `/confidentialite` tells the members, so it must know.
-  if [ "$old" != "$1" ] && systemctl is-active -q servitor-gateway; then systemctl restart servitor-gateway; fi
+  if [ "$old" != "$1" ] && [[ "$old $1" = *on* ]] && systemctl is-active -q servitor-gateway; then systemctl restart servitor-gateway; fi
 }
 
 case "${1:-}" in
