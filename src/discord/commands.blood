@@ -28,6 +28,10 @@ pub fn command_list(c: Config) -> Vec<std.json.Value> {
         command(c, ("effacer-historique", "Efface ma copie de cette conversation"), ("clear-history", "Erases my copy of this conversation"), []),
         command(c, ("taches", "Liste les automatisations d'ici"), ("tasks", "Lists the automations of this place"), [page.clone()]),
         command(c, ("supprimer-tache", "Supprime une automatisation"), ("delete-task", "Deletes an automation"), [opt(c, ("numero", "Numéro donné par /taches"), ("number", "Number given by /tasks"), 4, true)]),
+        command(c, ("savoir-faire", "Lance une de mes procédures"), ("skill", "Runs one of my procedures"), [
+            named(c, ("nom", "Laquelle"), ("name", "Which one"), [("type", jn(3)), ("required", jb(true)), ("autocomplete", jb(true))]),
+            opt(c, ("texte", "Ce que tu veux en faire"), ("text", "What you want from it"), 3, false),
+        ]),
         command(c, ("fuseau", "Règle ton fuseau horaire"), ("timezone", "Sets your time zone"), [opt(c, ("nom", "Par exemple Europe/Paris"), ("name", "For example Europe/London"), 3, true)]),
         command(c, ("mode-libre", "Me laisse intervenir sans être appelé"), ("free-mode", "Lets me join in without being called"), [opt(c, ("actif", "Oui ou non"), ("active", "Yes or no"), 5, true)]),
         command(c, ("personnalite", "Règle mon caractère dans ce lieu"), ("personality", "Sets my character in this place"), [opt(c, ("texte", "Vide pour revenir au caractère normal"), ("text", "Empty to go back to my usual self"), 3, false)]),
@@ -83,12 +87,42 @@ pub fn on_interaction(mut db: bsqlite.Database, c: Config, bot: Bot, d: std.json
         .None => respond(c, d, 4, pick(reader, "Je ne connais pas ce lieu.", "I do not know this place."), true),
         .Some(p) => {
             if jint(d, "type") == 3 { on_click(mut db, c, d, who, reader)? }
-            if jint(d, "type") == 2 {
+            let runs = called(jtext(d, "data.name"), "fr") == "savoir-faire"
+            if jint(d, "type") == 4 && runs { offer(c, d, skill_choices(servitor.store.skills(mut db, p.id)?, option_of(d, "nom").as_str() ?? "")) }
+            if jint(d, "type") == 2 && runs {
+                let why = run_skill(mut db, c, d, p, who, reader)?
+                if !why.is_empty() { respond(c, d, 4, why, true) }
+            } else if jint(d, "type") == 2 {
                 let answer = run_command(mut db, Config { english: reader, ..c.clone() }, d, p, who)?
                 respond(c, d, 4, answer, true)
             }
         }
     }
+}
+
+/// The procedures whose name holds what somebody typed so far. Discord refuses a value of more than 100 characters.
+pub fn skill_choices(all: Vec<servitor.store.Skill>, typed: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for s in all { if std.text.lower(s.name).contains(std.text.lower(std.text.trim(typed))) && servitor.domain.char_count(s.name) <= 100 { out.push((s.name.clone(), flat("${s.name} : ${s.about}"))) } }
+    out
+}
+
+/// Asks for a procedure in the name of who typed the command, as if they had written it. Returns why it cannot.
+priv fn run_skill(mut db: bsqlite.Database, c: Config, d: std.json.Value, p: servitor.domain.Place, who: Actor, reader: bool) -> str needs { http.Client, std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    let what = std.text.trim(option_of(d, "nom").as_str() ?? "")
+    let more = std.text.trim(option_of(d, "texte").as_str() ?? "")
+    if skill_here(mut db, p.id, what)? is .None { return pick(reader, "Je n'ai pas de procédure de ce nom ici. Choisis dans la liste proposée.", "I have no procedure with this name here. Choose from the list.") }
+    let heard_ms = wall_ms()
+    // The others see what was asked, and the answer can point to it.
+    let shown = show_command(c, d, "**${flat(what)}**${if more.is_empty() { "" } else { " : $more" }}")
+    if shown.is_empty() { return pick(reader, "Discord n'a pas pris la commande. Réessaie.", "Discord did not take the command. Try again.") }
+    let now = wall()
+    if p.muted_until > now { servitor.store.set_muted(mut db, p.id, 0)? }
+    servitor.store.touch_member(mut db, p.id, who.id, now)?
+    for u in servitor.domain.find_urls(more) { servitor.store.see_url(mut db, p.id, u.key, now)? }
+    let name = match servitor.store.person(mut db, who.id)? { .Some(x) => x.name, .None => "" }
+    let _ = servitor.store.add_message(mut db, servitor.store.Message { place_id: p.id, person_id: who.id, discord_id: shown, author: name, body: "Sers-toi de ton savoir-faire « $what ».${if more.is_empty() { "" } else { " $more" }}", state: servitor.store.WAITING, called: true, at: now, heard_ms })?
+    ""
 }
 
 priv fn on_click(mut db: bsqlite.Database, c: Config, d: std.json.Value, who: Actor, reader: bool) needs { http.Client, std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {

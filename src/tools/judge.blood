@@ -13,6 +13,8 @@ pub struct Ask {
     pub quiet: bool = false
     /// What the others would learn. Only the person can accept, in the conversation: no button, whatever the settings.
     pub reveals: str = ""
+    /// A text too long for the request, joined to it as a file.
+    pub file: str = ""
 }
 
 /// An action that waits for the word of the person served.
