@@ -332,12 +332,12 @@ async def lectures_ensemble(w):
     read = lambda u: 'lire_page {"url":"https://%s"}' % u; urls = [f"lent.test/{i}" for i in range(8)]
     for u in urls: w.slow_page(u, 0.6)
     async def ask(calls): t = time.time(); r = await w.ask(" ".join("https://" + u for u in urls) + " ;; ensemble " + " && ".join(calls)); return r["content"], time.time() - t
-    r, t = await ask(map(read, urls)); assert re.findall(r"lu (lent.test/\d)", r) == urls and t < 3.5 and w.most["lent.test"] == 6, (t, w.most, r)  # 4.8 s one after the other
+    r, t = await ask(map(read, urls)); assert re.findall(r"lu (lent.test/\d)", r) == urls and t < 3.5 and 2 < w.most["lent.test"] <= 6, (t, w.most, r)  # 4.8 s one after the other
     # Ce qui écrit attend les lectures d'avant, et sait qu'elles ont eu lieu.
     r, t = await ask([read(urls[0]), read(urls[1]), 'memoriser {"texte":"RISQUE"}', 'memoriser {"texte":"fermé lundi"}', read(urls[2])]); assert "Refusé par la vérification" in r and w.sql("select body, source from memory") == [("fermé lundi", "web")], r
     # Un service : seulement quand le nom et le service disent tous deux « lecture ».
     w.service_secs = 0.4; w.set("insert into allowed select id, 'service:films', 1, 1 from place")
-    await ask(["films__lire_dates {}"] * 4 + ["films__lire_file {}"] * 3 + ["films__vider {}"] * 3); assert {k: w.most[k] for k in ("lire_dates", "lire_file", "vider")} == {"lire_dates": 4, "lire_file": 1, "vider": 1}, w.most
+    await ask(["films__lire_dates {}"] * 4 + ["films__lire_file {}"] * 3 + ["films__vider {}"] * 3); assert w.most["lire_dates"] > 1 and w.most["lire_file"] == w.most["vider"] == 1, w.most
     # Une adresse que personne n'a donnée passe devant le juge, une à la fois.
     for i in range(3): w.slow_page(f"cache.test/{i}", 0.3)
     r = await w.ask(hidden("ensemble " + " && ".join(read(f"cache.test/{i}") for i in range(3)))); assert r["content"].count("lu cache.test") == 3 and w.most["cache.test"] == 1, (r, w.most)

@@ -5,7 +5,7 @@ namespace servitor.app
 priv const AT_ONCE: u64 = 6
 
 /// Reads of every turn that run together: a page takes memory until it is answered.
-priv const IN_ALL: u64 = 12
+priv const IN_ALL: u64 = 8
 
 /// Calls of one message that may wait for their turn. `claude` never sends more than ten.
 priv const WAITING: u64 = 100

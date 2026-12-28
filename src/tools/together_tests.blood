@@ -36,7 +36,7 @@ test "a call that writes or asks somebody first runs alone" {
     }
 }
 
-test "a site gets six requests at once, all sites twelve, and the first read of a turn always passes" {
+test "a site gets six requests at once, all sites eight, and the first read of a turn always passes" {
     provide { std.sys.Host } {
         let r = Reads.new()
         defer Reads.close(move r)
@@ -46,7 +46,7 @@ test "a site gets six requests at once, all sites twelve, and the first read of 
         assert !r.enter("a.fr", false)
         r.leave("a.fr")
         assert r.enter("a.fr", false)
-        for i in 0..5 { assert r.enter("c$i.fr", false) }
+        assert r.enter("c.fr", false)
         assert !r.enter("d.fr", false) && r.enter("d.fr", true)
         r.leave("d.fr")
         r.leave("b.fr")
