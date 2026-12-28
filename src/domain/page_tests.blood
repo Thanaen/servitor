@@ -28,6 +28,18 @@ test "a page becomes readable text" {
     assert p.links[0].text == "https://site.fr/carte?a=1&b=2"
 }
 
+test "a large page does not take many times its size to read" {
+    let b = WebUrl.parse("https://site.fr/")?
+    for (bit, shown) in [("mot de plus ", "mot de plus mot"), ("mot<br>", "mot\nmot")] {
+        let src: str = ""
+        while src.len() < 1_000_000 { src.push(bit) }
+        let before = std.perf.heap_bytes()
+        let p = read_html(src, b)
+        let took = std.perf.heap_bytes() - before
+        assert p.text.starts_with(shown) && took < 10 * src.len()
+    }
+}
+
 test "broken html never traps" (seed: u64, mut t: std.Tape) {
     let bits: Vec<str> = ["<", ">", "</", "<a href=", "\"", "'", "<!--", "-->", "<script>", "<title>", "é", "&am", "&#x", " ", "\n", "/", "<li>", "x"]
     let s: str = ""
