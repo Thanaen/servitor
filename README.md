@@ -66,7 +66,7 @@ Chacun voit les commandes dans la langue de son Discord, en français ou en angl
 
 **Alerte externe.** Range l'adresse d'un contrôle de type healthchecks.io avec `sudo servitor-secret alert_url`. Le bot la contacte chaque minute tant que tout va bien ; le silence déclenche l'alerte.
 
-**Services MCP.** Une ligne par service dans `servitor.conf`, avec la liste des outils permis. Chaque lieu demande ton accord au premier usage. Le mot `proprietaire` avant les outils te réserve le service.
+**Services MCP.** Une ligne par service dans `servitor.conf`, avec la liste des outils permis. Avec `approvals = demander`, chaque lieu demande ton accord au premier usage. Le mot `proprietaire` avant les outils te réserve le service.
 
 **Rapport technique.** Une fois par semaine, la machine peut envoyer au projet la version du bot, la taille de sa base en trois classes et des mesures de performance arrondies. Il n'y a ni message, ni nom, ni identifiant. Rien ne part tant que tu n'as pas dit oui. Sur une machine déjà installée, la première fois : `sudo /opt/servitor/current/deploy/servitor-telemetry on`. [Ce qui part, qui le reçoit et pour combien de temps](https://servitor.thanaen.dev/telemetrie).
 
@@ -83,7 +83,7 @@ Chacun voit les commandes dans la langue de son Discord, en français ou en angl
 | `hands` | `servitor-hands` | Rien | Lire un secret, la base, ou parler au cerveau |
 | conteneurs | root dans le conteneur seulement | Les fichiers du lieu | Joindre la machine, le réseau local, un autre lieu ou un site que tu n'as pas ouvert |
 
-Une adresse que personne n'a écrite ni affichée demande un accord avant d'être ouverte. L'accord porte sur l'action exacte, montrée en entier : une demande trop longue pour tenir dans un message est refusée. Réécrire, relancer ou répéter une automatisation demande le même accord que la créer. Un domaine ouvert l'est pour les conteneurs de tous les lieux.
+Une adresse que personne n'a écrite ni affichée est relue par un modèle avant d'être ouverte, ou demande un accord avec `approvals = demander`. L'accord porte sur l'action exacte, montrée en entier : une demande trop longue pour tenir dans un message est refusée. Réécrire, relancer ou répéter une automatisation demande le même accord que la créer. Un domaine ouvert l'est pour les conteneurs de tous les lieux.
 
 **Limite connue.** Le navigateur ouvre toute adresse publique, et un clic peut envoyer des données à la page déjà ouverte.
 

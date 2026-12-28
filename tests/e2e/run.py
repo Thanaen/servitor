@@ -399,6 +399,9 @@ async def accords_automatiques(w):
     n = len(w.sent); await w.ask(script % "echo ok"); assert w.sql("select payload from job") == [("echo ok",)] and not [x for x in w.sent[n:] if x.get("components")], w.sent[n:]
     n = len(w.sent); await w.ask(script % "echo RISQUE"); await w.asked(n); assert len(w.sql("select 1 from job")) == 1
     n = len(w.sent); await w.ask(script % "echo Leo", who="2"); m = await w.asked(n); assert m["channel_id"] == "dm1" and "Vérification" not in m["content"] and len(w.sql("select 1 from job")) == 1, m
+    # Là où le propriétaire ne participe pas, le juge n'est même pas consulté.
+    checks = lambda: w.sql("select count(*) from tool_call where tool = 'verification'"); before = checks()
+    n = len(w.sent); await w.ask('outil creer_tache {"type":"agent","titre":"mot","contenu":"dis bon match","rythme":"0 9 * * *","destination":"salon"}'); await w.asked(n); assert checks() == before and len(w.sql("select 1 from job")) == 1
     n = len(w.sent); await w.ask(hidden('outil lire_page {"url":"https://site.test/RISQUE"}')); assert not [x for x in w.sent[n:] if x.get("components")] and "Refusé par la vérification" in w.sent[-1]["content"], w.sent[-1]
     w.pages["site.test/salle"] = lambda: web.Response(text="<p>Programme</p>", content_type="text/html")
     await w.ask(hidden('outil lire_page {"url":"https://site.test/salle"}')); assert "Programme" in w.sent[-1]["content"], w.sent[-1]

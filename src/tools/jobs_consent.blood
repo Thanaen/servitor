@@ -23,7 +23,7 @@ priv fn steady(j: servitor.store.Job) -> servitor.store.Job { servitor.store.Job
 priv struct Need {
     asked: bool
     by_owner: bool
-    /// Whether the judge may give it. Writing where the person takes no part always waits for a click.
+    /// Whether the judge may give it. Never to write where the person takes no part, nor to repeat a command for anybody but the owner.
     may_judge: bool
 }
 
@@ -45,7 +45,8 @@ priv fn ask_job(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str
     let date = servitor.agenda.say_date(tz, j.next_at, c.english)
     let when = if j.cron.is_empty() { date } else { pick(c.english, "au rythme `${j.cron}`, à partir de $date", "on the schedule `${j.cron}`, starting $date") }
     let check = if j.script.is_empty() { "" } else { "\n${pick(c.english, "Commande de contrôle, lancée d'abord :", "Check command, run first:")}\n${exact(j.script)}" }
-    ask_first(name, jobj([("id", jn(j.id)), ("_tache", job_json(j)), ("_avant", job_json(before))]), need.by_owner, "${if j.id == 0 { pick(c.english, "Créer", "Create") } else { pick(c.english, "Changer la tâche ${j.id} :", "Change task ${j.id}:") }} ${pick(c.english, "« ${j.title} »", "“${j.title}”")}$whither, $when${if j.urgent { pick(c.english, ", même quand le quota est presque épuisé", ", even when the quota is almost used up") } else { "" }}.\n$kind\n${exact(j.payload)}$check", need.may_judge)
+    let read = if j.kind != "rappel" && read_outside(mut db, t.turn)? { pick(c.english, "\nÉcrit après avoir lu un contenu extérieur.", "\nWritten after reading outside content.") } else { "" }
+    ask_first(name, jobj([("id", jn(j.id)), ("_tache", job_json(j)), ("_avant", job_json(before))]), need.by_owner, "${if j.id == 0 { pick(c.english, "Créer", "Create") } else { pick(c.english, "Changer la tâche ${j.id} :", "Change task ${j.id}:") }} ${pick(c.english, "« ${j.title} »", "“${j.title}”")}$whither, $when${if j.urgent { pick(c.english, ", même quand le quota est presque épuisé", ", even when the quota is almost used up") } else { "" }}.$read\n$kind\n${exact(j.payload)}$check", need.may_judge)
 }
 
 /// The automation somebody accepted, or why it can no longer run.
