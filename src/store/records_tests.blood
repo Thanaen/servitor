@@ -174,7 +174,7 @@ test "the cache is judged on the first request of conversations" {
         defer bsqlite.Database.close(move db)
         prepare(mut db)?
         assert cache_share(mut db, 0)? is .None
-        for t in [("a", 7i64, 0i64), ("b", 7, 0), ("c", 7, 3), ("d", 0, 0)] { let _ = start_turn(mut db, 1, t.1, t.2, t.0, "m", 10)? }
+        for t in [("a", 7i64, 0i64), ("b", 7, 0), ("c", 7, 3), ("d", 0, 0)] { let _ = start_turn(mut db, 1, t.1, t.2, t.0, "m", "", 10)? }
         end_turn(mut db, 1, "fini", "", 11, Usage { tokens_in: 900, first_in: 100, first_cached: 90 })?
         // Nothing from the cache counts too: it is what must be seen.
         end_turn(mut db, 2, "fini", "", 11, Usage { tokens_in: 100, first_in: 100 })?
@@ -212,9 +212,46 @@ test "a summary waits for more than 90 new messages where the bot takes part, an
         for p in [1i64, 2] { set_summary(mut db, p, "s", 9_999)? }
         end_turn(mut db, 3, "fini", "", now)?
         // Talks of an hour ago and more are read again once a day, not those of the day before.
-        for t in [(4i64, now - 3600), (5, now - 3601), (6, now - 86400)] { end_turn(mut db, start_turn(mut db, t.0, 7, 0, "r${t.0}", "m", t.1)?, "fini", "", now)? }
+        for t in [(4i64, now - 3600), (5, now - 3601), (6, now - 86400)] { end_turn(mut db, start_turn(mut db, t.0, 7, 0, "r${t.0}", "m", "", t.1)?, "fini", "", now)? }
         assert take_work(mut db, Offer { token: "c", ..late.clone() })? == .Some(Work.Review { place_id: 5, turn: 7 })
         end_turn(mut db, 7, "fini", "", now)?
         assert take_work(mut db, Offer { token: "d", ..late.clone() })? is .None
+    }
+}
+
+priv fn dates_of_turn(mut db: bsqlite.Database, token: str) -> (i64, i64, i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let r = db.query_params("SELECT heard_ms, behind, tries FROM turn WHERE token = ?", [txt(token)])?
+    (int_at(r, 0, 0), int_at(r, 0, 1), int_at(r, 0, 2))
+}
+
+test "a turn knows since when people wait, and whether only a worker was missing" {
+    provide { std.sys.Host } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        prepare(mut db)?
+        let said = Message { place_id: 1, person_id: 7, discord_id: "a", author: "x", body: "b", state: WAITING, at: 1, heard_ms: 1000 }
+        let _ = add_message(mut db, said)?
+        let _ = add_message(mut db, Message { discord_id: "b", heard_ms: 1500, ..said.clone() })?
+        let _ = take_work(mut db, offer("t1"))?
+        assert dates_of_turn(mut db, "t1")? == (1000, 0, 0)
+        // Somebody else speaks during this turn: they wait for it, not for a worker.
+        let _ = add_message(mut db, Message { person_id: 8, discord_id: "c", heard_ms: 2000, ..said.clone() })?
+        close_taken(mut db, 1)?
+        end_turn(mut db, 1, "fini", "", 11)?
+        let _ = take_work(mut db, offer("t2"))?
+        assert dates_of_turn(mut db, "t2")? == (2000, 1, 0)
+        // A failure: people still wait since their message, and the next try says it is one.
+        answer_later(mut db, 1, 0, 10, .Failed)?
+        end_turn(mut db, 2, "echec", "x", 11)?
+        let _ = take_work(mut db, offer("t3"))?
+        assert dates_of_turn(mut db, "t3")? == (2000, 1, 1)
+        // The subscription is used up: this wait says nothing about the program.
+        answer_later(mut db, 1, 0, 10, .NoQuota)?
+        end_turn(mut db, 3, "echec", "x", 11)?
+        let _ = take_work(mut db, offer("t4"))?
+        assert dates_of_turn(mut db, "t4")? == (0, 1, 1)
+        // A sudden stop.
+        assert requeue_taken(mut db)? == 1
+        assert db.query("SELECT 1 FROM turn WHERE token = 't4' AND state = 'perdu' AND fault = 'coupure'")?.len() == 1
     }
 }
