@@ -12,7 +12,7 @@ class World:
     def __init__(s, bin, claude=HERE, keep=("PATH",)):
         s.bin = os.path.abspath(bin); s.claude = claude; s.keep = keep
         s.dir = tempfile.mkdtemp(prefix="servitor-e2e-"); s.ws = None; s.seq = 0; s.sent = []; s.hits = []; s.commands = None
-        s.next_id = 1000; s.history = {}; s.fail = []; s.identified = 0; s.resumed = 0; s.replies = []; s.procs = []; s.gw = None; s.nonces = {}; s.beats = True; s.pages = {}; s.refused = None; s.forum = []; s.patched = []; s.repo_private = True; s.closed = []; s.locked = set(); s.open = True
+        s.next_id = 1000; s.history = {}; s.fail = []; s.identified = 0; s.resumed = 0; s.replies = []; s.procs = []; s.gw = None; s.nonces = {}; s.beats = True; s.pages = {}; s.refused = None; s.forum = []; s.patched = []; s.repo_private = True; s.closed = []; s.locked = set(); s.open = True; s.reached = []; s.slow = lambda p: 0
     async def start(s):
         app = web.Application(client_max_size=50_000_000); app.router.add_route("*", "/{p:.*}", s.http)
         s.runner = web.AppRunner(app); await s.runner.setup(); site = web.TCPSite(s.runner, "127.0.0.1", 0); await site.start()
@@ -60,6 +60,7 @@ mcp.concerts = https://concerts.test/mcp x-api-key:concerts lister
             r = s.pages.get(host + str(q.rel_url)); return r() if r else web.Response(status=404)
         assert p.startswith("/api/v10"), p
         p = p[8:]
+        s.reached.append(p); await asyncio.sleep(s.slow(p))
         if not p.startswith("/interactions"): assert q.headers["authorization"] == "Bot jeton-test"
         if p == "/users/@me": return web.json_response({"id": ME, "username": "moka"})
         if p == "/users/@me/guilds": return web.json_response([{"id": "g"}])
@@ -715,6 +716,21 @@ async def marque_de_cache_refusee(w):
     assert [t for (t,) in w.sql("select title from feedback") if "marque de cache" in t]
     # Le refus est retenu : la suite part sans marque, du premier coup.
     r = json.loads((await w.ask("prefixe"))["content"]); assert r["m"] == [] and r["e"] == ["FORCE_PROMPT_CACHING_5M"], r
+
+@scenario
+async def discord_lent_a_prendre_les_reponses(w):
+    # Une réaction ou une réponse à une commande que Discord tarde à prendre ne fait attendre personne.
+    for who in "123": await w.ask("dis salut", who=who)
+    w.slow = lambda p: 6 if "/reactions/" in p or p.startswith("/interactions") else 0
+    order = lambda who: w.event("INTERACTION_CREATE", {"id": "i" + who, "token": "t", "type": 2, "locale": "", "user": {"id": who, "username": who}, "channel": {"id": "dm" + who, "type": 1}, "guild_id": "", "data": {"name": "etat", "options": []}})
+    await w.say("lent 30", who="3"); await w.until(lambda: w.sql("select 1 from turn where state = 'actif'"), "tour")
+    t = time.time(); stop = await w.say("stop", who="2")
+    for who in "1231": await order(who)
+    await w.say("stop", who="3"); await w.until(lambda: w.sql("select 1 from turn where state = 'arrete'"), "arrêt", 4)
+    # Discord refuse une réponse après trois secondes : aucune n'attend la fin d'une autre.
+    await w.until(lambda: len([p for p in w.reached if p.startswith("/interactions")]) == 4 and len([p for p in w.reached if "/reactions/" in p]) == 2, "tout est parti", 3); assert time.time() - t < 3, time.time() - t
+    assert any(stop["id"] in p for p in w.reached if "/reactions/" in p)
+    w.slow = lambda p: 0; assert (await w.ask("dis encore", who="2"))["content"] == "encore" and "Version" in await w.command("etat")
 
 @scenario
 async def cache_selon_le_tour(w):

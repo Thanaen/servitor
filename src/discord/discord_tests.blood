@@ -88,3 +88,16 @@ test "every command has a name in both languages, and Discord accepts them" {
         }
     }
 }
+
+test "a call left when the queue is full keeps nobody waiting" {
+    provide { std.sys.Host } {
+        let calls: std.sync.Channel<Call> = std.sync.Channel.new(1)
+        defer std.sync.Channel.release(move calls)
+        respond(calls, jparse(r#"{"id":"i","token":"t"}"#), 4, "un", true)
+        leave(calls, Call { method: .Put, path: reaction_path("c", "m", "🛑") })
+        let first = calls.try_recv()
+        assert first is .Ok(_)
+        match first { .Ok(x) => { assert x.path == "/interactions/i/t/callback" && x.secs == 3 && jtext(jparse(x.body), "data.content") == "un" }, .Err(_) => {} }
+        assert !(calls.try_recv() is .Ok(_))
+    }
+}
