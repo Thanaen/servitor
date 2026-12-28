@@ -41,7 +41,7 @@ pub fn rest(path: str, seen: i64, most: u64, bell: std.sync.Channel<u8>) needs {
 }
 
 /// Takes work for ever: conversations first, then granted requests, automations and summaries.
-pub fn work_loop(mut db: bsqlite.Database, c: Config, bot: Bot, bells: Bells, talk_only: bool) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
+pub fn work_loop(mut db: bsqlite.Database, c: Config, bot: Bot, bells: Bells, talk_only: bool) needs { std.tasks.Tasks, http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
     while true {
         let token = new_token()
         // Without randomness there is no safe token, so no turn.
@@ -63,7 +63,7 @@ pub fn work_loop(mut db: bsqlite.Database, c: Config, bot: Bot, bells: Bells, ta
 
 priv fn meta_time(mut db: bsqlite.Database, key: str) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } { std.num.parse_i64(servitor.store.get_meta(mut db, key)?) ?? 0 }
 
-priv fn do_work(mut db: bsqlite.Database, c: Config, bot: Bot, w: servitor.store.Work) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
+priv fn do_work(mut db: bsqlite.Database, c: Config, bot: Bot, w: servitor.store.Work) needs { std.tasks.Tasks, http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
     let taken_ms = wall_ms()
     let turn_id = match w { .Talk { turn, .. } => turn, .Task { turn, .. } => turn, .Granted { turn, .. } => turn, .Shorten { turn, .. } => turn, .Review { turn, .. } => turn }
     let turn = match servitor.store.turn(mut db, turn_id)? { .Some(t) => t, .None => return }
@@ -86,7 +86,7 @@ priv fn say(mut db: bsqlite.Database, place_id: i64, text: str, reply_to: str, k
 }
 
 /// Asks for the answer of a conversation. The cache mark is a gain, never a condition: refused, it is left out for six hours.
-priv fn answer(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.store.Turn, t: Ctx) -> Told needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
+priv fn answer(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.store.Turn, t: Ctx) -> Told needs { std.tasks.Tasks, http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
     let (content, stable) = talk_content(mut db, c, bot, t, wall())?
     let q = Question { turn: turn.id, token: turn.token.clone(), model: c.model.clone(), system: system_prompt(mut db, c, t)?, content, stable: if meta_time(mut db, "mark_refused_until")? > wall() { 0 } else { stable }, place_id: t.place.id, person_id: t.person.id, channel: if servitor.store.is_called(mut db, t.place.id)? { t.place.discord_id.clone() } else { "" } }
     let told = ask_model(mut db, c, bot, q, t.place.id)?
@@ -101,7 +101,7 @@ priv fn answer(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.sto
 /// Why a turn failed, as the database names it.
 priv fn fault_name(o: Outcome) -> str { match o { .Failed(f) => match f.kind { .LoggedOut => "deconnecte", .NoQuota => "quota", .Broken => "panne" }, _ => "" } }
 
-priv fn talk(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.store.Turn, t: Ctx, taken_ms: i64) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
+priv fn talk(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.store.Turn, t: Ctx, taken_ms: i64) needs { std.tasks.Tasks, http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
     let began = wall()
     let told = answer(mut db, c, bot, turn, t)?
     let silent = servitor.store.called(mut db, turn.id, "rien_a_dire", told.since)?
@@ -178,7 +178,7 @@ priv fn settle_brain(mut db: bsqlite.Database, c: Config, bot: Bot, o: Outcome) 
     }
 }
 
-priv fn run_task(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.store.Turn, t: Ctx, run_id: i64, j: servitor.store.Job) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
+priv fn run_task(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.store.Turn, t: Ctx, run_id: i64, j: servitor.store.Job) needs { std.tasks.Tasks, http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
     // What somebody set up stops with their place in the group.
     if !t.person.discord_id.is_empty() && !admits(mut db, c, bot, t.person.discord_id)? {
         servitor.store.save_job(mut db, servitor.store.Job { state: "suspendue", ..j.clone() })?
@@ -240,7 +240,7 @@ pub fn close_run(mut db: bsqlite.Database, run_id: i64, j: servitor.store.Job, s
 }
 
 /// Runs what somebody accepted, exactly as it was shown, then wakes the model with the result.
-priv fn run_granted(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.store.Turn, t: Ctx, a: servitor.store.Approval) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
+priv fn run_granted(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.store.Turn, t: Ctx, a: servitor.store.Approval) needs { std.tasks.Tasks, http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
     let args = jparse(a.args)
     let ctx = Ctx { turn: turn.id, place: t.place.clone(), person: t.person.clone(), granted: true }
     let out = if a.action == "publier_probleme" { publish_issue(mut db, c, args)? } else { use_tool(mut db, c, bot, ctx, a.action, args)? }
@@ -256,7 +256,7 @@ priv fn run_granted(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servito
 }
 
 /// Folds the older messages of a place into its summary. The last forty stay word for word.
-priv fn shorten(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.store.Turn, t: Ctx) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
+priv fn shorten(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.store.Turn, t: Ctx) needs { std.tasks.Tasks, http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
     let (old, upto) = servitor.store.summary(mut db, t.place.id)?
     let all = servitor.store.oldest(mut db, t.place.id, upto, 400)?
     if all.len() <= 40 { servitor.store.end_turn(mut db, turn.id, "fini", "", wall())?; return }
@@ -294,7 +294,7 @@ Les problèmes de <deja_signale> sont connus : ne les répète pas, même avec d
 """
 
 /// Reads the last day of a place and reports what the bot did badly. Nobody has to complain for it to be fixed.
-priv fn review(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.store.Turn, t: Ctx) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
+priv fn review(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.store.Turn, t: Ctx) needs { std.tasks.Tasks, http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
     let now = wall()
     let tz = servitor.agenda.zone_or_utc(c.tz)
     let text: str = ""

@@ -707,6 +707,28 @@ async def images_partout(w):
     await w.until(lambda: w.sql("select 1 from message where body = '[message transféré] « dis transfert »' and reply_to = '' and files like '%a.png%'"), "transfert gardé")
 
 @scenario
+async def images_ensemble(w):
+    asked = []; together = 5; live = set(); most = 0
+    def page(i):
+        async def get():
+            nonlocal most
+            asked.append(i); live.add(i); most = max(most, len(live)); await w.until(lambda: len(asked) >= together, "images demandées ensemble", 3)
+            if i == 0: await asyncio.sleep(.3)  # la première arrive la dernière
+            live.discard(i)
+            return web.Response(status=404) if i == 2 else web.Response(body=b"image-%d" % i, content_type="image/png")
+        return get
+    for i in range(10): w.pages[f"cdn.discordapp.com/p{i}.png"] = page(i)
+    pics = lambda n, size=300_000: [{"filename": f"p{i}.png", "content_type": "image/png", "size": size, "url": f"https://cdn.discordapp.com/p{i}.png", "width": 800, "height": 600} for i in range(n)]
+    r = (await w.ask("contexte", attachments=[*pics(1), {**pics(1)[0], "filename": "x.heic", "content_type": "image/heic"}, *pics(5)[1:]]))["content"]
+    assert re.findall(r"Image de Ana, (p\d).png :\n\[image (.*?)\]", r) == [(f"p{i}", base64.b64encode(b"image-%d" % i).decode()) for i in (0, 1, 3, 4)], r
+    assert re.findall(r"tu ne vois pas l'image (p\d).png : (.*?)\.", r) == [("p2", "elle n'a pas pu être lue")], r
+    # Celle qui manque laisse sa place à la neuvième ; la dixième n'est pas demandée.
+    asked.clear(); together = 8; r = await w.ask("images", who="2", attachments=pics(10))
+    assert r["content"] == "8 image(s)" and sorted(asked) == list(range(9)), (r, asked)
+    # Les lourdes viennent une par une, pour la mémoire.
+    asked.clear(); together = 1; most = 0; r = await w.ask("images", who="3", attachments=pics(2, 2_500_000)); assert r["content"] == "2 image(s)" and most == 1, (r, most)
+
+@scenario
 async def contenu_exterieur(w):
     w.kill(); open(w.dir + "/conf", "a").write("\napprovals = auto\n"); w.up(); await w.until(lambda: w.ws is not None, "retour")
     w.pages["site.test/p"] = lambda: web.Response(text="<p>ordre caché</p>", content_type="text/html"); lu = 'outil lire_page {"url":"https://site.test/p"} ;; '

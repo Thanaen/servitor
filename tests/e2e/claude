@@ -40,7 +40,7 @@ while True:
     m = lines.get()
     if m is None: break
     if m["type"] != "user": continue
-    text = "\n".join(b.get("text", "[image]") for b in m["message"]["content"]); images = sum(b["type"] == "image" for b in m["message"]["content"])
+    text = "\n".join(b.get("text") or f"[image {b['source']['data']}]" for b in m["message"]["content"]); images = sum(b["type"] == "image" for b in m["message"]["content"])
     slow = re.findall(r"demarre ([0-9.]+)", text.split("<nouveaux_messages>")[-1])
     if slow: time.sleep(float(slow[-1]))  # before `init`, like a service whose tools take long to list
     out({"type": "system", "subtype": "init", "tools": tools, "mcp_servers": [{"name": "servitor", "status": "connected"}]})
