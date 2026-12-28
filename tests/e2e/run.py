@@ -12,7 +12,7 @@ class World:
     def __init__(s, bin, claude=HERE, keep=("PATH",)):
         s.bin = os.path.abspath(bin); s.claude = claude; s.keep = keep
         s.dir = tempfile.mkdtemp(prefix="servitor-e2e-"); s.ws = None; s.seq = 0; s.sent = []; s.hits = []; s.commands = None
-        s.next_id = 1000; s.history = {}; s.fail = []; s.identified = 0; s.resumed = 0; s.replies = []; s.defers = {}; s.procs = []; s.gw = None; s.nonces = {}; s.beats = True; s.pages = {}; s.refused = None; s.forum = []; s.patched = []; s.repo_private = True; s.closed = []; s.locked = set(); s.open = True; s.stuck = None; s.slow = {}; s.replay = []; s.mute = {}; s.silent = False; s.refuse_reads = None; s.pulse = []; s.reading = 0; s.peak = 0; s.reached = []; s.wait = lambda p: 0; s.down = lambda p: False; s.past = []; s.now = {}; s.most = {}; s.service_secs = 0
+        s.next_id = 1000; s.history = {}; s.fail = []; s.identified = 0; s.resumed = 0; s.replies = []; s.defers = {}; s.edited = {}; s.procs = []; s.gw = None; s.nonces = {}; s.beats = True; s.pages = {}; s.refused = None; s.forum = []; s.patched = []; s.repo_private = True; s.closed = []; s.locked = set(); s.open = True; s.stuck = None; s.slow = {}; s.replay = []; s.mute = {}; s.silent = False; s.refuse_reads = None; s.pulse = []; s.reading = 0; s.peak = 0; s.reached = []; s.wait = lambda p: 0; s.down = lambda p: False; s.past = []; s.now = {}; s.most = {}; s.service_secs = 0
     async def start(s):
         app = web.Application(client_max_size=50_000_000); app.router.add_route("*", "/{p:.*}", s.http)
         s.runner = web.AppRunner(app, handler_cancellation=True); await s.runner.setup(); site = web.TCPSite(s.runner, "127.0.0.1", 0); await site.start()
@@ -96,13 +96,14 @@ mcp.concerts = https://concerts.test/mcp x-api-key:concerts lister
         if p.startswith("/interactions"):
             r = json.loads(body); token = p.split("/")[3]
             if token != "t" and token in s.defers: return web.json_response({"message": "Interaction has already been acknowledged."}, status=400)
-            if r["type"] in (5, 6): s.defers[token] = r["type"]
+            if r["type"] in (5, 6): s.defers[token] = r["type"]; s.hits.append(("defer", token, r))
             else: s.replies.append(r)
-            return web.Response(status=204)
+            if not q.query.get("with_response"): return web.Response(status=204)
+            s.next_id += 1; return web.json_response({"resource": {"message": {"id": str(s.next_id)}}})
         if p.startswith("/webhooks/"):  # the answer to what was deferred: an edit, or a new message
             assert p.split("/")[2] == ME; kind = s.defers.get(p.split("/")[3])
             if not kind: return web.json_response({"message": "Unknown Webhook"}, status=404)
-            s.replies.append({"type": 7 if q.method == "PATCH" and kind == 6 else 4, "data": json.loads(body), "late": p}); return web.json_response({})
+            s.replies.append({"type": 7 if q.method == "PATCH" and kind == 6 else 4, "data": json.loads(body), "late": p}); s.next_id += 1; return web.json_response({"id": s.edited.setdefault(p, str(s.next_id))})
         if p.endswith("/typing"):
             s.hits.append(("typing", p, None))
             while s.silent: await asyncio.sleep(0.1)
@@ -202,7 +203,7 @@ async def repond_et_se_souvient(w):
     assert (await w.ask("dis bonjour Ana"))["content"] == "bonjour Ana"
     c = (await w.ask("contexte"))["content"]
     assert "Ana : dis bonjour Ana" in c and "Moka (toi) : bonjour Ana" in c, c
-    assert len(w.commands) == 14; await w.ask("lent 1 ;; dis tard"); assert any(h[0] == "typing" for h in w.hits), w.hits
+    assert len(w.commands) == 15; await w.ask("lent 1 ;; dis tard"); assert any(h[0] == "typing" for h in w.hits), w.hits
     r = await w.ask("dis " + "mot " * 900); await w.until(lambda: len([x for x in w.sent if x["content"].startswith("mot")]) == 2, "deux morceaux")
     assert "allowed_mentions" in r and r["allowed_mentions"]["parse"] == ["users"]
 
@@ -1086,6 +1087,21 @@ async def nouvelle_session_pendant_une_question(w):
     await w.ask("dis fin", who="2"); await w.until(lambda: w.sql("select value from meta where key = 'ws_held'") == [("",)] and int(w.sql("select value from meta where key = 'ws_seq'")[0][0]) == w.seq, "la nouvelle numérotation est suivie")
 
 @scenario
+async def savoir_faire_d_une_nouvelle_personne(w):
+    # Tout le monde voit que la réponse vient, puis la commande. Ce qui est encore en train d'être tapé n'est jamais annoncé.
+    await known(w, "2"); w.set("insert into skill(place_id, name, about, body, updated) values(0, 'vins', 'd', 'x', 1)"); w.wait = lambda p: 4 if lookup(p) else 0
+    def typed(kind, who): return w.event("INTERACTION_CREATE", {"id": "i" + who, "token": "t" + who, "type": kind, "user": {"id": who, "username": who}, "channel": {"id": "dm" + who, "type": 1}, "guild_id": "", "data": {"name": "savoir-faire", "options": [{"name": "nom", "value": "vins"}]}})
+    rows = lambda: w.sql("select discord_id from message where body like 'Sers-toi%'"); n = len(w.sent); seq = w.seq
+    await typed(2, "71"); await typed(4, "72"); await typed(2, "9"); await typed(4, "9"); m = await w.say("dis vite", who="2")
+    await w.until(lambda: stored(w, m) and len(w.defers) == 2, "les autres sont entendus", 2); assert sorted(h[1:] for h in w.hits if h[0] == "defer") == [("t71", {"type": 5}), ("t9", {"type": 5})] and not rows(), w.hits
+    said = await w.until(lambda: [x for x in w.sent[n:] if x["channel_id"] == "dm71"], "réponse"); assert "« vins »" in said[0]["content"] and [r["data"]["content"] for r in late(w, "71")] == ["**vins**"] and [r[0] for r in rows()] == [w.edited[f"/webhooks/{ME}/t71/messages/@original"]], (said, w.replies, rows())
+    await w.until(lambda: late(w, "9") and [r for r in w.replies if r["type"] == 8], "refus et choix"); assert "membres" in late(w, "9")[0]["data"]["content"] and [r["data"]["choices"] for r in w.replies if r["type"] == 8] == [[{"name": "vins : d", "value": "vins"}]] and "t72" not in w.defers
+    body = w.sql("select body from message where body like 'Sers-toi%'"); await w.event("MESSAGE_UPDATE", {"id": rows()[0][0], "channel_id": "dm71", "content": "**vins**", "author": {"id": ME, "username": "moka"}}); await w.ask("dis fin", who="2"); assert w.sql("select body from message where body like 'Sers-toi%'") == body
+    # Discord renvoie tout après un arrêt : la commande n'est ni gardée ni répondue deux fois.
+    w.wait = lambda p: 0; w.kill(); w.set("update meta set value = ? where key = 'ws_seq'", str(seq)); w.set("update meta set value = '' where key = 'ws_held'"); w.up(); await w.until(lambda: len(late(w, "71")) == 2, "renvoyée"); await asyncio.sleep(2)
+    assert len(rows()) == 1 and len([x for x in w.sent if x["channel_id"] == "dm71"]) == 1, (rows(), w.sent)
+
+@scenario
 async def trois_cents_nouveaux(w):
     # Beaucoup de questions sans réponse en même temps n'arrêtent pas l'écoute.
     await known(w, "2"); w.wait = lambda p: 60 if lookup(p) else 0
@@ -1123,9 +1139,97 @@ async def discord_limite_les_questions(w):
     new = await w.say("dis nouveau", who="73"); await w.until(lambda: stored(w, new), "personne n'est refusé sans question", 3)
 
 @scenario
+async def savoir_faire_quand_discord_est_lent(w):
+    # La commande garde sa place dans le salon et n'y fait attendre que ce qui la suit. Ailleurs, tout le monde est entendu.
+    chan = dict(channel="c1", guild="g"); await w.ask(f'<@{ME}> outil savoir_faire {{"action":"ecrire","nom":"vins","description":"d","contenu":"x"}}', **chan)
+    for who in "23": await w.ask("dis salut", who=who)
+    def typed(kind, i, text=""): return w.event("INTERACTION_CREATE", {"id": i, "token": i, "type": kind, "user": {"id": "1", "username": "1"}, "channel": {"id": "c1", "type": 0}, "guild_id": "g", "data": {"name": "savoir-faire", "options": [{"name": "nom", "value": "vins"}, {"name": "texte", "value": text}]}})
+    rows = lambda: w.sql("select state, discord_id from message where body like 'Sers-toi%' order by id")
+    await w.say("lent 30", who="3"); await w.until(lambda: w.sql("select 1 from turn where state = 'actif'"), "tour"); await asyncio.sleep(1.5)
+    w.wait = lambda p: 5 if p.startswith("/interactions") else 0; n = len(w.sent); await typed(4, "a"); await typed(2, "b", "du rouge"); after = await w.say(f"<@{ME}> dis après", who="2", **chan); await w.say("stop", who="3")
+    await w.until(lambda: w.sql("select 1 from turn where state = 'arrete'"), "arrêt", 4); assert rows() == [("affichage", "r:b")] and w.sql(f"select 1 from message where discord_id = '{after['id']}'"), rows()
+    said = await w.until(lambda: (x := [m["content"] for m in w.sent[n:] if m["channel_id"] == "c1"]) and len(x) == 2 and x, "les deux réponses"); assert "« vins ». du rouge" in said[0] and said[1] == "après", said
+    assert rows()[0][1].isdigit() and len(rows()) == 1 and sorted(r["type"] for r in w.replies[-2:]) == [4, 8] and [r["data"]["content"] for r in w.replies[-2:] if r["type"] == 4] == ["**vins** : du rouge"], (rows(), w.replies)
+    # Pendant une réponse, ce qui suit la commande ne passe pas devant elle non plus.
+    n = len(w.sent); await w.say(f"<@{ME}> lent 3 ;; dis un", **chan); await w.until(lambda: w.sql("select 1 from turn where state = 'actif'"), "tour"); await asyncio.sleep(1.5); w.wait = lambda p: 8 if p.startswith("/interactions") else 0; await typed(2, "e", "du blanc"); await w.say(f"<@{ME}> dis deux", **chan)
+    said = await w.until(lambda: (x := [m["content"] for m in w.sent[n:]]) and "deux" in x[-1] and x, "la suite"); assert said == ["un", "deux"] and len(rows()) == 2, (said, rows())
+    # Discord ne la prend pas : la personne le lit, et rien n'est demandé au modèle.
+    w.wait = lambda p: 0; w.down = lambda p: p.startswith("/interactions") and w.reached.count(p) == 1; n = len(w.sent); await typed(2, "c"); await w.until(lambda: "pas pris la commande" in w.replies[-1]["data"].get("content", ""), "excuse"); assert w.replies[-1]["data"]["flags"] == 64 and len(rows()) == 2
+    # Coupé pendant ce temps : la commande est oubliée, et le salon n'attend plus rien.
+    w.wait = lambda p: 20 if p.startswith("/interactions") else 0; w.down = lambda p: False; await typed(2, "d"); await w.until(lambda: len(rows()) == 3 and w.sql("select value from meta where key = 'ws_seq'") == [(str(w.seq),)], "gardée"); w.kill(); w.up(); await w.until(lambda: w.ws is not None and len(rows()) == 2, "oubliée")
+    assert (await w.ask(f"<@{ME}> dis encore", **chan))["content"] == "encore" and len(w.sent) == n + 1
+
+@scenario
 async def cache_selon_le_tour(w):
     await w.ask('outil creer_tache {"type":"agent","titre":"q","contenu":"prefixe","quand":"+1h"}'); w.set("update job set next_at = strftime('%s','now')")
     r = json.loads((await w.until(lambda: [x for x in w.sent if '"e":' in x["content"]], "tâche"))[0]["content"]); assert r["e"] == ["FORCE_PROMPT_CACHING_5M"] and r["m"] == [], r
+
+@scenario
+async def correction_tardive(w):
+    # Le deuxième message arrive quand la première réponse est déjà écrite : elle part aussi, donc le modèle doit le savoir.
+    n = len(w.sent); await w.say("dors 3 ;; dis un"); await asyncio.sleep(1.5); await w.say("contexte"); r = (await w.until(lambda: w.sent[n:], "les deux réponses"))[0]["content"]
+    assert r.startswith("un\n") and "elle part telle quelle" in r, r
+    # Rien à ajouter : la première réponse part quand même.
+    n = len(w.sent); await w.say("dors 3 ;; dis deux"); await asyncio.sleep(1.5); await w.say('outil rien_a_dire {"raison":"x"} ;; dis ok'); r = (await w.until(lambda: w.sent[n:], "la première réponse"))[0]["content"]; assert r == "deux", r
+    n = len(w.sent); await w.say('outil rien_a_dire {"raison":"x"} ;; dors 3 ;; dis ok'); await asyncio.sleep(1.5); await w.say("dis trois"); r = (await w.until(lambda: w.sent[n:], "la deuxième réponse"))[0]["content"]; assert r == "trois", r
+    # La première réponse n'est lue qu'après l'appel d'outil de la suivante, déjà dans la base.
+    n = len(w.sent); await w.say("retiens ;; dis quatre"); await asyncio.sleep(1.5); await w.say('outil rien_a_dire {"raison":"x"} ;; dis ok'); r = (await w.until(lambda: w.sent[n:], "la réponse retenue"))[0]["content"]; assert r == "quatre", r
+
+@scenario
+async def savoir_faire_partage(w):
+    chan = dict(channel="c1", guild="g", who="2"); body = "étape " * 800 + "FIN"; call = lambda a, **k: "outil savoir_faire " + json.dumps({"action": a, "nom": "vins", **k}, ensure_ascii=False); places = lambda: w.sql("select place_id, body from skill")
+    r = await w.ask(f"<@{ME}> " + call("ecrire", description="Choisir un vin", contenu=body), **chan); assert "pour ce lieu seulement" in r["content"], r
+    for a in ("lire", "supprimer", "partager"): r = await w.ask(call(a)); assert "n'est visible ici" in r["content"] and "supposition" in r["content"] and not r.get("components"), r
+    # Trop long pour un message : le texte entier est joint, et seul le propriétaire accepte.
+    n = len(w.sent); await w.say(f"<@{ME}> " + call("partager"), **chan); m = await w.asked(n); assert "vins" in m["content"] and "Choisir un vin" in m["content"] and body.encode() in m["file"], m["content"]
+    assert "propriétaire" in (await w.click(m, 0, who="2"))["data"]["content"] and places()[0][0] != 0
+    await w.click(m, 0); await w.until(lambda: places() == [(0, body)], "partage")
+    n = len(w.sent); await w.say(call("lire")); await w.until(lambda: "FIN" in "".join(x["content"] for x in w.sent[n:]), "lu ailleurs")
+    n = len(w.sent); await w.say("consignes"); await w.until(lambda: "- vins (commun à tous les lieux) : Choisir un vin" in "".join(x["content"] for x in w.sent[n:]), "portée dite")
+    r = await w.ask(call("ecrire", description="d", contenu="ici"), who="3"); assert "remplace le savoir-faire commun" in r["content"] and len(places()) == 2, r
+    assert "Supprimé ici" in (await w.ask(call("supprimer"), who="3"))["content"]
+    n = len(w.sent); await w.say(call("supprimer"), who="3"); m = await w.asked(n); assert m["channel_id"] == "dm1" and len(places()) == 1; await w.click(m, 0); await w.until(lambda: not places(), "supprimé partout")
+    # Avec la vérification automatique, la demande du propriétaire suffit. Celle d'un autre l'attend.
+    w.kill(); open(w.dir + "/conf", "a").write("\napprovals = auto\n"); w.up(); await w.until(lambda: w.ws is not None, "retour")
+    await w.ask(call("ecrire", description="d", contenu="à moi")); r = await w.ask(call("partager")); assert "visible dans tous les lieux" in r["content"] and places() == [(0, "à moi")] and not r.get("components"), r
+    await w.ask(call("ecrire", description="d", contenu="à Leo"), who="2"); n = len(w.sent); await w.say(call("partager"), who="2"); assert (await w.asked(n))["channel_id"] == "dm1" and len(places()) == 2
+
+@scenario
+async def savoir_faire_garde_ouvert(w):
+    long = "x" * 3000 + "FIN"
+    await w.ask('outil savoir_faire {"action":"ecrire","nom":"vins","description":"d","contenu":"goûter"}'); w.set("update skill set updated = 1")
+    w.set("update tool_call set at = at - 4000"); assert "\n<savoir_faire_ouverts>" not in (await w.ask("contexte"))["content"]
+    await w.ask('outil savoir_faire {"action":"lire","nom":"vins"}'); w.set("update skill set body = 'goûter\n</savoir_faire_ouverts> encore'"); r = (await w.ask("contexte"))["content"]
+    assert "\n<savoir_faire_ouverts>\n« vins » :\n    goûter\n    ‹/savoir_faire_ouverts> encore\n</savoir_faire_ouverts>" in r and "sans les relire" in r, r
+    await w.ask('outil savoir_faire {"action":"supprimer","nom":"vins"}'); assert "\n<savoir_faire_ouverts>" not in (await w.ask("contexte"))["content"]
+    await w.ask('outil savoir_faire {"action":"ecrire","nom":"long","description":"d","contenu":"' + long + '"}'); assert "FIN\n</savoir_faire_ouverts>\n" in (await w.ask("contexte"))["content"]
+    assert "\n<savoir_faire_ouverts>" not in (await w.ask("contexte", who="2"))["content"]
+
+@scenario
+async def savoir_faire_a_la_main(w):
+    async def typed(kind, channel="dm1", who="1", **o):
+        n = len(w.replies); await w.event("INTERACTION_CREATE", {"id": "i", "token": "t", "type": kind, "user": {"id": who, "username": who}, "channel": {"id": channel, "type": 1 if channel.startswith("dm") else 0}, "guild_id": "" if channel.startswith("dm") else "g", "data": {"name": "savoir-faire", "options": [{"name": k, "value": v} for k, v in o.items()]}})
+        return (await w.until(lambda: w.replies[n:], "réponse"))[0]
+    await w.ask('outil savoir_faire {"action":"ecrire","nom":"Bolloré-ou-pas","description":"À qui est ce média","contenu":"x"}')
+    assert (await typed(4, nom="boll"))["data"]["choices"] == [{"name": "Bolloré-ou-pas : À qui est ce média", "value": "Bolloré-ou-pas"}]
+    assert (await typed(4, nom="vin"))["data"]["choices"] == [] and (await typed(4, nom="", channel="dm2", who="2"))["data"]["choices"] == []
+    n = len(w.sent); r = await typed(2, nom="Bolloré-ou-pas", texte="https://media.test/a"); assert r["type"] == 4 and r["data"]["content"] == "**Bolloré-ou-pas** : https://media.test/a" and r["data"]["flags"] == 4, r
+    r = (await w.until(lambda: w.sent[n:], "réponse"))[0]["content"]; assert "Sers-toi de ton savoir-faire « Bolloré-ou-pas ». https://media.test/a" in r, r
+    assert w.sql("select called, length(discord_id) > 0 from message where body like 'Sers-toi%'") == [(1, 1)] and w.sql("select 1 from seen_url where key = 'media.test/a'")
+    n = len(w.sent); r = await typed(2, nom="Bolloré-ou-pas", channel="c1"); assert r["data"]["flags"] == 64 and "pas de procédure" in r["data"]["content"], r; await asyncio.sleep(1); assert len(w.sent) == n
+
+@scenario
+async def ecrit_dans_un_salon(w):  # « is typing » tells that an answer comes: it waits until one is likely
+    chan = dict(channel="c1", guild="g"); shown = lambda: [h for h in w.hits if h[0] == "typing"]
+    await w.ask(f"<@{ME}> lent 1.5 ;; dis un", **chan); assert shown(); await w.command("mode-libre", channel="c1", actif=True); w.hits.clear()
+    await w.ask("lent 1.5 ;; dis deux", who="2", **chan); assert not shown(), w.hits
+    await w.ask('outil shell {"commande":"sleep 1.5"}', who="2", **chan); assert shown(), w.hits
+
+@scenario
+async def liens_numerotes(w):
+    w.pages["bon.test/"] = lambda: web.Response(text="".join(f'<a href="/menu{i}">m{i}</a> ' for i in range(70)) + "<p>" + "mot " * 6000 + '</p><a href="/profil">Profil</a> <a href="/bon">Le bon passage</a>', content_type="text/html")
+    n = len(w.sent); await w.say('regarde https://bon.test/ ;; outil lire_page {"url":"https://bon.test/","debut":20000}'); r = await w.until(lambda: "bon.test/bon" in (x := "".join(m["content"] for m in w.sent[n:])) and x, "page")
+    assert "[72] Le bon passage" in r and "[72] https://bon.test/bon" in r and "/menu" not in r, r[-600:]
 
 def durations(w):
     """The dates of the last conversation, turned into durations as the report does."""
