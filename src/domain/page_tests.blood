@@ -39,9 +39,11 @@ test "broken html never traps" (seed: u64, mut t: std.Tape) {
 
 test "a link keeps the number it has in the text" {
     let b = WebUrl.parse("https://site.fr/")?
-    let p = read_html("<a href='/a'>un</a><p>milieu</p><a href='/b'>deux</a> <a href='/c'>trois</a>", b)
+    let p = read_html("<a href='/a'>un</a><p>${std.text.repeat("mot ", 100)}milieu</p><a href='/b'>deux</a> <a href='/c'>trois</a>", b)
     let half = std.text.find(p.text, "milieu") ?? 0
     assert links_between(p, 0, half, 9) == "[1] https://site.fr/a\n"
     assert links_between(p, half, p.text.len(), 9) == "[2] https://site.fr/b\n[3] https://site.fr/c\n"
+    let label = std.text.find(p.text, "deux") ?? 0
+    assert links_between(p, label, label + 4, 9).starts_with("[2] ") && links_between(p, half, label - 3, 9).starts_with("[2] ")
     assert links_between(p, 0, p.text.len(), 2).contains("[2] https://site.fr/b\nLes suivants")
 }

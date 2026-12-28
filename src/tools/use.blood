@@ -196,7 +196,6 @@ priv fn attempt(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str
         let last = servitor.store.last_message_of(mut db, t.place.id, t.person.id)?
         if last.is_empty() || !react(c, bot.token, t.place.discord_id, last, jtext(args, "emoji")) { return no("Discord a refusé cet emoji.") }
         if jbool(args, "ecrire_aussi") { return yes("C'est fait.") }
-        servitor.store.log_call(mut db, t.turn, "rien_a_dire", "", true, "", now, 0)?
         return yes("C'est fait. Ta réaction est ta réponse : rien d'autre ne partira. Réponds juste « ok ».")
     }
 
@@ -366,7 +365,7 @@ priv fn use_skill(mut db: bsqlite.Database, c: Config, t: Ctx, args: std.json.Va
         servitor.store.save_skill(mut db, servitor.store.Skill { place_id: 0, name: what.clone(), about: jtext(args, "description"), body: jtext(args, "contenu") }, wall())?
         // Two copies would drift apart. A copy that changed meanwhile stays.
         match skill_here(mut db, jint(args, "_lieu"), what)? {
-            .Some(s) => if s.place_id == jint(args, "_lieu") && s.body == jtext(args, "contenu") { let _ = servitor.store.delete_skill(mut db, s.place_id, what)? },
+            .Some(s) => if s.place_id == jint(args, "_lieu") && s.body == jtext(args, "contenu") && s.about == jtext(args, "description") { let _ = servitor.store.delete_skill(mut db, s.place_id, what)? },
             .None => {}
         }
         return yes("« $shown » est maintenant visible dans tous les lieux.")

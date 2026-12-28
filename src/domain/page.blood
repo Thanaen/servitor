@@ -90,9 +90,11 @@ priv fn tidy(raw: str) -> str {
     std.text.Builder.finish(move out).trim()
 }
 
-/// The addresses of the links marked `[n]` in a part of the text, each under its number, `most` at the longest.
+/// The addresses of the links marked `[n]` in a part of the text, each under its number, `most` at the longest. The part is
+/// taken a little wider: a cut may fall inside a link, between its number and its label.
 pub fn links_between(p: Page, from: u64, to: u64, most: u64) -> str {
-    let part = cut(p.text, from, to)
+    let start = p.text.floor_char_boundary(if from > 200 { from - 200 } else { 0 })
+    let part = cut(p.text, start, p.text.floor_char_boundary(std.num.min(to + 8, p.text.len())))
     let out: str = ""
     let shown: u64 = 0
     for i in 0..p.links.len() {

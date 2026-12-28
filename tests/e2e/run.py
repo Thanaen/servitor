@@ -733,6 +733,8 @@ async def correction_tardive(w):
     # Rien à ajouter : la première réponse part quand même.
     n = len(w.sent); await w.say("dors 3 ;; dis deux"); await asyncio.sleep(1.5); await w.say('outil rien_a_dire {"raison":"x"} ;; dis ok'); r = (await w.until(lambda: w.sent[n:], "la première réponse"))[0]["content"]; assert r == "deux", r
     n = len(w.sent); await w.say('outil rien_a_dire {"raison":"x"} ;; dors 3 ;; dis ok'); await asyncio.sleep(1.5); await w.say("dis trois"); r = (await w.until(lambda: w.sent[n:], "la deuxième réponse"))[0]["content"]; assert r == "trois", r
+    # La première réponse n'est lue qu'après l'appel d'outil de la suivante, déjà dans la base.
+    n = len(w.sent); await w.say("retiens ;; dis quatre"); await asyncio.sleep(1.5); await w.say('outil rien_a_dire {"raison":"x"} ;; dis ok'); r = (await w.until(lambda: w.sent[n:], "la réponse retenue"))[0]["content"]; assert r == "quatre", r
 
 @scenario
 async def savoir_faire_partage(w):

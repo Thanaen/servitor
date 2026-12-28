@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Fake `claude`: same stream-json protocol, no model. It obeys orders written in the last message:
-  dis X | outil NOM {json} | deux_a_la_fois NOM {json} | demarre N | lent N | dors N | panne X | deconnecte
+  dis X | outil NOM {json} | deux_a_la_fois NOM {json} | demarre N | lent N | dors N | retiens | panne X | deconnecte
 Several orders are separated by « ;; ». The relay to the tools is the real one."""
 import base64, hashlib, json, os, re, subprocess, sys, threading, time, queue
 a = sys.argv[1:]
 def arg(n): return a[a.index(n) + 1] if n in a else None
-def out(o): print(json.dumps(o), flush=True)
+held = None; calls = 0
+def out(o):
+    if held is None: print(json.dumps(o), flush=True)
+    else: held.append(o)
 system = open(arg("--system-prompt-file"), encoding="utf8").read()
 lines = queue.Queue()
 def reader():
@@ -33,6 +36,7 @@ while True:
     m = lines.get()
     if m is None: break
     if m["type"] != "user": continue
+    late = held is not None
     text = "\n".join(b.get("text", "[image]") for b in m["message"]["content"]); images = sum(b["type"] == "image" for b in m["message"]["content"])
     slow = re.findall(r"demarre ([0-9.]+)", text.split("<nouveaux_messages>")[-1])
     if slow: time.sleep(float(slow[-1]))  # before `init`, like a service whose tools take long to list
@@ -77,14 +81,16 @@ while True:
                 if x["type"] == "control_request": stopped = True
                 else: out({**x, "isReplay": True}); c = x["message"]["content"]; said = "corrigé : " + c[0]["text"].split(" : ")[-1] + (f" + {len(c) // 2} image(s)" if len(c) > 1 else "")
         elif w == "outil":
-            name, _, js = rest.partition(" "); out({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "name": "mcp__servitor__" + name}], "usage": USAGE}})
+            name, _, js = rest.partition(" "); out({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": f"t{calls}", "name": "mcp__servitor__" + name, "input": json.loads(js or "{}")}], "usage": USAGE}})
             r = rpc("tools/call", {"name": name, "arguments": json.loads(js or "{}")})
+            out({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": f"t{calls}", "is_error": not r or r.get("isError", False)}]}}); calls += 1
             said = (said + "\n" if said else "") + f"[{name}] " + ("".join(c.get("text", "<image>") for c in r["content"]) if r else "coupé")
         elif w == "deux_a_la_fois":  # Claude asks for several tools without waiting for the first
             name, _, js = rest.partition(" ")
             for i in (1, 2): mcp.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 1000 + i, "method": "tools/call", "params": {"name": name, "arguments": json.loads(js)}}) + "\n")
             mcp.stdin.flush(); mcp.stdout.readline(); mcp.stdout.readline(); said = "les deux"
         elif w == "demarre": pass
+        elif w == "retiens": held = []  # the lines from here reach the gateway only after the next message is done
         elif w == "dors": time.sleep(float(rest))  # deaf: a message sent meanwhile gets its own answer
         elif w == "bulles": said = "un\n---\ndeux"
         elif w in ("panne_une_fois", "epuise_une_fois"):
@@ -102,3 +108,6 @@ while True:
         else: said = "compris : " + o
     out({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": said}], "usage": USAGE}})
     out({"type": "result", "subtype": "success", "is_error": stopped, "result": said, "usage": USAGE})
+    if late:
+        lines_kept, held = held, None
+        for o in lines_kept: out(o)
