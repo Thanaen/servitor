@@ -69,15 +69,48 @@ pub fn last_own_message(mut db: bsqlite.Database, place_id: i64) -> str from {} 
 }
 
 /// Forgets a message deleted on Discord, everywhere it was copied, and remembers to forget it again after a restore.
-pub fn delete_message(mut db: bsqlite.Database, discord_id: str, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
-    let r = db.query_params("SELECT m.place_id, m.at, m.id <= p.summary_upto FROM message m LEFT JOIN place p ON p.id = m.place_id WHERE m.discord_id = ?", [txt(discord_id)])?
-    if !r.is_empty() {
-        // A summary that covers it is written again without it.
-        if int_at(r, 0, 2) == 1 { set_summary(mut db, int_at(r, 0, 0), "", 0)? }
-        let _ = db.exec_params("UPDATE tool_call SET args = '', result = '' WHERE turn_id IN (SELECT id FROM turn WHERE place_id = ?1 AND started BETWEEN ?2 AND ?2 + 1800)", [num(int_at(r, 0, 0)), num(int_at(r, 0, 1))])?
+pub fn delete_message(mut db: bsqlite.Database, discord_id: str, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } { delete_messages(mut db, [discord_id.clone()], now)? }
+
+/// The same for many at once, in one write. When it fails, each is erased alone: one failure does not save the others.
+pub fn delete_messages(mut db: bsqlite.Database, ids: Vec<str>, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    try { erase(mut db, ids, now)? } catch {
+        e => {
+            // A busy database would make each wait as long.
+            if ids.len() < 2 || e is .Busy { fail e }
+            let bad: Option<bsqlite.Error> = .None
+            for x in ids { if !(bad is .Some(.Busy)) { try { erase(mut db, [x.clone()], now)? } catch { why => { bad = .Some(why) } } } }
+            match bad { .Some(why) => fail why, .None => {} }
+        }
     }
-    let _ = db.exec_params("DELETE FROM message WHERE discord_id = ?", [txt(discord_id)])?
-    let _ = db.exec_params("INSERT INTO tombstone(kind, ref, at) VALUES('message', ?, ?)", [txt(discord_id), num(now)])?
+}
+
+priv fn erase(mut db: bsqlite.Database, ids: Vec<str>, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    db.transaction_immediate { mut d =>
+        let found: Vec<(i64, i64)> = []
+        for x in ids {
+            let r = d.query_params("SELECT m.place_id, m.at, m.id <= p.summary_upto FROM message m LEFT JOIN place p ON p.id = m.place_id WHERE m.discord_id = ?", [txt(x)])?
+            if !r.is_empty() {
+                // A summary that covers it is written again without it.
+                if int_at(r, 0, 2) == 1 { set_summary(mut d, int_at(r, 0, 0), "", 0)? }
+                found.push((int_at(r, 0, 0), int_at(r, 0, 1)))
+            }
+            let _ = d.exec_params("DELETE FROM message WHERE discord_id = ?", [txt(x)])?
+            let _ = d.exec_params("INSERT INTO tombstone(kind, ref, at) VALUES('message', ?, ?)", [txt(x), num(now)])?
+        }
+        if !found.is_empty() {
+            let first = found[0].1
+            let last = first
+            for f in found { first = std.num.min(first, f.1); last = std.num.max(last, f.1) }
+            // Read once for all of them: this may walk the whole table.
+            let turns = d.query_params("SELECT id, place_id, started FROM turn WHERE started >= ? AND started <= ?", [num(first), num(last + 1800)])?
+            for i in 0..turns.len() {
+                let (place, began) = (int_at(turns, i, 1), int_at(turns, i, 2))
+                if (found.any { f => f.0 == place && began >= f.1 && began <= f.1 + 1800 }) {
+                    let _ = d.exec_params("UPDATE tool_call SET args = '', result = '' WHERE turn_id = ?", [num(int_at(turns, i, 0))])?
+                }
+            }
+        }
+    }?
 }
 
 /// The last messages of a place after its summary, oldest first.

@@ -1,0 +1,66 @@
+namespace servitor.store
+
+/// Two places with a summary up to their tenth message, `a0`..`a29` and `b0`..`b29` ten minutes apart, and a turn with a call at the date of each.
+priv fn seed_purge(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    prepare(mut db)?
+    for p in ["a", "b"] {
+        let place = seed_place(mut db, .Channel, p, "g", 0)?
+        for i in 0..30 {
+            let at: i64 = 10_000 + i.to_i64() * 600
+            let id = add_message(mut db, Message { place_id: place.id, person_id: 7, discord_id: "$p$i", author: "x", body: "secret $p$i", state: if i == 29 { TAKEN } else if i == 28 { WAITING } else { SEEN }, at })? ?? 0
+            let turn = start_turn(mut db, place.id, 7, 0, "$p$i", "m", "", at)?
+            if i == 9 { set_summary(mut db, place.id, "résumé", id)? }
+            log_call(mut db, turn, "chercher", "secret", true, "secret", at, 0)?
+        }
+    }
+}
+
+/// What a deletion must do, one message at a time and in the plainest way.
+priv fn forget_plainly(mut db: bsqlite.Database, ids: Vec<str>, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    for x in ids {
+        let _ = db.exec_params("UPDATE place SET summary = '', summary_upto = 0 WHERE id IN (SELECT m.place_id FROM message m JOIN place p ON p.id = m.place_id WHERE m.discord_id = ? AND m.id <= p.summary_upto)", [txt(x)])?
+        let _ = db.exec_params("UPDATE tool_call SET args = '', result = '' WHERE turn_id IN (SELECT t.id FROM turn t JOIN message m ON m.place_id = t.place_id WHERE m.discord_id = ? AND t.started BETWEEN m.at AND m.at + 1800)", [txt(x)])?
+        let _ = db.exec_params("DELETE FROM message WHERE discord_id = ?", [txt(x)])?
+        let _ = db.exec_params("INSERT INTO tombstone(kind, ref, at) VALUES('message', ?, ?)", [txt(x), num(now)])?
+    }
+}
+
+priv fn all_rows(mut db: bsqlite.Database) -> str from {} needs { std.sys.Fs } fails { bsqlite.Error } {
+    let out: str = ""
+    for sql in ["SELECT id || discord_id || body || state FROM message ORDER BY id", "SELECT id || '|' || args || '|' || result FROM tool_call ORDER BY id", "SELECT kind || '|' || ref || '|' || at FROM tombstone ORDER BY id", "SELECT id || '|' || summary || '|' || summary_upto FROM place ORDER BY id", "SELECT rowid FROM message_fts WHERE message_fts MATCH 'secret' ORDER BY rowid"] {
+        let r = db.query(sql)?
+        for i in 0..r.len() { out.push("${text_at(r, i, 0)}\n") }
+        out.push("--\n")
+    }
+    out
+}
+
+test "many messages deleted at once leave the same rows as one after the other" {
+    provide { std.sys.Host } {
+        let lists: Vec<Vec<str>> = [["a3"], ["a29"], ["inconnu"], [], ["a3", "a4", "a3", "inconnu", "", "a20", "a28", "a29"], ["a29", "b2", "a0", "b28"], ["b15", "b16"], ["a9"], ["a10"], ["a9", "b9"]]
+        for ids in lists {
+            let one = bsqlite.Database.open_memory_rw()?
+            defer bsqlite.Database.close(move one)
+            let many = bsqlite.Database.open_memory_rw()?
+            defer bsqlite.Database.close(move many)
+            seed_purge(mut one)?
+            seed_purge(mut many)?
+            forget_plainly(mut one, ids, 99)?
+            delete_messages(mut many, ids, 99)?
+            assert all_rows(mut one)? == all_rows(mut many)?
+        }
+    }
+}
+
+test "one message that cannot be erased does not save the others" {
+    provide { std.sys.Host } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        seed_purge(mut db)?
+        let _ = db.exec("CREATE TRIGGER broken BEFORE DELETE ON message WHEN old.discord_id = 'a4' BEGIN SELECT RAISE(ABORT, 'broken'); END")?
+        let got = try delete_messages(mut db, ["a3", "a4", "a5"], 99)
+        assert got is .Err(_)
+        for x in ["a3", "a5"] { assert message_by_discord(mut db, x)? is .None }
+        assert message_by_discord(mut db, "a4")? is .Some(_)
+    }
+}

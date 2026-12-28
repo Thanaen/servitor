@@ -399,6 +399,17 @@ async def effacement(w):
     assert w.sql("select count(*) from message where body='dis motsecret'")[0][0] == 0; await w.command("effacer-historique"); assert w.sql("select count(*) from message")[0][0] == 0
 
 @scenario
+async def effacement_en_nombre(w):
+    ids = [(await w.say(f"dis motsecret {i}"))["id"] for i in range(4)]; await w.until(lambda: w.sql("select count(*) from message where person_id = 0 and discord_id is not null")[0][0] and not w.sql("select 1 from message where state <> 'vu'"), "réponses")
+    left = lambda: [x[0] for x in w.sql("select discord_id from message where body like 'dis %' order by id")]; late = w.msg("dis en retard")
+    await w.event("MESSAGE_DELETE_BULK", {"ids": [ids[0], "inconnu", ids[0], late["id"]], "channel_id": "dm1"}); await w.event("MESSAGE_CREATE", late); await w.command("confidentialite"); assert left() == ids[1:], left()
+    # Un message que la base refuse d'effacer arrête le service, comme avant, mais une fois les autres partis.
+    w.set(f"create trigger refus before delete on message when old.discord_id = '{ids[2]}' begin select raise(abort, 'refus'); end")
+    await w.event("MESSAGE_DELETE_BULK", {"ids": ids[1:], "channel_id": "dm1"}); end = time.time() + 15
+    while w.gw.poll() is None and time.time() < end: await asyncio.sleep(0.05)
+    assert w.gw.poll() is not None and left() == [ids[2]], left()
+
+@scenario
 async def import_de_hermes(w):
     h = w.dir + "/hermes"; [os.makedirs(h + d) for d in ("/memories", "/cron", "/scripts", "/skills/perso/vins")]
     open(h + "/memories/MEMORY.md", "w").write("Ana aime le thé\n§\nclé api_key=abcdefghijklmnop1234\n"); open(h + "/SOUL.md", "w").write("Tu parles en alexandrins.")
