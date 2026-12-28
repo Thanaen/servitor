@@ -61,14 +61,27 @@ priv fn attribute(tag: str, name: str) -> Option<str> {
     }
 }
 
+/// Adds a line to `out` with one space between its words. Returns whether it had any.
+/// It walks through the line: a list of the words of a large page takes six times its size.
+priv fn add_words(line: str, mut out: std.text.Builder) -> bool {
+    let any = false
+    let i: u64 = 0
+    while i < line.len() {
+        let end = std.text.skip_bytes(line, i, { b => b != ' ' })
+        let word = line[i..end].trim_view()
+        if !word.is_empty() {
+            if any { out.push_str(" ") }
+            out.push_str(word)
+            any = true
+        }
+        i = end + 1
+    }
+    any
+}
+
 priv fn squeeze(line: str) -> str from {} {
     let words = std.text.Builder.new()
-    for w in line.split(" ") {
-        let t = w.trim()
-        if t.is_empty() { continue }
-        if words.len() > 0 { words.push_str(" ") }
-        words.push_str(t)
-    }
+    let _ = add_words(line, mut words)
     std.text.Builder.finish(move words)
 }
 
@@ -76,16 +89,13 @@ priv fn squeeze(line: str) -> str from {} {
 priv fn tidy(raw: str) -> str {
     let out = std.text.Builder.new()
     let blank = true
-    for line in raw.lines() {
-        let words = squeeze(line)
-        if words.is_empty() {
-            if !blank { out.push_str("\n") }
-            blank = true
-        } else {
-            out.push_str(words)
-            out.push_str("\n")
-            blank = false
-        }
+    let i: u64 = 0
+    while i < raw.len() {
+        let end = std.text.skip_bytes(raw, i, { b => b != '\n' })
+        let any = add_words(raw[i..end], mut out)
+        if any || !blank { out.push_str("\n") }
+        blank = !any
+        i = end + 1
     }
     std.text.Builder.finish(move out).trim()
 }
