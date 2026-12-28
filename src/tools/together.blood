@@ -45,7 +45,8 @@ priv fn read_from(mut db: bsqlite.Database, c: Config, t: servitor.store.Turn, q
         let u = try servitor.domain.WebUrl.parse(jtext(q, "params.arguments.url"))
         return match u { .Ok(x) => if servitor.store.has_seen_url(mut db, t.place_id, x.key)? { x.host.clone() } else { "" }, .Err(_) => "" }
     }
-    let cut_at = match std.text.find(name, "__") { .Some(i) => i, .None => return "" }
+    let cut_at = std.text.find(name, "__") ?? 0
+    if cut_at == 0 { return "" }
     let tool_name = servitor.domain.cut(name, cut_at + 2, name.len())
     let x = match context_of(mut db, t)? { .Some(x) => x, .None => return "" }
     for s in c.mcp {
