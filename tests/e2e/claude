@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Fake `claude`: same stream-json protocol, no model. It obeys orders written in the last message:
-  dis X | outil NOM {json} | deux_a_la_fois NOM {json} | demarre N | lent N | panne X | deconnecte
+  dis X | outil NOM {json} | deux_a_la_fois NOM {json} | demarre N | lent N | panne X | deconnecte | outils
 Several orders are separated by « ;; ». The relay to the tools is the real one."""
 import base64, hashlib, json, os, re, subprocess, sys, threading, time, queue
 a = sys.argv[1:]
@@ -64,6 +64,7 @@ while True:
         elif w == "refuse_marque" and any("cache_control" in b for b in m["message"]["content"]):
             out({"type": "result", "subtype": "success", "is_error": True, "result": "API Error: 400 A maximum of 4 blocks with cache_control may be provided. Found 5."}); sys.exit(1)
         elif w == "contexte": said = text[-1800:]
+        elif w == "outils": said = " ".join(tools)
         elif w == "images": said = f"{images} image(s)"
         elif w == "consignes": said = system
         elif w == "souvenirs": said = known(text) or "aucun souvenir"

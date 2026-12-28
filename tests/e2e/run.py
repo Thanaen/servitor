@@ -12,7 +12,7 @@ class World:
     def __init__(s, bin, claude=HERE, keep=("PATH",)):
         s.bin = os.path.abspath(bin); s.claude = claude; s.keep = keep
         s.dir = tempfile.mkdtemp(prefix="servitor-e2e-"); s.ws = None; s.seq = 0; s.sent = []; s.hits = []; s.commands = None
-        s.next_id = 1000; s.history = {}; s.fail = []; s.identified = 0; s.resumed = 0; s.replies = []; s.procs = []; s.gw = None; s.nonces = {}; s.beats = True; s.pages = {}; s.refused = None; s.forum = []; s.patched = []; s.repo_private = True; s.closed = []; s.locked = set(); s.open = True; s.stuck = None; s.slow = {}; s.replay = []
+        s.next_id = 1000; s.history = {}; s.fail = []; s.identified = 0; s.resumed = 0; s.replies = []; s.procs = []; s.gw = None; s.nonces = {}; s.beats = True; s.pages = {}; s.refused = None; s.forum = []; s.patched = []; s.repo_private = True; s.closed = []; s.locked = set(); s.open = True; s.stuck = None; s.slow = {}; s.replay = []; s.mute = {}
     async def start(s):
         app = web.Application(client_max_size=50_000_000); app.router.add_route("*", "/{p:.*}", s.http)
         s.runner = web.AppRunner(app); await s.runner.setup(); site = web.TCPSite(s.runner, "127.0.0.1", 0); await site.start()
@@ -48,7 +48,8 @@ mcp.concerts = https://concerts.test/mcp x-api-key:concerts lister
         host = q.headers.get("x-upstream", ""); body = await q.read(); p = "/" + q.match_info["p"]
         if host == "gateway.test" or host == "gateway.discord.gg": return await s.socket(q)
         if host == "local" and p == "/mcp": s.hits.append(("local", json.loads(body)["method"], None))
-        if host == "concerts.test" or host == "local" and p == "/mcp": return s.mcp(q, body)
+        if host in s.mute: s.hits.append(("muet", host, None)); await asyncio.sleep(s.mute[host])
+        if host in ("concerts.test", "films.test", "livres.test") or host == "local" and p == "/mcp": return s.mcp(q, body)
         if host == "api.github.com":
             if q.method == "GET": return web.json_response(s.closed if p.endswith("/issues") else {"private": s.repo_private})
             s.hits.append((host, p, json.loads(body))); return web.json_response({"html_url": "https://github.com/moi/servitor/issues/1"}, status=201)
@@ -331,6 +332,19 @@ async def service_local(w):
     await w.ask('outil ici__lister {}'); m = (await w.until(lambda: [x for x in w.sent if x.get("components")], "accord"))[0]
     await w.click(m, 1); await w.until(lambda: [h for h in w.hits if h[0] == "local" and h[1] == "tools/call"], "appel local")
     n = len([h for h in w.hits if h[0] == "local"]); await w.ask(f'outil lire_page {{"adresse":"http://127.0.0.1:{w.port}/mcp"}}'); assert len([h for h in w.hits if h[0] == "local"]) == n, w.hits
+
+@scenario
+async def service_muet(w):
+    def up(): w.up(); return w.until(lambda: w.ws is not None, "retour")
+    w.kill(); open(w.dir + "/conf", "a").write("\n" + "".join(f"mcp.{n} = https://{n}.test/mcp x-api-key:concerts lister\n" for n in ("films", "livres"))); w.mute = {"concerts.test": 60, "films.test": 60, "livres.test": 60}; await up()
+    async def tools(): t = time.time(); r = (await w.ask("outils"))["content"].split(); assert time.time() - t < 10 and "mcp__servitor__memoriser" in r, r; return sorted(x.split("__")[2] for x in r if "__lister" in x)
+    def later(): w.set("update meta set value = '1' where key like 'mcp_failed:%' and value != ''")  # more than three minutes
+    assert await tools() == []; log = open(w.dir + "/gateway.log").read(); assert "service films : pas de liste" in log and "films.test ne répond pas" in log and "mcp-secret" not in log, log
+    n = len(w.hits); assert await tools() == [] and not [h for h in w.hits[n:] if h[0] == "muet"], w.hits[n:]
+    w.mute = {"concerts.test": 3}; later()  # two answer again, one takes 9 s for its list: no turn waits for it
+    await w.until(lambda: len(w.sql("select 1 from meta where key like 'mcp:%'")) == 3, "listes", 25); assert await tools() == ["concerts", "films", "livres"]
+    w.kill(); w.mute = {}; w.set("delete from meta where key = 'mcp:films'"); w.set("update meta set value = strftime('%s','now') where key = 'mcp_failed:films'"); await up(); assert await tools() == ["concerts", "films", "livres"]  # a start asks at once
+    w.mute = {"concerts.test": 60}; w.set("update meta set value = json_set(value, '$.at', 0) where key = 'mcp:concerts'"); assert await tools() == ["concerts", "films", "livres"]  # its last tools stay
 
 @scenario
 async def signalement(w):

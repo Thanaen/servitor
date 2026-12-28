@@ -14,7 +14,9 @@ priv fn rpc_answer(r: Reply) -> std.json.Value {
 }
 
 /// One exchange with an external MCP server. The key never leaves the gateway.
-priv fn rpc(c: Config, s: McpServer, method: str, params: std.json.Value) -> std.json.Value needs { http.Client, std.sys.Fs } fails { WebFail } {
+/// `within` limits the whole exchange, in seconds. At 0, each request has its own limit.
+priv fn rpc(c: Config, s: McpServer, method: str, params: std.json.Value, within: u64 = 0) -> std.json.Value needs { http.Client, std.sys.Fs, std.sys.Clock } fails { WebFail } {
+    let began = std.sys.Clock.now()
     let local = s.url.starts_with("http://127.0.0.1:")
     let head: Vec<(str, str)> = [("content-type", "application/json"), ("accept", "application/json, text/event-stream"), ("user-agent", "servitor")]
     if s.secret != "-" {
@@ -22,21 +24,29 @@ priv fn rpc(c: Config, s: McpServer, method: str, params: std.json.Value) -> std
         let colon = std.text.find(s.secret, ":") ?? 0
         let name = if colon == 0 { s.secret.clone() } else { servitor.domain.cut(s.secret, colon + 1, s.secret.len()) }
         let key = secret(c, name)
-        if key.is_empty() { fail WebFail { why: "il manque le secret $name" } }
+        if key.is_empty() { fail WebFail { why: "il manque le secret de ${s.name}" } }
         if colon == 0 { head.push(("authorization", "Bearer $key")) } else { head.push((servitor.domain.cut(s.secret, 0, colon), key)) }
     }
     let hello = jobj([("jsonrpc", js("2.0")), ("id", jn(1)), ("method", js("initialize")), ("params", jobj([("protocolVersion", js("2025-06-18")), ("capabilities", jobj([])), ("clientInfo", jobj([("name", js("servitor")), ("version", js(VERSION))]))]))])
-    let r = call(c, .Post, s.url, head, std.bytes.of_str(hello.encode()), 2_000_000, 30, local)?
+    let r = call(c, .Post, s.url, head, std.bytes.of_str(hello.encode()), 2_000_000, time_left(s, began, within, 30)?, local)?
     if !r.ok() { fail WebFail { why: "${s.name} répond ${r.status}" } }
     if !r.session.is_empty() { head.push(("mcp-session-id", r.session.clone())) }
     head.push(("mcp-protocol-version", if jhas(rpc_answer(r), "result.protocolVersion") { jtext(rpc_answer(r), "result.protocolVersion") } else { "2025-06-18" }))
-    let _ = call(c, .Post, s.url, head, std.bytes.of_str(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#), 100_000, 30, local)?
+    let _ = call(c, .Post, s.url, head, std.bytes.of_str(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#), 100_000, time_left(s, began, within, 30)?, local)?
     let ask_ = jobj([("jsonrpc", js("2.0")), ("id", jn(2)), ("method", js(method)), ("params", params.clone())])
-    let got = call(c, .Post, s.url, head, std.bytes.of_str(ask_.encode()), 8_000_000, 120, local)?
+    let got = call(c, .Post, s.url, head, std.bytes.of_str(ask_.encode()), 8_000_000, time_left(s, began, within, 120)?, local)?
     if !got.ok() { fail WebFail { why: "${s.name} répond ${got.status}" } }
     let v = rpc_answer(got)
     if jhas(v, "error") { fail WebFail { why: "${s.name} : ${servitor.domain.clip(jtext(v, "error.message"), 300)}" } }
     match jat(v, "result") { .Some(x) => x.to_owned(), .None => fail WebFail { why: "${s.name} n'a rien répondu d'utile" } }
+}
+
+/// Seconds the next request may take.
+priv fn time_left(s: McpServer, began: u64, within: u64, usual: u64) -> u64 needs { std.sys.Clock } fails { WebFail } {
+    if within == 0 { return usual }
+    let spent = (std.sys.Clock.now() - began) / 1_000_000_000
+    if spent >= within { fail WebFail { why: "${s.name} répond trop lentement" } }
+    within - spent
 }
 
 priv fn permits(s: McpServer, tool_name: str) -> bool { s.tools.contains("*") || s.tools.contains(tool_name) }
@@ -44,19 +54,54 @@ priv fn permits(s: McpServer, tool_name: str) -> bool { s.tools.contains("*") ||
 /// Tools that only read, by the names the services of the owner give them.
 pub fn only_reads(tool_name: str) -> bool { tool_name.starts_with("list_") || tool_name.starts_with("get_") || tool_name.starts_with("lire_") }
 
-/// Tools of the external servers, limited to those the owner listed, and kept for one hour.
-pub fn external_tools(mut db: bsqlite.Database, c: Config) -> Vec<std.json.Value> needs { http.Client, std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
-    let out: Vec<std.json.Value> = []
+/// Seconds a server gets to give its list while a turn waits. `claude` waits 30 s for ours, and starts without any tool after that.
+priv const LIST_SECS: u64 = 5
+/// Seconds before a server that gave no list is asked again.
+priv const RETRY_SECS: i64 = 180
+
+/// Asks the servers for the lists that are due, all at once. A turn asks for those older than one hour. `again` asks the
+/// servers that failed instead, and gives them longer: a slow one gets its list there.
+/// A failure is kept apart from the list: a turn that saw the server fail must not erase the list another one just got.
+pub fn refresh_external(mut db: bsqlite.Database, c: Config, again: bool) needs { std.tasks.Tasks, http.Client, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bsqlite.Error } {
+    let within = if again { 25 } else { LIST_SECS }
+    let due: Vec<McpServer> = []
     for s in c.mcp {
-        let key = "mcp:${s.name}"
-        let kept = jparse(servitor.store.get_meta(mut db, key)?)
-        let list = if wall() - jint(kept, "at") < 3600 { jitems(kept, "tools") } else {
-            let fresh = try rpc(c, s, "tools/list", jobj([]))
-            match fresh {
-                .Ok(v) => { servitor.store.set_meta(mut db, key, jobj([("at", jn(wall())), ("tools", jlist(jitems(v, "tools")))]).encode())?; jitems(v, "tools") }
-                .Err(_) => jitems(kept, "tools"),
+        let failed = meta_time(mut db, "mcp_failed:${s.name}")?
+        let age = wall() - failed
+        let wanted = if again { failed > 0 && (age < 0 || age >= RETRY_SECS) } else { failed == 0 && wall() - jint(jparse(servitor.store.get_meta(mut db, "mcp:${s.name}")?), "at") >= 3600 }
+        if wanted { due.push(s.clone()) }
+    }
+    let lists = std.tasks.for_n_bounded(due.len(), 16, { i => try rpc(c, due[i], "tools/list", jobj([]), within) })
+    for i in 0..due.len() {
+        let name = due[i].name.clone()
+        match lists[i] {
+            .Ok(v) => {
+                servitor.store.set_meta(mut db, "mcp:$name", jobj([("at", jn(wall())), ("tools", jlist(jitems(v, "tools")))]).encode())?
+                servitor.store.set_meta(mut db, "mcp_failed:$name", "")?
+            }
+            .Err(e) => {
+                servitor.store.set_meta(mut db, "mcp_failed:$name", "${wall()}")?
+                // The words of the server itself stay out of the log: they could repeat the key.
+                log("service $name : pas de liste d'outils ($within s au plus) : ${if e.why.starts_with("$name : ") { "il refuse la demande" } else { e.why.clone() }}")
             }
         }
+    }
+}
+
+/// Asks the servers that failed again, away from the turns.
+pub fn retry_external(mut db: bsqlite.Database, c: Config) needs { std.tasks.Tasks, http.Client, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bsqlite.Error } {
+    while true {
+        refresh_external(mut db, c, true)?
+        std.sys.Clock.sleep(std.time.seconds(5))
+    }
+}
+
+/// Tools of the last list of each server, limited to those the owner listed. Those of a server that is down stay:
+/// a call then says what is wrong, and works again as soon as the server does.
+pub fn external_tools(mut db: bsqlite.Database, c: Config) -> Vec<std.json.Value> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let out: Vec<std.json.Value> = []
+    for s in c.mcp {
+        let list = jitems(jparse(servitor.store.get_meta(mut db, "mcp:${s.name}")?), "tools")
         for x in list {
             if !permits(s, jtext(x, "name")) { continue }
             out.push(jobj([("name", js("${s.name}__${jtext(x, "name")}")), ("description", js(jtext(x, "description"))), ("inputSchema", match jat(x, "inputSchema") { .Some(i) => i.to_owned(), .None => jparse(r#"{"type":"object"}"#) })]))
@@ -66,7 +111,7 @@ pub fn external_tools(mut db: bsqlite.Database, c: Config) -> Vec<std.json.Value
 }
 
 /// Calls an external tool. The owner opens each server once per place.
-priv fn external(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str, args: std.json.Value) -> Out needs { http.Client, std.sys.Fs } fails { bsqlite.Error } {
+priv fn external(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str, args: std.json.Value) -> Out needs { http.Client, std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
     let cut_at = std.text.find(name, "__") ?? 0
     let server = servitor.domain.cut(name, 0, cut_at)
     let tool_name = servitor.domain.cut(name, cut_at + 2, name.len())
