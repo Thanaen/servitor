@@ -124,7 +124,7 @@ priv fn run_skill(mut db: bsqlite.Database, calls: std.sync.Channel<Call>, d: st
     let name = match servitor.store.person(mut db, who.id)? { .Some(x) => x.name, .None => "" }
     // It keeps its place here, and nobody is answered before it, until Discord gives the number of the message it shows.
     let key = "r:${jtext(d, "id")}"
-    let added = servitor.store.add_message(mut db, servitor.store.Message { place_id: p.id, person_id: who.id, discord_id: key, author: name, body: "Sers-toi de ton savoir-faire « $what ».${if more.is_empty() { "" } else { " $more" }}", state: servitor.store.SHOWING, called: true, at: now, heard_ms: wall_ms() })?
+    let added = servitor.store.add_message(mut db, servitor.store.Message { place_id: p.id, person_id: who.id, discord_id: key.clone(), author: name, body: "Sers-toi de ton savoir-faire « $what ».${if more.is_empty() { "" } else { " $more" }}", state: servitor.store.SHOWING, called: true, at: now, heard_ms: wall_ms() })?
     if added is .None { return "" }
     // The others see what was asked, and the answer can point to it.
     let sorry = pick(reader, "Discord n'a pas pris la commande. Réessaie.", "Discord did not take the command. Try again.")
