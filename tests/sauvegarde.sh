@@ -47,9 +47,10 @@ check "disque plein à ras bord : elle échoue" "$(backup)" 1; [ ! -e $w/sauvega
 rm $disk/plein2; sleep 1; backup >/dev/null; check "elle prévient dès que c'est possible" "$(told)" 3
 rm $disk/plein; check "avec de la place, elle réussit" "$(backup)" 0; [ ! -e $w/sauvegarde-dite ]; check "et le prochain échec sera dit tout de suite" $? 0
 
-# The way systemd stops a service: the same signal to every process of it.
+# The way systemd stops a service: the same signal to every process of it. A compression that never ends, so the signal always comes in time.
+mkdir $w/bin; printf '#!/bin/sh\nexec sleep 60\n' > $w/bin/zstd; chmod +x $w/bin/zstd
 cut() { # cut <signal>
-  setsid $w/current/deploy/servitor-backup 2>> $w/dit & local p=$!
+  PATH=$w/bin:$PATH setsid $w/current/deploy/servitor-backup 2>> $w/dit & local p=$!
   for _ in $(seq 500); do [ "$(rest)" = 0 ] || break; sleep .01; done
   kill "-$1" -- -$p; wait $p 2>/dev/null; echo $?
 }

@@ -24,7 +24,7 @@ save() ( # save <name> : a consistent copy, even while the gateway writes. A sub
   # Callers may use it in a condition, where « set -e » does nothing: each step says its own failure.
   [ -f "$DB" ] || exit 0
   install -d -m 700 "$SAVES" && exec 9> "$SAVES/.lock" || die "Impossible d'écrire dans $SAVES."
-  flock -w 3600 9 || die "Une autre sauvegarde est en cours depuis une heure."
+  flock -n 9 || { say "Une autre sauvegarde est en cours : j'attends sa fin."; flock -w 3600 9; } || die "Une autre sauvegarde est en cours depuis une heure."
   clean() { rm -f "$SAVES"/*.tmp "$SAVES"/*.tmp-*; } # With the lock, whatever is left comes from a copy that was cut.
   trap clean EXIT; clean
   # The open read holds one version of the base. Without it, the copy starts again at each write of the gateway and may never end.
