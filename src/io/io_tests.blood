@@ -14,6 +14,21 @@ test "the language comes from the reader, then from the settings" {
     assert reads_english("de", true) && !reads_english("de", false) && !reads_english("", false)
 }
 
+test "only a clear yes turns the report on, and the members are then told" {
+    for no in ["", "telemetry =\n", "telemetry = off\n", "# telemetry = on\n", "telemetry = on\ntelemetry = off\n"] {
+        let (c, bad) = read_config(no)
+        assert !c.telemetry && bad.is_empty() && privacy(c) == PRIVACY
+    }
+    for typo in ["telemetry = On\n", "telemetry = oui\n", "telemetry = on # oui\n", "telemtry = on\n"] {
+        let (c, bad) = read_config(typo)
+        assert !c.telemetry && bad.len() == 1
+    }
+    let (c, _) = read_config(" telemetry=on \n")
+    // The answer to a command holds 1900 bytes.
+    assert privacy(c).contains("rapport technique") && privacy(c).contains("/oublier") && privacy(c).len() < 1900
+    assert privacy(Config { english: true, ..c }).contains("weekly technical report")
+}
+
 test "json paths never fail" {
     let v = jparse(r#"{"d":{"n":"12","l":[{"a":1},{"a":"é"}],"b":true}}"#)
     assert jint(v, "d.n") == 12 && jtext(v, "d.l.1.a") == "é" && jbool(v, "d.b")

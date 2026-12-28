@@ -55,6 +55,7 @@ Chacun voit les commandes dans la langue de son Discord, en français ou en angl
 | Sauvegarder maintenant | `sudo servitor-backup` (une copie part chaque nuit, 14 jours gardés dans `/var/backups/servitor`) |
 | Revenir à une sauvegarde | `sudo servitor-restore <fichier>` : ce qui a été effacé depuis reste effacé, les nouveaux messages sont gardés, rien n'est renvoyé |
 | Mettre à jour maintenant | `sudo servitor-update` |
+| Voir, accepter ou arrêter le rapport technique | `sudo servitor-telemetry show`, `on` ou `off` |
 | Reprendre un profil Hermes | `sudo servitor-import --help` |
 | Lire le journal | `journalctl -u servitor-gateway` |
 
@@ -65,6 +66,8 @@ Chacun voit les commandes dans la langue de son Discord, en français ou en angl
 **Alerte externe.** Range l'adresse d'un contrôle de type healthchecks.io avec `sudo servitor-secret alert_url`. Le bot la contacte chaque minute tant que tout va bien ; le silence déclenche l'alerte.
 
 **Services MCP.** Une ligne par service dans `servitor.conf`, avec la liste des outils permis. Chaque lieu demande ton accord au premier usage. Le mot `proprietaire` avant les outils te réserve le service.
+
+**Rapport technique.** Une fois par semaine, la machine peut envoyer au projet la version du bot, la taille de sa base en trois classes et des mesures de performance arrondies. Il n'y a ni message, ni nom, ni identifiant. Rien ne part tant que tu n'as pas dit oui. Sur une machine déjà installée, la première fois : `sudo /opt/servitor/current/deploy/servitor-telemetry on`. [Ce qui part, qui le reçoit et pour combien de temps](https://servitor.thanaen.dev/telemetrie).
 
 **S'il ne peut pas répondre.** Une panne passagère est réessayée sans bruit. Quand l'abonnement est épuisé, il le dit une fois, garde les messages et y répond à son retour. Les automatisations attendent.
 
@@ -91,6 +94,7 @@ Le code est dans `src/`, l'installation dans `deploy/`, le logo dans `brand/`, l
 blood check --all-errors && tools/lint.sh && blood test    # le code. `tools/lint.sh --accepter` garde une remarque relue
 tools/pack.sh                             # l'archive d'une version, dans dist/
 python3 tests/e2e/run.py dist/servitor    # scénarios avec un faux Discord et un faux Claude
+python3 tests/telemetrie.py dist/servitor # le rapport technique : ce qui part, et quand rien ne part
 sudo python3 tests/cache.py               # sur une machine installée : ce que le cache de Claude relit à chaque tour
 tests/juge.py <hôte ssh>                  # le vrai juge face à des cas étiquetés, sur une machine installée
 sudo tests/securite.sh                    # isolation, sur une machine installée

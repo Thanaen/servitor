@@ -12,7 +12,7 @@ class World:
     def __init__(s, bin, claude=HERE, keep=("PATH",)):
         s.bin = os.path.abspath(bin); s.claude = claude; s.keep = keep
         s.dir = tempfile.mkdtemp(prefix="servitor-e2e-"); s.ws = None; s.seq = 0; s.sent = []; s.hits = []; s.commands = None
-        s.next_id = 1000; s.history = {}; s.fail = []; s.identified = 0; s.resumed = 0; s.replies = []; s.procs = []; s.gw = None; s.nonces = {}; s.beats = True; s.pages = {}; s.refused = None; s.forum = []; s.patched = []; s.repo_private = True; s.closed = []; s.locked = set(); s.open = True; s.slow = {}; s.replay = []
+        s.next_id = 1000; s.history = {}; s.fail = []; s.identified = 0; s.resumed = 0; s.replies = []; s.procs = []; s.gw = None; s.nonces = {}; s.beats = True; s.pages = {}; s.refused = None; s.forum = []; s.patched = []; s.repo_private = True; s.closed = []; s.locked = set(); s.open = True; s.slow = {}; s.replay = []; s.reports = []; s.mute = None
     async def start(s):
         app = web.Application(client_max_size=50_000_000); app.router.add_route("*", "/{p:.*}", s.http)
         s.runner = web.AppRunner(app); await s.runner.setup(); site = web.TCPSite(s.runner, "127.0.0.1", 0); await site.start()
@@ -49,6 +49,7 @@ mcp.concerts = https://concerts.test/mcp x-api-key:concerts lister
         if host == "gateway.test" or host == "gateway.discord.gg": return await s.socket(q)
         if host == "local" and p == "/mcp": s.hits.append(("local", json.loads(body)["method"], None))
         if host == "concerts.test" or host == "local" and p == "/mcp": return s.mcp(q, body)
+        if host == "telemetry.thanaen.dev": s.reports.append(body.decode()); await s.mute.wait(); return web.Response(status=204)
         if host == "api.github.com":
             if q.method == "GET": return web.json_response(s.closed if p.endswith("/issues") else {"private": s.repo_private})
             s.hits.append((host, p, json.loads(body))); return web.json_response({"html_url": "https://github.com/moi/servitor/issues/1"}, status=201)
@@ -768,6 +769,29 @@ async def ce_qui_ne_mesure_pas_le_bot(w):
     gone = w.sql("select value from meta where key like 'hors_ligne:%'"); assert 1 <= int(gone[0][0]) < 20, gone
     await w.ask("dis présent"); await done(); assert durations(w)["heard"] == 1
     w.kill(); w.replay = []; w.msg("dis retrouvé"); w.set("delete from meta where key like 'ws_%'"); w.up(); await w.until(lambda: [x for x in w.sent if x["content"] == "retrouvé"], "retrouvé"); await done(); assert durations(w)["heard"] == 0
+
+@scenario
+async def rapport_technique(w):
+    # Le rapport est éteint : les membres n'en entendent pas parler.
+    said = await w.command("confidentialite"); assert "rapport technique" not in said, said
+    open(w.dir + "/conf", "a").write("telemetry = on\n"); w.gw.send_signal(signal.SIGTERM); w.gw.wait(); w.ws = None; w.up(); await w.until(lambda: w.ws is not None, "reconnexion")
+    said = await w.command("confidentialite"); assert "rapport technique" in said and "/oublier" in said, said
+    assert "weekly technical report" in await w.command("confidentialite", locale="en-US")
+    # De vraies réponses, puis on fait comme si elles dataient de la semaine d'avant.
+    for i in range(20): await w.ask(f"dis SECRET{i}")
+    now = int(time.time()) // 604800 * 604800 + 6 * 86400  # Un mercredi.
+    await w.until(lambda: w.sql("select count(*) from turn where landed_ms > 0") == [(20,)], "dates"); w.set("update turn set started = ? where id > 0", now - 604800)
+    os.makedirs(w.dir + "/outils"); os.makedirs(w.dir + "/etat"); open(w.dir + "/etat/semaine", "w").write("0")
+    open(w.dir + "/outils/date", "w").write(f'#!/bin/bash\n[ "$*" = +%s ] && exec echo {now}\nexec /usr/bin/date "$@"\n'); os.chmod(w.dir + "/outils/date", 0o755)
+    # Le destinataire ne répond pas : le rapport attend, le bot non.
+    w.mute = asyncio.Event(); t = time.time()
+    p = await asyncio.create_subprocess_exec(HERE + "/../../deploy/servitor-telemetry", "send", env={"PATH": f"{w.dir}/outils:{os.environ['PATH']}", "SERVITOR_CONF": w.dir + "/conf", "STATE_DIRECTORY": w.dir + "/etat"}, stderr=asyncio.subprocess.PIPE)
+    got = json.loads((await w.until(lambda: w.reports, "rapport"))[0]); slowest = 0
+    for i in range(10): u = time.time(); assert (await w.ask(f"dis {i}"))["content"] == str(i); slowest = max(slowest, time.time() - u)
+    assert p.returncode is None and slowest < 2, slowest
+    err = (await p.communicate())[1].decode(); assert p.returncode == 0 and 19 < time.time() - t < 30 and len(w.reports) == 1 and "SECRET" not in w.reports[0] + err, err
+    print("     ", w.reports[0], f"pendant l'attente, au plus {slowest:.2f} s"); w.mute.set()
+    assert {"answer_p50", "wait_p50", "start_p50", "model_p50", "send_p50", "discord_p50"} == set(got["ms"]) and got["ms"]["answer_p50"] <= 1200 and got["pct"]["failed"] == 0 and got["version"] == w.sql("select version from turn")[0][0], got
 
 def real_world(bin, claude="/opt/servitor/claude/current"):
     """The same world with the real model. Root, on a machine with servitor installed."""

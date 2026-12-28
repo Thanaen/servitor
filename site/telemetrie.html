@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Le rapport technique · Servitor</title>
+<meta name="description" content="Ce que contient le rapport hebdomadaire de servitor, qui le reçoit, combien de temps il est gardé et comment l’arrêter. Rien ne part sans accord.">
+<meta name="theme-color" content="#090909">
+<link rel="canonical" href="https://servitor.thanaen.dev/telemetrie">
+<link rel="alternate" hreflang="fr" href="https://servitor.thanaen.dev/telemetrie">
+<link rel="alternate" hreflang="en" href="https://servitor.thanaen.dev/en/telemetry">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="/assets/martian-mono.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main class="page">
+  <p class="top"><a href="/">Servitor</a> <a href="/en/telemetry" hreflang="en" lang="en">English</a></p>
+  <h1>Le rapport technique</h1>
+  <p>Une fois par semaine, une machine peut envoyer au projet un rapport sur les performances du bot. Il sert à voir si une version est plus lente ou tombe plus souvent en panne. <strong>Rien ne part tant que le propriétaire de la machine n’a pas dit oui.</strong></p>
+  <p>Le rapport ne contient ni message, ni nom, ni identifiant : ni celui d’une personne, ni celui d’un serveur Discord, ni celui de la machine. Il a pourtant des limites, <a href="#limites">décrites plus bas</a>.</p>
+
+  <h2>Voir, accepter, arrêter</h2>
+  <pre tabindex="0" aria-label="Commandes">sudo servitor-telemetry show   # le rapport exact, sans l’envoyer
+sudo servitor-telemetry on     # accepter
+sudo servitor-telemetry off    # arrêter</pre>
+  <p>Si la commande n’existe pas encore sur ta machine, lance <code>sudo /opt/servitor/current/deploy/servitor-telemetry on</code> une première fois.</p>
+  <p><code>show</code> affiche aussi les mesures exactes, avant arrondi. Celles-là restent sur la machine. Quand le rapport est accepté, <code>/confidentialite</code> le dit aux membres dans Discord.</p>
+  <p>Le premier rapport couvre la semaine de ton accord, jamais une semaine d’avant. Si un champ s’ajoute un jour, ton accord te sera redemandé.</p>
+
+  <h2>Ce qui part</h2>
+  <pre tabindex="0" aria-label="Exemple de rapport">{
+  "schema": 1,
+  "week": "2027-01-04",
+  "version": "1.4.61",
+  "messages": "10k-100k",
+  "ms": {"answer_p50": 10000, "answer_p95": 30000, "wait_p50": 150, "wait_p95": 300, "start_p50": 1200, "start_p95": 2500, "model_p50": 10000, "model_p95": 30000, "tools_p50": 800, "send_p50": 200, "send_p95": 600, "discord_p50": 200, "discord_p95": 400},
+  "pct": {"cache_first": 95, "cache_turn": 95, "cache_cold": 5, "failed": 1, "retried": 2},
+  "tokens": {"context_p50": 20000, "context_p95": 50000, "output_p50": 500},
+  "host": {"memory_mb": 64, "cpu_pct": 5, "offline_min": 1}
+}</pre>
+  <p>Il n’y a pas d’autre champ. Chaque valeur est arrondie et prise dans une liste fermée, publiée dans le <a href="/telemetry.schema.json">schéma</a>. Une valeur qui repose sur trop peu de réponses est laissée de côté : il en faut 20 pour une médiane (<code>p50</code>) ou un pourcentage, 100 pour un 95<sup>e</sup> centile (<code>p95</code>).</p>
+  <div class="wide" tabindex="0"><table>
+<thead><tr><th scope="col">Champ</th><th scope="col">Ce qu’il mesure</th></tr></thead>
+<tbody>
+<tr><td><code>week</code> <code>version</code></td><td>Le lundi de la semaine mesurée et la version du bot</td></tr>
+<tr><td><code>messages</code></td><td>La taille de la base, en trois classes</td></tr>
+<tr><td><code>ms.answer</code></td><td>Du message reçu à la réponse acceptée par Discord</td></tr>
+<tr><td><code>ms.wait</code> <code>ms.start</code> <code>ms.model</code> <code>ms.send</code> <code>ms.discord</code></td><td>Les étapes de cette attente : avant de commencer, démarrage de Claude, Claude, avant l’envoi, Discord</td></tr>
+<tr><td><code>ms.tools</code></td><td>Le temps passé dans les outils du bot</td></tr>
+<tr><td><code>pct.cache_first</code> <code>pct.cache_turn</code> <code>pct.cache_cold</code></td><td>La part des requêtes relue depuis le cache de Claude, et la part des tours où il a peu servi</td></tr>
+<tr><td><code>pct.failed</code> <code>pct.retried</code></td><td>La part des tours en erreur et des réponses qui ont demandé un nouvel essai</td></tr>
+<tr><td><code>tokens.context</code> <code>tokens.output</code></td><td>La taille d’une requête et d’une réponse, en jetons</td></tr>
+<tr><td><code>host.memory_mb</code> <code>host.cpu_pct</code> <code>host.offline_min</code></td><td>La mémoire et le processeur du bot, et ses minutes sans connexion à Discord</td></tr>
+</tbody>
+</table></div>
+  <p>Ne partent jamais : le texte des messages, les noms, les identifiants, les totaux de messages ou de réponses, les noms des modèles, des services et des outils, le texte des erreurs, l’état de l’abonnement.</p>
+
+  <h2>Qui le reçoit</h2>
+  <ol>
+    <li><b>Vercel</b> héberge <code>telemetry.thanaen.dev</code>, le relais du projet. Comme tout serveur, il voit l’adresse IP de la machine pendant l’envoi. Sa documentation annonce des journaux gardés un jour au plus. La durée de ses journaux internes n’est pas publiée.</li>
+    <li><b>Le relais</b> vérifie le rapport, refuse tout champ inconnu et n’enregistre rien. Il ne transmet pas l’adresse IP. Son code n’est pas public : tu dois donc nous croire sur ce point.</li>
+    <li><b>PostHog</b>, dans l’Union européenne, garde le rapport. Il voit l’adresse du relais, pas la tienne.</li>
+  </ol>
+  <p>Voici tout ce que PostHog reçoit pour l’exemple plus haut. Les deux identifiants sont tirés au hasard à chaque envoi et ne servent qu’une fois, donc deux rapports de la même machine ne se relient pas par eux.</p>
+  <pre tabindex="0" aria-label="Événement reçu par PostHog">{
+  "api_key": "la clé publique du projet",
+  "event": "weekly_report",
+  "distinct_id": "un identifiant au hasard",
+  "uuid": "un autre identifiant au hasard",
+  "timestamp": "2027-01-04T12:00:00Z",
+  "properties": {
+    "$process_person_profile": false,
+    "$geoip_disable": true,
+    "schema": 1,
+    "week": "2027-01-04",
+    "version": "1.4.61",
+    "messages": "10k-100k",
+    "answer_p50_ms": 10000,
+    "answer_p95_ms": 30000,
+    "wait_p50_ms": 150,
+    "wait_p95_ms": 300,
+    "start_p50_ms": 1200,
+    "start_p95_ms": 2500,
+    "model_p50_ms": 10000,
+    "model_p95_ms": 30000,
+    "tools_p50_ms": 800,
+    "send_p50_ms": 200,
+    "send_p95_ms": 600,
+    "discord_p50_ms": 200,
+    "discord_p95_ms": 400,
+    "cache_first_pct": 95,
+    "cache_turn_pct": 95,
+    "cache_cold_pct": 5,
+    "failed_pct": 1,
+    "retried_pct": 2,
+    "context_p50_tokens": 20000,
+    "context_p95_tokens": 50000,
+    "output_p50_tokens": 500,
+    "memory_mb": 64,
+    "cpu_pct": 5,
+    "offline_min": 1
+  }
+}</pre>
+
+  <h2 id="duree">Combien de temps</h2>
+  <p>PostHog garde aujourd’hui ces rapports <strong>7 ans</strong>. Si cette durée change, cette page changera.</p>
+
+  <h2 id="limites">Les limites</h2>
+  <ul>
+    <li>Peu de machines utilisent servitor. Une version rare ou une valeur inhabituelle peut suffire à deviner qu’un rapport vient d’une machine que l’on connaît déjà. C’est pour cela que cette page ne promet pas un anonymat total.</li>
+    <li>Un rapport envoyé ne peut plus être retrouvé, puisque rien ne dit de quelle machine il vient. On ne peut donc ni te le montrer, ni l’effacer à ta demande. <code>off</code> arrête les suivants.</li>
+    <li>Le projet s’engage à ne pas rapprocher les journaux de Vercel des rapports, et à ne publier aucun chiffre tant que moins de 10 machines en envoient.</li>
+  </ul>
+
+  <h2>Une question</h2>
+  <p><a href="https://github.com/Thanaen/servitor/issues/new/choose">Ouvre une issue</a>, ou écris <a href="https://github.com/Thanaen/servitor/security/advisories/new">en privé</a> si elle ne doit pas être publique.</p>
+</main>
+<footer>
+  <p><a href="https://github.com/Thanaen/servitor">Code sur GitHub</a></p>
+</footer>
+</body>
+</html>
