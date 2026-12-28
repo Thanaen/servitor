@@ -243,6 +243,14 @@ async def salon_bloque(w):  # un salon qui ne répond pas ne retient pas les aut
     w.stuck = None; await w.until(lambda: [x for x in w.sent if x["content"] == "pour 100"], "le salon débloqué", 20)
 
 @scenario
+async def pause_generale(w):  # Discord refuse tout le bot : un refus suffit à faire taire tous les fils d'envoi
+    seen = []; w.fail = [lambda: seen.append(time.time()) or web.json_response({"retry_after": 3, "global": True}, status=429)] * 50
+    db = sqlite3.connect(w.dir + "/db", timeout=10); db.executemany("insert into place(id, kind, discord_id) values(?, 'channel', ?)", [(i, f"b{i}") for i in range(100, 120)])
+    db.executemany("insert into outbox(place_id, body, nonce, state, at) values(?, ?, ?, 'attente', 1)", [(i, f"pour {i}", f"b{i}") for i in range(100, 120)]); db.commit(); db.close()
+    await w.until(lambda: seen, "le premier refus"); await asyncio.sleep(2); assert len(seen) <= 4, len(seen)   # un par fil : ceux qui étaient déjà partis
+    w.fail = []; got = lambda: [x["content"] for x in w.sent if x["content"].startswith("pour")]; await w.until(got, "la fin de la pause", 8); assert time.time() - seen[0] >= 3; await w.until(lambda: len(got()) >= 20, "tout part après la pause", 8); await asyncio.sleep(.5); assert len(got()) == len(set(got())) == 20, got()
+
+@scenario
 async def silence_de_la_passerelle(w):
     w.beats = False; old = w.ws; await w.until(lambda: w.ws is not old and w.ws is not None, "reconnexion sans battement", 12); w.beats = True
     assert (await w.ask("dis vivant"))["content"] == "vivant"

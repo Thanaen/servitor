@@ -140,9 +140,14 @@ pub fn enqueue(mut db: bsqlite.Database, m: Outgoing, now: i64) needs { std.sys.
         [num(m.place_id), txt(m.body), txt(m.reply_to), txt(m.buttons), txt(m.file_name), move file, num(m.job_id), num(m.job_run_id), num(m.approval_id), flag(m.remember), txt(m.nonce), num(if m.wait > 0 { now + m.wait } else { 0 }), num(now)])?
 }
 
+priv const LONGEST_PAUSE: i64 = 3600
+
 /// The oldest message to send. A place whose first message waits for a retry blocks its later ones, to keep order.
 /// Only looks at the places whose number modulo `parts` is `part`.
 pub fn next_outgoing(mut db: bsqlite.Database, now: i64, part: i64 = 0, parts: i64 = 1) -> Option<Outgoing> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let until = std.num.parse_i64(get_meta(mut db, "send_after")?) ?? 0
+    // A pause never ends later than this, unless the clock was wrong when it was written.
+    if now < until && until <= now + LONGEST_PAUSE + 1 { return .None }
     let heads = db.query_params("SELECT min(id) FROM outbox WHERE state = 'attente' AND place_id % ? = ? GROUP BY place_id ORDER BY 1", [num(parts), num(part)])?
     for i in 0..heads.len() {
         let r = db.query_params("SELECT id, place_id, body, reply_to, buttons, file_name, file, job_id, job_run_id, approval_id, remember, nonce, tries FROM outbox WHERE id = ? AND next_try <= ?", [num(int_at(heads, i, 0)), num(now)])?
@@ -157,6 +162,12 @@ pub fn next_outgoing(mut db: bsqlite.Database, now: i64, part: i64 = 0, parts: i
         })
     }
     .None
+}
+
+/// Discord refused the whole bot: no message leaves for `secs` seconds, one hour at most.
+pub fn pause_outgoing(mut db: bsqlite.Database, now: i64, secs: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    // One more, because `now` lost its fraction of a second.
+    set_meta(mut db, "send_after", "${now + std.num.min(secs, LONGEST_PAUSE) + 1}")?
 }
 
 pub fn retry_outgoing(mut db: bsqlite.Database, id: i64, next_try: i64) needs { std.sys.Fs } fails { bsqlite.Error } {

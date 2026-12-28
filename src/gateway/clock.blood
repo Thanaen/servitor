@@ -165,6 +165,7 @@ pub fn send_loop(mut db: bsqlite.Database, c: Config, bot: Bot, n: u64, bell: st
                         if m.tries > 600 { servitor.store.drop_outgoing(mut db, m.id)?; if m.job_run_id > 0 { finish_delivery(mut db, m, "echec", pick(c.english, "Discord injoignable", "Discord cannot be reached"), c.english)? } }
                         else { servitor.store.retry_outgoing(mut db, m.id, now + std.num.min(secs * (1 + m.tries), 300))? }
                     }
+                    .Pause(secs) => { log("discord: tout le bot doit attendre $secs s"); servitor.store.pause_outgoing(mut db, now, secs)? }
                     .Refused(why) => {
                         log("discord: message ${m.id} refusé : $why")
                         servitor.store.drop_outgoing(mut db, m.id)?

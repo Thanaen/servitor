@@ -71,15 +71,18 @@ priv fn start_writing(path: str) -> str needs { std.sys.Fs, std.sys.Clock } {
     } catch { e => "écrivain : $e" }
 }
 
+/// Adds to `new` how many times this thread was told that the problem is new.
 priv fn complain(path: str, start: u64) -> str needs { std.sys.Fs, std.sys.Clock } {
     try {
         let db = join(path)?
         defer bsqlite.Database.close(move db)
+        let new: i64 = 0
         // All together, each time.
         for n in 0..20u64 {
             while std.sys.Clock.now() < start + n * 40_000_000 { std.sys.Clock.sleep(std.time.millis(1)) }
-            let _ = add_feedback(mut db, "la même panne $n", "x", false, 1, false)?
+            if add_feedback(mut db, "la même panne $n", "x", false, 1, false)?.1 { new += 1 }
         }
+        db.transaction_immediate { mut d => set_meta(mut d, "new", "${(std.num.parse_i64(get_meta(mut d, "new")?) ?? 0) + new}")? }?
         ""
     } catch { e => "$e" }
 }
@@ -89,9 +92,14 @@ test "the same problem seen by several threads at once is one report" {
         let path = "/tmp/servitor-feedback-${std.text.to_hex(std.sys.Random.bytes(6)?)}.db"
         let db = open(path)?
         defer bsqlite.Database.close(move db)
-        let start = std.sys.Clock.now() + 300_000_000
-        std.tasks.for_n_unordered(8, 8, { _ => let bad = complain(path, start); if !bad.is_empty() { std.sys.Stdio.eprintln(bad) } })
-        assert int_at(db.query("SELECT count(*) FROM feedback WHERE seen = 8")?, 0, 0) == 20
+        // Never seen, then seen again after it was fixed: new for one thread only, and nobody is forgotten.
+        for round in 1i64..=2 {
+            let start = std.sys.Clock.now() + 300_000_000
+            std.tasks.for_n_unordered(8, 8, { _ => let bad = complain(path, start); if !bad.is_empty() { std.sys.Stdio.eprintln(bad) } })
+            assert get_meta(mut db, "new")? == "${20 * round}"
+            assert int_at(db.query("SELECT count(*) FROM feedback WHERE seen = 8 AND state = 'nouveau'")?, 0, 0) == 20
+            let _ = db.exec("UPDATE feedback SET state = 'corrige'")?
+        }
         for end in ["", "-wal", "-shm"] { let _ = try std.sys.Fs.remove("$path$end") }
     }
 }

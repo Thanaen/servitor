@@ -331,8 +331,8 @@ pub fn add_feedback(mut db: bsqlite.Database, title: str, body: str, grave: bool
     let old = db.query_params("SELECT id, state FROM feedback WHERE sig = ?", [txt(sig)])?
     if text_at(old, 0, 1) == "corrige" {
         // It was fixed, and it is back: that is news.
-        let _ = db.exec_params("UPDATE feedback SET state = 'nouveau', body = ?, grave = ?, seen = 1, last = ? WHERE id = ?", [txt("${if english { "Fixed once already, and back." } else { "Déjà corrigé une fois, et de retour." }}\n$body"), flag(grave), num(now), num(int_at(old, 0, 0))])?
-        return (int_at(old, 0, 0), true)
+        let first = db.exec_params("UPDATE feedback SET state = 'nouveau', body = ?, grave = ?, seen = 1, last = ? WHERE id = ? AND state = 'corrige'", [txt("${if english { "Fixed once already, and back." } else { "Déjà corrigé une fois, et de retour." }}\n$body"), flag(grave), num(now), num(int_at(old, 0, 0))])?
+        if first == 1 { return (int_at(old, 0, 0), true) }
     }
     let _ = db.exec_params("UPDATE feedback SET seen = seen + 1, last = ?, grave = max(grave, ?) WHERE id = ?", [num(now), flag(grave), num(int_at(old, 0, 0))])?
     (int_at(old, 0, 0), false)
