@@ -94,6 +94,8 @@ pub fn read_html(src: str, base: WebUrl) -> Page {
     let out = std.text.Builder.new()
     let links: Vec<WebUrl> = []
     let title: str = ""
+    // No `</title` is left: looking again at each `<title>` would read the page to its end every time.
+    let unclosed = false
     let i: u64 = 0
     while i < src.len() {
         let lt = src.find_from("<", i) catch { NotFound { .. } => src.len() }
@@ -111,7 +113,7 @@ pub fn read_html(src: str, base: WebUrl) -> Page {
         let tag = std.text.ascii_lower_str(cut(src, std.num.min(start, stop), stop))
         i = std.num.min(end + 1, src.len())
         if tag == "title" && !closing {
-            let close = std.text.find_fold_from(src, "</title", i) catch { NotFound { .. } => i }
+            let close = if unclosed { i } else { std.text.find_fold_from(src, "</title", i) catch { NotFound { .. } => { unclosed = true; i } } }
             title = squeeze(html.decode_entities(cut(src, i, close)).replace("\n", " "))
             i = close
             continue
