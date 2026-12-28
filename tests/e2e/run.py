@@ -251,6 +251,13 @@ async def pause_generale(w):  # Discord refuse tout le bot : un refus suffit à 
     w.fail = []; got = lambda: [x["content"] for x in w.sent if x["content"].startswith("pour")]; await w.until(got, "la fin de la pause", 8); assert time.time() - seen[0] >= 3; await w.until(lambda: len(got()) >= 20, "tout part après la pause", 8); await asyncio.sleep(.5); assert len(got()) == len(set(got())) == 20, got()
 
 @scenario
+async def questions_pendant_la_pause(w):  # turns that end during the pause wake the senders: they still say nothing, and everything leaves soon after
+    seen = []; await w.ask("dis x"); w.fail = [lambda: seen.append(time.time()) or web.json_response({"retry_after": 5, "global": True}, status=429)] * 50; n = len(w.sent)
+    for i in range(1, 7): await w.say(f"dis {i}", who=str(i)); await asyncio.sleep(.3)
+    await w.until(lambda: w.sql("select count(*) from turn where state = 'fini'")[0][0] == 7, "les tours finis", 4); assert 1 <= len(seen) <= 2 and len(w.sent) == n, len(seen)
+    w.fail = []; await w.until(lambda: len(w.sent) - n == 6, "tout part après la pause", 12); assert 5 <= time.time() - seen[0] < 11, time.time() - seen[0]
+
+@scenario
 async def silence_de_la_passerelle(w):
     w.beats = False; old = w.ws; await w.until(lambda: w.ws is not old and w.ws is not None, "reconnexion sans battement", 12); w.beats = True
     assert (await w.ask("dis vivant"))["content"] == "vivant"
