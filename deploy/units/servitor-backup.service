@@ -4,4 +4,6 @@ Wants=network-online.target
 After=network-online.target
 [Service]
 Type=oneshot
+# Au-delà, la sauvegarde est arrêtée et le propriétaire prévenu : une nuit bloquée ne bloque pas les suivantes.
+TimeoutStartSec=3h
 ExecStart=/opt/servitor/current/deploy/servitor-backup

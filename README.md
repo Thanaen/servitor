@@ -52,7 +52,7 @@ Chacun voit les commandes dans la langue de son Discord, en français ou en angl
 |---|---|
 | Vérifier chaque partie | `sudo servitor-doctor` |
 | Changer un secret | `sudo servitor-secret <nom>` |
-| Sauvegarder maintenant | `sudo servitor-backup` (une copie part chaque nuit, 14 jours gardés dans `/var/backups/servitor`) |
+| Sauvegarder maintenant | `sudo servitor-backup` (une copie part chaque nuit, 14 jours gardés dans `/var/backups/servitor` ; si elle échoue, il te prévient, puis une fois par semaine tant que ça dure) |
 | Revenir à une sauvegarde | `sudo servitor-restore <fichier>` : ce qui a été effacé depuis reste effacé, les nouveaux messages sont gardés, rien n'est renvoyé |
 | Mettre à jour maintenant | `sudo servitor-update` |
 | Reprendre un profil Hermes | `sudo servitor-import --help` |
@@ -95,6 +95,7 @@ sudo python3 tests/cache.py               # sur une machine installée : ce que 
 tests/juge.py <hôte ssh>                  # le vrai juge face à des cas étiquetés, sur une machine installée
 sudo tests/securite.sh                    # isolation, sur une machine installée
 sudo tests/majs.sh                        # mises à jour, retour arrière, restauration
+sudo tests/sauvegarde.sh                  # la sauvegarde face à un bot qui écrit, un disque plein, une coupure ; sans rien installer
 ```
 
 Chaque nuit, si `main` a changé et que sa CI est verte, GitHub publie une version, que les machines installent vers 5 h. Son numéro est `majeur.mineur` de `package.blood`, puis le nombre de commits : seul un changement de `majeur.mineur` se fait à la main, par une PR. Pour publier tout de suite : `gh workflow run release.yml`.

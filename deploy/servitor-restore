@@ -10,7 +10,7 @@ base() { sqlite3 "$1" "SELECT value FROM meta WHERE key='base_id'"; }
 if ! sqlite3 "$DB" ".timeout 20000" ".backup '$t/old.db'" 2>/dev/null || [ "$(sqlite3 "$t/old.db" 'PRAGMA integrity_check' 2>&1)" != ok ]; then
   say "La base actuelle est illisible : je ne peux ni rejouer les effacements ni savoir ce qui a été livré."
   [ ! -f "$DB" ] || mv "$DB" "$SAVES/illisible-$(date +%s).db"
-elif save "avant-restauration-$(date +%s)"; [ -z "$(base "$t/new.db")" ] || [ "$(base "$t/new.db")" != "$(base "$t/old.db")" ]; then
+elif save "avant-restauration-$(date +%s)" || exit 1; [ -z "$(base "$t/new.db")" ] || [ "$(base "$t/new.db")" != "$(base "$t/old.db")" ]; then
   say "Cette sauvegarde vient d'une autre machine : elle remplace tout, sans rejouer les effacements faits ici."
 else
   # Same base, older: what happened since is kept (deliveries, erasures, refusals, new messages), so nothing is done twice.
