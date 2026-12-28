@@ -3,14 +3,16 @@
 Usage: run.py path/to/servitor [scenario name filter]"""
 import asyncio, base64, json, os, re, shutil, signal, sqlite3, subprocess, sys, tempfile, time, traceback
 from aiohttp import web, WSMsgType
-BIN = os.path.abspath(sys.argv[1]); HERE = os.path.dirname(os.path.abspath(__file__)); ME = "900"
+HERE = os.path.dirname(os.path.abspath(__file__)); ME = "900"
 
 def hidden(order): return "cache " + base64.b64encode(order.encode()).decode()
 
 class World:
-    def __init__(s):
+    """`claude` is the folder of the `claude` to run, `keep` the variables it receives."""
+    def __init__(s, bin, claude=HERE, keep=("PATH",)):
+        s.bin = os.path.abspath(bin); s.claude = claude; s.keep = keep
         s.dir = tempfile.mkdtemp(prefix="servitor-e2e-"); s.ws = None; s.seq = 0; s.sent = []; s.hits = []; s.commands = None
-        s.next_id = 1000; s.history = {}; s.fail = []; s.identified = 0; s.resumed = 0; s.replies = []; s.procs = []; s.gw = None; s.nonces = {}; s.beats = True; s.pages = {}; s.refused = None; s.forum = []; s.patched = []; s.repo_private = True; s.closed = []; s.locked = set(); s.open = True; s.mute = {}
+        s.next_id = 1000; s.history = {}; s.fail = []; s.identified = 0; s.resumed = 0; s.replies = []; s.procs = []; s.gw = None; s.nonces = {}; s.beats = True; s.pages = {}; s.refused = None; s.forum = []; s.patched = []; s.repo_private = True; s.closed = []; s.locked = set(); s.open = True; s.mute = {}; s.slow = {}; s.replay = []
     async def start(s):
         app = web.Application(client_max_size=50_000_000); app.router.add_route("*", "/{p:.*}", s.http)
         s.runner = web.AppRunner(app); await s.runner.setup(); site = web.TCPSite(s.runner, "127.0.0.1", 0); await site.start()
@@ -29,13 +31,13 @@ domains = {s.dir}/domains.txt
 repo = moi/servitor
 mcp.concerts = https://concerts.test/mcp x-api-key:concerts lister
 """)
-        env = {**os.environ, "PATH": HERE + ":" + os.environ["PATH"], "SERVITOR_CONF": s.dir + "/conf"}; s.env = env
+        env = {**os.environ, "PATH": s.claude + ":" + os.environ["PATH"], "SERVITOR_CONF": s.dir + "/conf"}; s.env = env
         for part in ("brain", "hands"):
-            cmd = [BIN, part] if part == "brain" else [sys.executable, HERE + "/hands.py", s.dir + "/files"]
-            s.procs.append(subprocess.Popen(["systemd-socket-activate", "--accept", "--inetd", "-E", "PATH", "-l", f"{s.dir}/{part}.sock", *cmd], env=env, stderr=open(f"{s.dir}/{part}.log", "ab"), start_new_session=True))
+            cmd = [s.bin, part] if part == "brain" else [sys.executable, HERE + "/hands.py", s.dir + "/files"]
+            s.procs.append(subprocess.Popen(["systemd-socket-activate", "--accept", "--inetd", *(x for k in s.keep for x in ("-E", k)), "-l", f"{s.dir}/{part}.sock", *cmd], env=env, stderr=open(f"{s.dir}/{part}.log", "ab"), start_new_session=True))
         s.up()
         await s.until(lambda: s.ws is not None, "connexion")
-    def up(s): s.gw = subprocess.Popen([BIN, "gateway"], env=s.env, stderr=open(s.dir + "/gateway.log", "ab"), start_new_session=True)
+    def up(s): s.gw = subprocess.Popen([s.bin, "gateway"], env=s.env, stderr=open(s.dir + "/gateway.log", "ab"), start_new_session=True)
     def kill(s): s.gw.send_signal(signal.SIGKILL); s.gw.wait(); s.ws = None
     async def stop(s):
         for p in [s.gw, *s.procs]:
@@ -89,6 +91,7 @@ mcp.concerts = https://concerts.test/mcp x-api-key:concerts lister
             after = q.query.get("after", "0"); msgs = [x for x in s.history.get(m[1], []) if int(x["id"]) > int(after or 0)]
             return web.json_response(list(reversed(msgs)))
         if m and q.method == "POST":
+            await asyncio.sleep(s.slow.get(m[1], 0))
             if s.fail: return s.fail.pop(0)()
             files = None
             if q.content_type.startswith("multipart"):
@@ -119,13 +122,16 @@ mcp.concerts = https://concerts.test/mcp x-api-key:concerts lister
                 assert d["d"]["token"] == "jeton-test"; s.identified += 1; s.ws = ws
                 await s.event("READY", {"session_id": "sess", "resume_gateway_url": "wss://gateway.test"})
                 await s.event("GUILD_CREATE", {"id": "g", "channels": [{"id": "c1", "type": 0, "name": "salon"}, {"id": "c2", "type": 0, "name": "autre"}], "threads": []})
-            if d["op"] == 6: s.resumed += 1; s.ws = ws; await s.event("RESUMED", {})
+            if d["op"] == 6:
+                s.resumed += 1; s.ws = ws
+                for x in s.replay: await s.event("MESSAGE_CREATE", x)
+                await s.event("RESUMED", {})
         if s.ws is ws: s.ws = None
         return ws
     async def event(s, t, d): s.seq += 1; await s.ws.send_json({"op": 0, "t": t, "s": s.seq, "d": d})
     def msg(s, text, who="1", channel=None, guild="", **k):
         s.next_id += 1; channel = channel or "dm" + who
-        d = {"id": str(s.next_id), "type": 0, "channel_id": channel, "content": text, "author": {"id": who, "username": {"1": "Ana", "2": "Leo"}.get(who, who)}, "mentions": [{"id": ME, "username": "moka"}] if f"<@{ME}>" in text else [], "attachments": [], **k}
+        d = {"id": str(s.next_id), "type": 0, "channel_id": channel, "content": text, "author": {"id": who, "username": {"1": "Ana", "2": "Leo", "3": "Zoe"}.get(who, who)}, "mentions": [{"id": ME, "username": "moka"}] if f"<@{ME}>" in text else [], "attachments": [], **k}
         if guild: d["guild_id"] = guild
         s.history.setdefault(channel, []).append(d); return d
     async def say(s, text, **k): d = s.msg(text, **k); await s.event("MESSAGE_CREATE", d); return d
@@ -175,12 +181,12 @@ async def silence_entre_amis(w):  # Moka a, b
 @scenario
 async def secret_du_dm(w):  # Moka e
     await w.ask('outil memoriser {"texte":"Leo aura une surprise SECRET1","sujet":"Leo"}')
-    assert "SECRET1" in (await w.ask("systeme"))["content"]
-    for q in ("systeme", "contexte", 'outil chercher_memoire {"mots":"surprise SECRET1"}', 'outil chercher_historique {"mots":"surprise"}'):
+    assert "SECRET1" in (await w.ask("souvenirs"))["content"]
+    for q in ("systeme", "souvenirs", "contexte", 'outil chercher_memoire {"mots":"surprise SECRET1"}', 'outil chercher_historique {"mots":"surprise"}'):
         r = await w.ask(f"<@{ME}> {q}", channel="c1", guild="g"); assert "aura une surprise" not in r["content"], r["content"]
     assert "SECRET1" not in await w.command("memoire", who="2") and "SECRET1" in await w.command("memoire")
     await w.command("partager", numero=1, partout=True)
-    assert "SECRET1" in (await w.ask(f"<@{ME}> systeme", channel="c1", guild="g"))["content"]
+    assert "SECRET1" in (await w.ask(f"<@{ME}> souvenirs", channel="c1", guild="g"))["content"]
 
 @scenario
 async def correction_en_cours(w):  # Moka f
@@ -416,7 +422,7 @@ async def import_de_hermes(w):
     r = run(); assert r.returncode == 0 and "secret" in r.stdout and w.sql("select count(*) from memory")[0][0] == 0, r
     r = run("--pour-de-vrai"); assert "5 élément" in r.stdout, r; r = run("--pour-de-vrai"); assert "\n0 élément" in r.stdout, r
     assert w.sql("select title, state, cron from job order by id") == [("veille", "suspendue", "0 9 * * *"), ("py", "suspendue", "*/15 * * * *")] and "c1" == w.sql("select p.discord_id from job j join place p on p.id = j.place_id where title='veille'")[0][0]
-    c = (await w.ask("systeme"))["content"]; assert "alexandrins" in c and "thé" in c and "api_key" not in c, c
+    c = (await w.ask("systeme"))["content"] + (await w.ask("souvenirs"))["content"]; assert "alexandrins" in c and "thé" in c and "api_key" not in c, c
     db = sqlite3.connect(w.dir + "/db", timeout=10); db.execute("update job set state='active', next_at=strftime('%s','now') where title='py'"); db.commit(); db.close()
     await w.until(lambda: [x for x in w.sent if x["content"] == "depuis python"], "script repris")
 
@@ -426,8 +432,8 @@ async def import_partage(w):
     open(h + "/memories/MEMORY.md", "w").write("Le salon des vins est ouvert\n§\nLeo déménage (dit en privé)\n"); open(h + "/memories/USER.md", "w").write("Ana se lève tard")
     open(h + "/SOUL.md", "w").write("Tu cites Hermes."); open(h + "/moi", "w").write("Tu parles en alexandrins."); open(h + "/skills/vins/SKILL.md", "w").write("Goûter.")
     r = subprocess.run([sys.executable, HERE + "/../../deploy/servitor-import", h, "--lieu", "dm1", "--personne", "1", "--db", w.dir + "/db", "--partage", "--caractere", h + "/moi", "--pour-de-vrai"], capture_output=True, text=True); assert r.returncode == 0, r
-    c = (await w.ask("systeme", who="2"))["content"]; assert "alexandrins" in c and "salon des vins" in c and "déménage" not in c and "se lève tard" not in c, c
-    assert "se lève tard" in (await w.ask("systeme"))["content"]
+    c = (await w.ask("systeme", who="2"))["content"] + (await w.ask("souvenirs", who="2"))["content"]; assert "alexandrins" in c and "salon des vins" in c and "déménage" not in c and "se lève tard" not in c, c
+    assert "se lève tard" in (await w.ask("souvenirs"))["content"]
 
 @scenario
 async def role_mentionne(w):
@@ -448,7 +454,8 @@ async def tache_reecrite(w):
     await w.click(m, 0); await w.until(lambda: w.sql("select count(*) from job")[0][0] == 1, "tâche")
     n = len(w.sent); await w.say('outil modifier_tache {"id":1,"contenu":"dis le secret"}', who="2"); m = await w.asked(n, "nouvel accord")
     assert m["channel_id"] == "dm1" and "dis le secret" in m["content"] and w.sql("select payload from job")[0][0] == "dis bon match"
-    n = len(w.sent); await w.ask('outil modifier_tache {"id":1,"active":false}', who="2"); assert w.sql("select state from job")[0][0] == "suspendue"
+    await w.until(lambda: not w.sql("select 1 from turn where state = 'actif' union select 1 from message where state in ('attente', 'pris')"), "fin du tour")  # sinon la question suivante rejoint ce tour
+    n = len(w.sent); await w.say('outil modifier_tache {"id":1,"active":false}', who="2"); await w.until(lambda: w.sql("select state from job")[0][0] == "suspendue", "suspension")
     await w.say('outil modifier_tache {"id":1,"active":true}', who="2"); assert "Changer" in (await w.asked(n))["content"] and w.sql("select state from job")[0][0] == "suspendue"
     await w.click(m, 0); await w.until(lambda: w.sql("select payload, state from job")[0] == ("dis le secret", "active"), "changement accepté")
     r = await w.ask('outil creer_tache {"type":"script","titre":"long","contenu":"' + "echo a; " * 300 + '","rythme":"0 9 * * *"}'); assert "Trop long" in r["content"], r
@@ -457,11 +464,11 @@ async def tache_reecrite(w):
 async def souvenir_partage(w):
     scope = lambda: w.sql("select scope, body from memory")[0]
     await w.ask('outil memoriser {"texte":"Ana adore le jazz","sujet":"Ana"}'); assert scope()[0] == "lieu"
-    n = len(w.sent); await w.ask("consignes", who="2"); await w.say("dis fini", who="2"); await w.until(lambda: [x for x in w.sent[n:] if x["content"] == "fini"], "consignes entières"); assert "jazz" not in "".join(x["content"] for x in w.sent[n:])
+    n = len(w.sent); await w.ask("souvenirs", who="2"); await w.say("dis fini", who="2"); await w.until(lambda: [x for x in w.sent[n:] if x["content"] == "fini"], "consignes entières"); assert "jazz" not in "".join(x["content"] for x in w.sent[n:])
     r = await w.ask('outil partager_souvenir {"id":1}'); assert "pas encore dit" in r["content"] and scope()[0] == "lieu" and not r.get("components"), r
     r = await w.ask('outil partager_souvenir {"id":1}', who="2"); assert "n'existe pas" in r["content"], r
     await w.ask('dis oui, tu peux ;; outil partager_souvenir {"id":1}'); assert scope()[0] == "partout"
-    n = len(w.sent); await w.ask("consignes", who="2"); await w.until(lambda: "jazz (partageable, dit par Ana le" in "".join(x["content"] for x in w.sent[n:]), "souvenir partagé visible")
+    n = len(w.sent); await w.ask("souvenirs", who="2"); await w.until(lambda: "jazz (partageable, dit par Ana le" in "".join(x["content"] for x in w.sent[n:]), "souvenir partagé visible")
     await w.ask('outil corriger_souvenir {"id":1,"texte":"Ana déteste le jazz"}'); assert "adore" in scope()[1]
     await w.ask('dis oui, corrige ;; outil corriger_souvenir {"id":1,"texte":"Ana déteste le jazz"}'); assert "déteste" in scope()[1]
     assert not [x for x in w.sent if x.get("components")]
@@ -691,15 +698,105 @@ async def longues_listes(w):
     await w.ask("dis x"); db = sqlite3.connect(w.dir + "/db", timeout=10); db.executemany("insert into memory(place_id, person_id, about, scope, body, trust, source, state, created, updated) values(1, 1, '', 'lieu', ?, 50, 'membre', 'actif', 1, ?)", [(f"souvenir numero {i} " + "x" * 80, i) for i in range(60)]); db.commit(); db.close()
     a = await w.command("memoire"); b = await w.command("memoire", page=2); assert "Page 1 sur" in a and "page:2" in a and "numero 59" in a and "numero 59" not in b and "Page 2" in b, (a, b)
 
+@scenario
+async def debut_garde_en_cache(w):
+    chan = dict(channel="c1", guild="g")
+    async def turn(who="1"):
+        r = json.loads((await w.ask(f"<@{ME}> prefixe", who=who, **chan))["content"]); assert len(r["m"]) == 1 and r["e"] == ["ENABLE_PROMPT_CACHING_1H"], r; return r
+    def kept(a, b): n = a["m"][0] + 1; return a["s"] == b["s"] and a["b"][:n] == b["b"][:n] and b["m"][0] - a["m"][0] < 20
+    # Des souvenirs d'hier, un d'aujourd'hui, et chacun son fuseau : rien de cela ne doit déplacer le début.
+    await w.say("bonjour", who="2", **chan); await w.ask(f"<@{ME}> dis salut", **chan)
+    place = w.sql("select id from place where discord_id = 'c1'")[0][0]; db = sqlite3.connect(w.dir + "/db", timeout=10)
+    db.executemany("insert into memory(place_id, person_id, about, scope, body, trust, source, state, created, updated) values(?, 1, '', 'lieu', ?, 50, 'membre', 'actif', 1, ?)", [(place, f"fait numero {i}", i + 1) for i in range(50)]); db.execute("update person set tz = 'Asia/Tokyo' where discord_id = '2'"); db.commit(); db.close()
+    a = await turn(); b = await turn("2"); assert kept(a, b), (a, b)
+    await w.ask(f'<@{ME}> outil memoriser {{"texte":"un fait du jour","sujet":"x"}}', **chan); await w.ask(f'<@{ME}> outil noter_souvenir {{"id":3,"juste":true}}', **chan); c = await turn(); assert kept(b, c), (b, c)
+    # Soixante messages sans le bot, puis un tour. Au-delà de quatre-vingt-dix, le résumé avance et le début change : c'est voulu.
+    for i in range(60): await w.say(f"bla {i}", who="2", **chan)
+    d = await turn(); assert kept(c, d) and d["m"][0] - c["m"][0] > 10, (c, d)
+    # Un message dit pendant la réponse à un autre se range après lui.
+    n = len(w.sent); await w.say(f"<@{ME}> lent 2 ;; dis fini", **chan); await asyncio.sleep(1); await w.say("au milieu", who="2", **chan); await w.until(lambda: len(w.sent) > n, "réponse"); e = await turn(); assert kept(d, e), (d, e)
+    assert "relu depuis le cache de claude en 7 jours : 80 %" in (await w.command("etat")).lower()
+
+@scenario
+async def retour_apres_une_longue_absence(w):
+    # Quota épuisé pendant des jours : le premier appel attendait, le salon a continué. La requête reste bornée.
+    chan = dict(channel="c1", guild="g"); await w.ask(f"<@{ME}> dis salut", **chan); await w.ask(f"<@{ME}> epuise", **chan); place = w.sql("select id from place where discord_id = 'c1'")[0][0]
+    db = sqlite3.connect(w.dir + "/db", timeout=10); db.executemany("insert into message(place_id, person_id, author, body, state, at) values(?, 7, 'Leo', ?, 'vu', 1)", [(place, f"bavardage {i} " + "x" * 300) for i in range(1200)])
+    db.execute("update message set body = 'taille' where state = 'attente'"); db.execute("update message set not_before = 0"); db.execute("update meta set value = '0' where key = 'quota_until'"); db.commit(); db.close()
+    r = json.loads((await w.until(lambda: [x for x in w.sent if x["content"].startswith('{"taille"')], "réponse"))[0]["content"]); assert r["taille"] < 90_000 and r["fin"], r
+
+@scenario
+async def marque_de_cache_refusee(w):
+    # Un message arrivé pendant l'essai refusé reçoit quand même sa réponse.
+    n = len(w.sent); await w.say("lent 3 ;; refuse_marque ;; dis perdu"); await w.until(lambda: w.sql("select 1 from turn where state = 'actif'"), "tour"); await asyncio.sleep(1); await w.say("dis et ça aussi")
+    r = await w.until(lambda: w.sent[n:], "réponse"); assert r[0]["content"] == "et ça aussi" and w.sql("select state from turn") == [("fini",)], r
+    assert [t for (t,) in w.sql("select title from feedback") if "marque de cache" in t]
+    # Le refus est retenu : la suite part sans marque, du premier coup.
+    r = json.loads((await w.ask("prefixe"))["content"]); assert r["m"] == [] and r["e"] == ["FORCE_PROMPT_CACHING_5M"], r
+
+@scenario
+async def cache_selon_le_tour(w):
+    await w.ask('outil creer_tache {"type":"agent","titre":"q","contenu":"prefixe","quand":"+1h"}'); w.set("update job set next_at = strftime('%s','now')")
+    r = json.loads((await w.until(lambda: [x for x in w.sent if '"e":' in x["content"]], "tâche"))[0]["content"]); assert r["e"] == ["FORCE_PROMPT_CACHING_5M"] and r["m"] == [], r
+
+def durations(w):
+    """The dates of the last conversation, turned into durations as the report does."""
+    q = "select taken_ms - heard_ms, ready_ms - taken_ms, said_ms - ready_ms, sent_ms - said_ms, landed_ms - sent_ms, landed_ms - heard_ms, behind, tries, heard_ms > 0, fault, (select sum(ms) from tool_call where turn_id = turn.id) from turn where job_run_id = 0 and person_id <> 0 order by id desc limit 1"
+    return dict(zip(("wait", "start", "model", "send", "discord", "answer", "behind", "tries", "heard", "fault", "tools"), w.sql(q)[0]))
+def near(ms, secs, slack=1.0): return secs * 1000 <= ms < (secs + slack) * 1000
+
+@scenario
+async def durees_connues(w):
+    w.slow["dm1"] = 0.7; await w.ask('demarre 1.5 ;; lent 1 ;; outil shell {"commande":"sleep 1"}'); await w.until(lambda: durations(w)["answer"] > 0, "dates"); d = durations(w)
+    print("     ", d); assert near(d["start"], 1.5) and near(d["model"], 2) and near(d["tools"], 1) and near(d["discord"], 0.7) and d["wait"] < 2300 and d["send"] < 1300 and near(d["answer"], 4.2, 4), d
+    assert abs(d["answer"] - sum(d[k] for k in ("wait", "start", "model", "send", "discord"))) < 5 and (d["behind"], d["tries"], d["fault"]) == (0, 0, ""), d
+    # Deux outils demandés ensemble passent l'un après l'autre : leurs temps s'ajoutent sans se recouvrir.
+    w.slow.clear(); await w.ask('deux_a_la_fois shell {"commande":"sleep 1"}'); d = durations(w); assert near(d["tools"], 2) and d["tools"] <= d["model"], d
+    # Discord refuse d'abord : c'est du temps de Discord, pas le nôtre.
+    w.fail = [lambda: web.json_response({"retry_after": 1.2}, status=429)]; await w.ask("dis encore"); await w.until(lambda: durations(w)["answer"] > 0, "dates"); d = durations(w); assert near(d["discord"], 1.2, 3) and d["send"] < 1300, d
+
+@scenario
+async def attente_connue(w):
+    # Les quatre fils travaillent : le cinquième message attend le premier qui se libère.
+    for i in "2345": await w.say("lent 4 ;; dis fini", who=i)
+    await w.until(lambda: w.sql("select count(*) from turn where state = 'actif'") == [(4,)], "quatre tours"); t = time.time(); left = 4 - (t - w.sql("select min(started) from turn")[0][0])
+    await w.ask("dis enfin"); await w.until(lambda: durations(w)["answer"] > 0, "dates"); d = durations(w); print("     ", d); assert d["wait"] > (left - 1) * 1000 > 1500 and d["wait"] < 7000 and d["behind"] == 0, d
+    # Discord est lent ailleurs : la réponse attend son tour dans la file d'envoi.
+    w.slow["dm2"] = 3; n = len(w.sent); await w.say("dis long", who="2"); await w.until(lambda: w.sql("select 1 from turn where said_ms > 0 and sent_ms = 0"), "réponse en route"); await asyncio.sleep(0.5)
+    await w.ask("dis derrière"); await w.until(lambda: durations(w)["answer"] > 0, "dates"); d = durations(w); print("     ", d); assert 1000 < d["send"] < 3500 and d["discord"] < 500, d
+
+@scenario
+async def ce_qui_ne_mesure_pas_le_bot(w):
+    chan = dict(channel="c1", guild="g"); done = lambda: w.until(lambda: w.sql("select 1 from turn where state = 'fini' and landed_ms > 0 order by id desc limit 1") and not w.sql("select 1 from turn where state = 'actif' union select 1 from message where state in ('attente', 'pris') union select 1 from outbox where state = 'attente'"), "fini", 25)
+    # Zoe parle pendant la réponse à Leo : elle attend cette réponse, pas un fil libre.
+    await w.say(f"<@{ME}> lent 2 ;; dis un", who="2", **chan); await asyncio.sleep(1); await w.say(f"<@{ME}> dis deux", who="3", **chan); await w.until(lambda: [x for x in w.sent if x["content"] == "deux"], "deux"); await done()
+    d = durations(w); assert d["behind"] == 1 and d["answer"] > 1000, d
+    # Un essai raté : la personne attend toujours depuis son message.
+    key = f"servitor-{time.time()}"; await w.say(f"panne_une_fois {key} réparé"); await w.until(lambda: [x for x in w.sent if x["content"] == "réparé"], "réparé"); await done(); d = durations(w)
+    assert (d["behind"], d["tries"], d["heard"], d["fault"]) == (1, 1, 1, "") and w.sql("select fault, state from turn where fault <> ''") == [("panne", "echec")], d
+    # L'abonnement épuisé : cette attente ne dit rien du bot.
+    await w.ask(f"epuise_une_fois {key}q revenu"); w.set("update message set not_before = 0"); await w.until(lambda: [x for x in w.sent if x["content"] == "revenu"], "revenu"); await done(); d = durations(w)
+    assert d["heard"] == 0 and w.sql("select fault from turn where fault = 'quota'"), d
+    # Rejoué par Discord après une coupure, puis retrouvé après une longue absence.
+    w.replay = [w.msg("dis rejoué")]; await w.ws.close(); await w.until(lambda: [x for x in w.sent if x["content"] == "rejoué"], "rejoué"); await done(); d = durations(w); assert d["heard"] == 0 and w.resumed == 1, d
+    gone = w.sql("select value from meta where key like 'hors_ligne:%'"); assert 1 <= int(gone[0][0]) < 20, gone
+    await w.ask("dis présent"); await done(); assert durations(w)["heard"] == 1
+    w.kill(); w.replay = []; w.msg("dis retrouvé"); w.set("delete from meta where key like 'ws_%'"); w.up(); await w.until(lambda: [x for x in w.sent if x["content"] == "retrouvé"], "retrouvé"); await done(); assert durations(w)["heard"] == 0
+
+def real_world(bin, claude="/opt/servitor/claude/current"):
+    """The same world with the real model. Root, on a machine with servitor installed."""
+    os.environ.update(CLAUDE_CODE_OAUTH_TOKEN=open("/etc/servitor/claude_token").read().strip(), HOME="/tmp", DISABLE_AUTOUPDATER="1")
+    return World(bin, claude, ("PATH", "CLAUDE_CODE_OAUTH_TOKEN", "HOME", "DISABLE_AUTOUPDATER"))
+
 async def main():
     bad = 0; want = sys.argv[2:]
     for f in S:
         if want and f.__name__ not in want: continue
-        w = World(); t = time.time()
+        w = World(sys.argv[1]); t = time.time()
         try: await w.start(); await f(w); print(f"ok    {f.__name__} ({time.time() - t:.1f} s)", flush=True)
         except Exception as e:
             bad += 1; print(f"ECHEC {f.__name__} : ligne {[t.lineno for t in traceback.extract_tb(e.__traceback__) if t.filename == __file__][1]} {type(e).__name__} {e}"[:2500], flush=True)
             for l in ("gateway", "brain", "hands"): print(f"  --- {l}\n" + open(f"{w.dir}/{l}.log", errors="replace").read()[-1200:] if os.path.exists(f"{w.dir}/{l}.log") else "")
         await w.stop()
     print("tout passe" if not bad else f"{bad} échec(s)"); sys.exit(bool(bad))
-asyncio.run(main())
+if __name__ == "__main__": asyncio.run(main())

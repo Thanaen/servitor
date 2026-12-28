@@ -59,10 +59,57 @@ test "a new memory stays in mind next to many trusted ones" {
         let dm = seed_place(mut db, .Dm, "1", "", 0)?
         for i in 0..200 { let _ = add_memory(mut db, Memory { place_id: dm.id, person_id: 1, body: "ancien $i", trust: 80, updated: 5 })? }
         let fresh = add_memory(mut db, Memory { place_id: dm.id, person_id: 1, body: "appris hier", updated: 6 })?
-        let known = main_memories(mut db, dm)?
+        let known = main_memories(mut db, dm, 0, 10)?
         assert known[0].id == fresh && known.len() >= 60 && known.len() <= 70
         // Rating a memory changes its trust, not its age.
         rate_memory(mut db, 1, 5)?
-        assert main_memories(mut db, dm)?[0].id == fresh
+        assert main_memories(mut db, dm, 0, 10)?[0].id == fresh
+        // A memory of today leaves those of before as they were.
+        assert main_memories(mut db, dm, 6, 10)?.len() == 1 && !main_memories(mut db, dm, 0, 6)?.contains(known[0])
+    }
+}
+
+test "marking a memory once does not change which ones the model has in mind" {
+    provide { std.sys.Host } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        prepare(mut db)?
+        let dm = seed_place(mut db, .Dm, "1", "", 0)?
+        for i in 0..200 { let _ = add_memory(mut db, Memory { place_id: dm.id, person_id: 1, body: "fait $i", updated: 5 + i.to_i64() })? }
+        let known = main_memories(mut db, dm, 0, 1000)?
+        rate_memory(mut db, 1, 5)?
+        let after = main_memories(mut db, dm, 0, 1000)?
+        assert known.len() == 70 && after.len() == 70
+        for i in 0..70 { assert known[i].id == after[i].id }
+        rate_memory(mut db, 1, 40)?
+        let trusted = false
+        for m in main_memories(mut db, dm, 0, 1000)? { if m.id == 1 { trusted = true } }
+        assert trusted
+    }
+}
+
+test "a very long history begins at the same message for five hundred more" {
+    provide { std.sys.Host } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        prepare(mut db)?
+        let first: Vec<i64> = []
+        db.transaction_immediate { mut d =>
+            for i in 1..1502 {
+                let _ = add_message(mut d, Message { place_id: 1, person_id: 7, discord_id: "m$i", author: "x", body: "b", state: SEEN, at: 1 })?
+                if i == 1000 || i == 1001 || i == 1500 || i == 1501 {
+                    let all = since_summary(mut d, 1, 0)?
+                    assert all[all.len() - 1].discord_id == "m$i"
+                    first.push(all[0].id)
+                }
+            }
+        }?
+        assert first == [1, 501, 501, 1001]
+        // The one being answered stays, however old, and nothing else comes back with it.
+        set_message_state(mut db, 3, TAKEN)?
+        let all = since_summary(mut db, 1, 0)?
+        assert all.len() == 502 && all[0].id == 3 && all[1].id == 1001
+        let covered = since_summary(mut db, 1, 1501)?
+        assert covered.len() == 1 && covered[0].id == 3
     }
 }
