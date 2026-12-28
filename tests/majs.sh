@@ -17,9 +17,11 @@ make() { # make <version> [cassee|proxy|unite]
 at() { [ "$(basename "$(readlink -f $OPT/current)")" = "$1" ] && systemctl is-active -q servitor-gateway && say "ok    $2" || { say "ECHEC $2 : en $(basename "$(readlink -f $OPT/current)")"; bad=1; }; }
 q() { sqlite3 -cmd '.timeout 20000' $DB "$1"; }
 told=$(q "SELECT coalesce(max(id), 0) FROM outbox WHERE nonce LIKE 'maj-%'")
+timer=$(systemctl is-enabled servitor-telemetry.timer 2>/dev/null || true); choice=$(grep telemetry $ETC/servitor.conf || true)
 IFS=. read -r a b c <<<"$start"
 for i in 1 2 3 4 5; do n=$a.$b.$((c+i)); make $n; $OPT/current/deploy/servitor-update 2>&1 | tail -1 || true; at $n "mise à jour $i"; done
 last=$n
+[ "$(systemctl is-enabled servitor-telemetry.timer 2>/dev/null)" = "$timer" ] && [ "$(grep telemetry $ETC/servitor.conf || true)" = "$choice" ] && say "ok    une mise à jour ne change pas le choix sur le rapport technique" || { say "ECHEC rapport technique"; bad=1; }
 [ "$(q "SELECT count(*) FROM outbox WHERE nonce LIKE 'maj-%' AND id > $told")" = 0 ] && say "ok    une mise à jour réussie ne dérange personne" || { say "ECHEC annonce de mise à jour"; bad=1; }
 make $a.$b.$((c+6)) cassee; $OPT/current/deploy/servitor-update 2>&1 | tail -1 || true; at $last "la version cassée revient en arrière"
 $OPT/current/deploy/servitor-update 2>&1 | tail -1 || true; at $last "elle n'est pas retentée"

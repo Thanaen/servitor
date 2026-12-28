@@ -1,0 +1,29 @@
+[Unit]
+Description=Servitor : rapport technique de la semaine, si le propriétaire l'a accepté
+Wants=network-online.target servitor-front.service
+After=network-online.target servitor-front.service
+[Service]
+Type=oneshot
+ExecStart=/opt/servitor/current/deploy/servitor-telemetry send
+User=servitor
+UMask=0077
+StateDirectory=servitor-telemetry
+StateDirectoryMode=0700
+TimeoutStartSec=60
+MemoryMax=64M
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectControlGroups=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+RestrictNamespaces=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+SystemCallFilter=@system-service
+# Without AF_UNIX it cannot open the sockets of the brain and of the containers, which this user owns.
+RestrictAddressFamilies=AF_INET
+IPAddressDeny=any
+IPAddressAllow=localhost
+InaccessiblePaths=-/etc/servitor/secrets -/etc/servitor/claude_token -/run/credentials -/run/servitor -/var/lib/servitor-egress -/var/backups
