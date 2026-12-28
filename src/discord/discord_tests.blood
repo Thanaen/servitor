@@ -88,3 +88,10 @@ test "every command has a name in both languages, and Discord accepts them" {
         }
     }
 }
+
+test "a long work shows that an answer comes" {
+    assert at_work(jparse(r#"{"message":{"content":[{"type":"text","text":"a"},{"type":"tool_use","name":"WebSearch"}]}}"#))
+    assert at_work(jparse(r#"{"message":{"content":[{"type":"tool_use","name":"mcp__servitor__concerts__lister"}]}}"#))
+    assert !at_work(jparse(r#"{"message":{"content":[{"type":"tool_use","name":"mcp__servitor__rien_a_dire"}]}}"#))
+    assert !at_work(jparse(r#"{"message":{"content":[{"type":"text","text":"lire_page"}]}}"#))
+}

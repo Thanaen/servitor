@@ -41,6 +41,8 @@ pub struct Question {
     pub person_id: i64 = 0
     /// Channel where « writes… » is shown, empty for none.
     pub channel: str = ""
+    /// Nobody called the bot, so it may stay silent: « writes… » waits until it searches or reads something.
+    pub unsure: bool = false
     pub limit_secs: i64 = 1800
 }
 
@@ -104,6 +106,15 @@ pub fn ask_model(mut db: bsqlite.Database, c: Config, bot: Bot, q: Question, sea
     }
 }
 
+/// Whether Claude starts a long work: a search, a page, a command, a service. Silence rarely follows.
+pub fn at_work(line: std.json.Value) -> bool {
+    for b in jitems(line, "message.content") {
+        let name = std.text.replace(jtext(b, "name"), "mcp__servitor__", "")
+        if jtext(b, "type") == "tool_use" && is_outside(name) { return true }
+    }
+    false
+}
+
 priv fn broken(why: str) -> Told { Told { outcome: .Failed(Fault { kind: .Broken, why: why.clone() }) } }
 
 priv fn follow(mut db: bsqlite.Database, c: Config, bot: Bot, q: Question, search_place: i64, mut link: Link) -> Told needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, http.Client } fails { bsqlite.Error } {
@@ -116,6 +127,7 @@ priv fn follow(mut db: bsqlite.Database, c: Config, bot: Bot, q: Question, searc
     let since: i64 = 0
     let taken: i64 = 0
     let last_typing: i64 = 0
+    let unsure = q.unsure
     let stopping: i64 = 0
     let last_error: str = ""
     let said: str = ""
@@ -144,10 +156,9 @@ priv fn follow(mut db: bsqlite.Database, c: Config, bot: Bot, q: Question, searc
                             servitor.store.set_message_state(mut db, m.id, servitor.store.TAKEN)?
                             try { link.send(user_line(more))? } catch { _ => return broken(pick(c.english, "le cerveau a coupé", "the brain hung up")) }
                             sent += 1
-                            since = servitor.store.last_call(mut db)?
                         }
                     }
-                    if !q.channel.is_empty() && now - last_typing >= 8 { typing(c, bot.token, q.channel); last_typing = now }
+                    if !q.channel.is_empty() && !unsure && now - last_typing >= 8 { typing(c, bot.token, q.channel); last_typing = now }
                 }
             }
             .End => return if stopping > 0 { Told { outcome: .Stopped } } else if last_error.is_empty() { broken(pick(c.english, "Claude s'est arrêté sans répondre", "Claude stopped without answering")) } else { Told { outcome: .Failed(fault_of(last_error)) } },
@@ -161,9 +172,14 @@ priv fn follow(mut db: bsqlite.Database, c: Config, bot: Bot, q: Question, searc
                     if !odd.is_empty() { return broken(pick(c.english, "outil inattendu dans Claude : $odd", "unexpected tool in Claude: $odd")) }
                     for m in jitems(v, "mcp_servers") { if jtext(m, "status") == "failed" { return broken(pick(c.english, "Claude ne joint pas mes outils", "Claude cannot reach my tools")) } }
                 }
-                if kind == "user" && jbool(v, "isReplay") { taken += 1 }
+                if kind == "user" && jbool(v, "isReplay") {
+                    taken += 1
+                    // What was decided before this correction, silence included, no longer counts.
+                    if taken > 1 { since = servitor.store.last_call(mut db)? }
+                }
                 if kind == "user" { note_search(mut db, q.turn, search_place, v)? }
                 if kind == "rate_limit_event" { match jat(v, "rate_limit_info") { .Some(i) => note_quota(mut db, i)?, .None => {} } }
+                if unsure && kind == "assistant" && at_work(v) { unsure = false }
                 if kind == "assistant" && used.first_in == 0 { used.first_in = read_in(v, "message.usage"); used.first_cached = jint(v, "message.usage.cache_read_input_tokens") }
                 if kind == "result" {
                     used.tokens_in = read_in(v, "usage")
@@ -171,9 +187,11 @@ priv fn follow(mut db: bsqlite.Database, c: Config, bot: Bot, q: Question, searc
                     used.tokens_out = jint(v, "usage.output_tokens")
                     if stopping > 0 { return Told { outcome: .Stopped, used } }
                     if jbool(v, "is_error") { return Told { outcome: .Failed(fault_of(if jhas(v, "result") { jtext(v, "result") } else { jtext(v, "errors.0") })), used } }
-                    said = std.text.trim("$said\n\n${jtext(v, "result")}")
-                    // A correction sent too late for this answer gets its own.
-                    if taken >= sent { return Told { outcome: .Said(said), used, since, ready_ms, said_ms: wall_ms() } }
+                    // A correction sent too late for this answer gets its own. A silence then takes back only its own part.
+                    let last = taken >= sent
+                    let silent = q.place_id != 0 && (!last || !said.is_empty()) && servitor.store.called(mut db, q.turn, "rien_a_dire", since)?
+                    if silent { since = servitor.store.last_call(mut db)? } else { said = std.text.trim("$said\n\n${jtext(v, "result")}") }
+                    if last { return Told { outcome: .Said(said), used, since, ready_ms, said_ms: wall_ms() } }
                 }
             }
         }

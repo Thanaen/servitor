@@ -90,6 +90,20 @@ priv fn tidy(raw: str) -> str {
     std.text.Builder.finish(move out).trim()
 }
 
+/// The addresses of the links marked `[n]` in a part of the text, each under its number, `most` at the longest.
+pub fn links_between(p: Page, from: u64, to: u64, most: u64) -> str {
+    let part = cut(p.text, from, to)
+    let out: str = ""
+    let shown: u64 = 0
+    for i in 0..p.links.len() {
+        if !part.contains("[${i + 1}]") { continue }
+        if shown == most { out.push("Les suivants ne sont pas montrés : relis à partir de leur passage.\n"); break }
+        out.push("[${i + 1}] ${p.links[i].text}\n")
+        shown += 1
+    }
+    out
+}
+
 pub fn read_html(src: str, base: WebUrl) -> Page {
     let out = std.text.Builder.new()
     let links: Vec<WebUrl> = []
