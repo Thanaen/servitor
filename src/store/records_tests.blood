@@ -37,6 +37,32 @@ test "a place has one turn at a time and conversations come first" {
     }
 }
 
+test "a command being shown keeps its place, and is stored once" {
+    provide { std.sys.Host } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        prepare(mut db)?
+        let command = Message { place_id: 1, person_id: 7, discord_id: "r:i", author: "x", body: "commande", state: SHOWING, at: 1 }
+        let _ = add_message(mut db, command)?
+        let _ = add_message(mut db, Message { place_id: 1, person_id: 8, discord_id: "b", author: "y", body: "b", state: WAITING, at: 1 })?
+        assert take_work(mut db, offer("t1"))? is .None && add_message(mut db, command)? is .None
+        assert waiting(mut db, 1)?[0].state == SHOWING
+        shown(mut db, "r:i", "50")?
+        assert kind(take_work(mut db, offer("t1"))?) == "Talk"
+        assert (turn_by_token(mut db, "t1")? ?? Turn { id: 0, place_id: 0, person_id: 0, job_run_id: 0, token: "", state: "" }).person_id == 7
+        // Discord gives the same message again, one that was deleted meanwhile, or none.
+        delete_message(mut db, "60", 1)?
+        for id in ["50", "60", ""] {
+            let _ = add_message(mut db, command)?
+            shown(mut db, "r:i", id)?
+            assert recent(mut db, 1, 0, 9)?.len() == 2
+        }
+        let _ = add_message(mut db, command)?
+        let _ = requeue_taken(mut db)?
+        assert recent(mut db, 1, 0, 9)?.len() == 2
+    }
+}
+
 test "only the right person grants, once, in time" {
     provide { std.sys.Host } {
         let db = bsqlite.Database.open_memory_rw()?

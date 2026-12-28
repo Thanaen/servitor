@@ -278,20 +278,21 @@ priv fn on_event(mut db: bsqlite.Database, c: Config, bot: Bot, lines: Lines, h:
     if kind == "GUILD_CREATE" { learn_guild(mut db, d, bot.id)? }
     if kind == "CHANNEL_CREATE" || kind == "CHANNEL_UPDATE" || kind == "THREAD_CREATE" || kind == "THREAD_UPDATE" { let _ = learn_channel(mut db, d, "", bot.id)? }
     if kind == "MESSAGE_CREATE" && welcome { on_message(mut db, c, bot, lines.calls, d, h.heard_ms, talk)? }
-    if kind == "MESSAGE_UPDATE" && jhas(d, "content") { servitor.store.edit_message(mut db, jtext(d, "id"), std.text.trim("${readable(jtext(d, "content"), d, bot.id, c.name)}${forwarded(d)}"))? }
+    // Our own edits come back too, and a command shown by one is stored with other words.
+    if kind == "MESSAGE_UPDATE" && jhas(d, "content") && jtext(d, "author.id") != bot.id { servitor.store.edit_message(mut db, jtext(d, "id"), std.text.trim("${readable(jtext(d, "content"), d, bot.id, c.name)}${forwarded(d)}"))? }
     if kind == "MESSAGE_DELETE" { servitor.store.delete_message(mut db, jtext(d, "id"), wall())? }
     if kind == "MESSAGE_DELETE_BULK" { for id in jitems(d, "ids") { match id.as_str() { .Some(x) => servitor.store.delete_message(mut db, x, wall())?, .None => {} } } }
     if kind == "MESSAGE_REACTION_ADD" && welcome { reacted(mut db, bot.id, d, wall())? }
     if kind == "MESSAGE_REACTION_REMOVE" { servitor.store.delete_reaction(mut db, reaction_key(d))? }
-    if kind == "INTERACTION_CREATE" { on_interaction(mut db, c, bot, lines.calls, d, welcome, if deferred { bot.id } else { "" })? }
+    if kind == "INTERACTION_CREATE" { on_interaction(mut db, c, bot, lines.calls, d, welcome, if deferred && jint(d, "type") != 4 { bot.id } else { "" })? }
 }
 
 /// Stores a message whose author the caller has checked, and shows that an order was heard. `heard_ms` is when it came, 0
 /// for a message read after an absence.
 priv fn on_message(mut db: bsqlite.Database, c: Config, bot: Bot, calls: std.sync.Channel<Call>, d: std.json.Value, heard_ms: i64, talk: Option<bool> = .None) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bsqlite.Error } {
     match hear(mut db, c, bot.id, d, wall(), heard_ms, talk)? {
-        .Stop(_) => { leave(calls, Call { token: bot.token.clone(), method: .Put, path: reaction_path(jtext(d, "channel_id"), jtext(d, "id"), "🛑") }) }
-        .Hush(_) => { leave(calls, Call { token: bot.token.clone(), method: .Put, path: reaction_path(jtext(d, "channel_id"), jtext(d, "id"), "🤫") }) }
+        .Stop(_) => { let _ = leave(calls, Call { token: bot.token.clone(), method: .Put, path: reaction_path(jtext(d, "channel_id"), jtext(d, "id"), "🛑") }) }
+        .Hush(_) => { let _ = leave(calls, Call { token: bot.token.clone(), method: .Put, path: reaction_path(jtext(d, "channel_id"), jtext(d, "id"), "🤫") }) }
         _ => {}
     }
 }
