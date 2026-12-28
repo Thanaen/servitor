@@ -74,6 +74,13 @@ test "a bell ends the wait of a link, and loses no line" {
         left.send("deux")?
         let got = right.next(1000)?
         assert (if got == .Quiet { right.next(1000)? } else { got }) == .Line("deux")
+        // With a part of a line only, the bell still ends the wait, and the part is kept.
+        std.sys.Net.send(left.fd, "tro")?
+        bell.wake()
+        let again = std.sys.Clock.now()
+        assert right.next(5000)? == .Quiet && std.sys.Clock.now() - again < 1_000_000_000
+        left.send("is")?
+        assert right.next(1000)? == .Line("trois")
     }
 }
 

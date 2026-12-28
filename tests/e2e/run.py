@@ -344,6 +344,16 @@ async def lectures_ensemble(w):
     assert w.sql("select count(*) from tool_call where tool = 'verification' and ok = 1 and args = 'lire_page'") == [(3,)]
 
 @scenario
+async def lecture_non_notee(w):
+    # La base refuse de noter une lecture : ce qui la suit passerait pour écrit sans rien avoir lu dehors. Le lien s'arrête donc là.
+    w.kill(); open(w.dir + "/conf", "a").write("\napprovals = auto\n"); w.up(); await w.until(lambda: w.ws is not None, "retour"); w.slow_page("a.test/x", 0.5)
+    await w.ask("dis https://a.test/x"); await w.say("lent 30"); tok = (await w.until(lambda: w.sql("select token from turn where state = 'actif'"), "tour"))[0][0]
+    w.set("create trigger refus before insert on tool_call when new.tool = 'lire_page' begin select raise(abort, 'non'); end")
+    call = lambda i, name, **a: json.dumps({"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {"name": name, "arguments": a}}) + "\n"
+    r, wr = await w.link(tok); wr.write((call(1, "lire_page", url="https://a.test/x") + call(2, "memoriser", texte="appris dehors")).encode())
+    got = await asyncio.wait_for(r.read(), 5); assert got == b"" and [h for h in w.hits if h[0] == "a.test"] and not w.sql("select 1 from memory"), (got, w.sql("select body, source from memory"))
+
+@scenario
 async def lien_sans_ordre(w):
     # `claude` attend de lui-même avant un appel qui écrit. Ici tout part d'un coup : c'est la passerelle qui tient l'ordre.
     w.kill(); open(w.dir + "/conf", "a").write("\napprovals = auto\n"); w.up(); await w.until(lambda: w.ws is not None, "retour")

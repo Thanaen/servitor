@@ -57,7 +57,10 @@ pub fn Link.next(mut l: Link, wait_ms: u64) -> Got needs { std.sys.Net, std.sys.
         if l.buf.len() > MAX_LINE { return .End }
         if std.sys.Poll.wait(mut l.poll, mut events, .Some(wait_ms * 1_000_000))? == 0 { return .Quiet }
         if !std.slice.any(events, { e => e.token.raw == SOCKET }) { return .Quiet }
+        let rang = std.slice.any(events, { e => e.token.raw != SOCKET })
         if std.sys.Net.recv(l.fd, mut l.buf)? == 0 { return .End }
+        // The bell rings once: it must not be lost when only a part of a line came with it.
+        if rang { return match l.take_line() { .Some(s) => .Line(s), .None => .Quiet } }
     }
     .End
 }
