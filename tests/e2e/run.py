@@ -761,7 +761,7 @@ async def coupure_pendant_une_question(w):
     # Tué pendant que Discord tarde à dire qui parle : rien n'est perdu, et ce qui était fait ne se refait pas.
     await known(w, "2"); w.slow = lambda p: 60 if lookup(p) else 0
     await w.say("dis reste", who="71"); await w.say("dis reste aussi", who="72"); thread = await w.say("bla", who="2", channel="u9", guild="g")
-    await w.command("mode-libre", channel="c1", actif=True); await w.command("mode-libre", channel="c1", actif=False); await w.command("stop", who="2"); await w.ask("dis fait", who="2"); quiet = await w.say("chut", who="2"); await w.until(lambda: stored(w, quiet), "chut")
+    await w.command("mode-libre", channel="c1", actif=True); await w.command("mode-libre", channel="c1", actif=False); await w.command("stop", who="2"); await w.ask("dis fait", who="2"); quiet = await w.say("chut", who="2"); await w.until(lambda: stored(w, quiet) and w.sql("select muted_until > 0 from place where discord_id = 'dm2'") == [(1,)], "chut")
     for i in range(3):
         n = len(w.replies); w.kill(); w.set("update place set free_mode = 1 where discord_id = 'c1'"); w.up(); await w.until(lambda: w.resumed == i + 1, "reprise"); await asyncio.sleep(1)
         # Rejouer « mode-libre non » remettrait 0, rejouer « chut » lèverait le silence.

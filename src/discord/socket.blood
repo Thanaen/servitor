@@ -40,10 +40,11 @@ pub fn listen_discord(mut db: bsqlite.Database, c: Config, bot: Bot, lines: Line
     // A resumed session keeps the events it asked for when it started.
     if servitor.store.get_meta(mut db, "ws_intents")? != "$INTENTS" { s = Session {}; servitor.store.set_meta(mut db, "ws_intents", "$INTENTS")? }
     s.last = s.seq
-    let noted = numbers(servitor.store.get_meta(mut db, "ws_held")?)
-    if !s.id.is_empty() && !noted.is_empty() {
-        s.last = std.num.max(s.seq, noted[0])
-        for x in noted.slice(1, noted.len()) { if x > s.seq { s.open.push(x) } }
+    // `<session> <last> <open>...`
+    let noted = std.text.split(servitor.store.get_meta(mut db, "ws_held")?, " ")
+    if noted.len() > 2 && noted[0] == s.id {
+        s.last = std.num.max(s.seq, std.num.parse_i64(noted[1]) ?? 0)
+        for x in noted.slice(2, noted.len()) { let n = std.num.parse_i64(x) ?? 0; if n > s.seq { s.open.push(n) } }
     }
     let held: Vec<Held> = []
     let tried = servitor.store.get_meta(mut db, "ws_try")?
@@ -82,12 +83,6 @@ priv fn hello_frame(bot: Bot, s: Session) -> str {
 /// Discord may forget what the heartbeat says was received.
 priv fn beat_frame(s: Session) -> str { let n = done_upto(s); if n == 0 { r#"{"op":1,"d":null}"# } else { "{\"op\":1,\"d\":$n}" } }
 
-priv fn numbers(text: str) -> Vec<i64> {
-    let out: Vec<i64> = []
-    for x in std.text.split(text, " ") { let n = std.num.parse_i64(x) ?? 0; if n > 0 { out.push(n) } }
-    out
-}
-
 /// The last event before the first one that is not finished.
 priv fn done_upto(s: Session) -> i64 {
     let n = s.last
@@ -102,7 +97,7 @@ priv fn finish(mut db: bsqlite.Database, mut s: Session, seq: i64) needs { std.s
     for x in s.open { if x != seq { open.push(x) } }
     s.open = open
     if !s.open.is_empty() {
-        let text = "${s.last}"
+        let text = "${s.id} ${s.last}"
         for x in s.open { text.push(" $x") }
         servitor.store.set_meta(mut db, "ws_held", text)?
     }
@@ -128,7 +123,7 @@ priv fn go_on(mut db: bsqlite.Database, c: Config, bot: Bot, lines: Lines, mut s
                 }
                 .Err(_) => return,
             },
-            // Waits only when `LOOKUPS` questions already do.
+            // Waits, and the heartbeats with it, only when `LOOKUPS` questions already do.
             .None => { let _ = lines.lookups.send(Lookup { place: place.clone(), guild: jtext(held[i].d, "guild_id"), user }); return }
         }
     }
@@ -204,7 +199,6 @@ priv fn serve_socket(mut db: bsqlite.Database, c: Config, bot: Bot, lines: Lines
         let d = match jat(v, "d") { .Some(x) => x.to_owned(), .None => std.json.Value.Null }
         if kind == "READY" {
             // The numbers start again: those of the old session mean nothing any more.
-            servitor.store.set_meta(mut db, "ws_held", "")?
             s.last = 0
             s.open = []
             for h in mut held { h.seq = 0 }
@@ -217,7 +211,10 @@ priv fn serve_socket(mut db: bsqlite.Database, c: Config, bot: Bot, lines: Lines
         // Discord sent it again, and it was already handled.
         if s.seq <= s.last && !s.open.contains(s.seq) && kind != "RESUMED" { continue }
         s.last = std.num.max(s.last, s.seq)
-        if s.seq == s.skip {
+        if kind == "RESUMED" {
+            // Its number must not close an event that still waits.
+            finish(mut db, mut s, 0)?
+        } else if s.seq == s.skip {
             log("discord: événement ${s.skip} ($kind) ignoré, il m'a arrêté deux fois")
             finish(mut db, mut s, s.skip)?
         } else {

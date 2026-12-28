@@ -35,7 +35,7 @@ pub fn Lines.release(move l: Lines) {
     std.sync.Channel.release(move found)
 }
 
-/// Seconds during which a question that Discord does not answer is asked again.
+/// Seconds after which a question that Discord did not answer is not asked again.
 priv const PATIENCE: i64 = 120
 
 /// The person whose right an event depends on. Empty when it depends on nobody's.
