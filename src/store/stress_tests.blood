@@ -34,6 +34,7 @@ test "ten connections open, read and write together" {
             if !bad.is_empty() { std.sys.Stdio.eprintln(bad) }
         })
         assert get_meta(mut db, "total")? == "600"
+        prove(path)?
     }
 }
 
@@ -48,6 +49,7 @@ test "twenty starts, ten connections each" {
                 else { let bad = start(path, i); if !bad.is_empty() { std.sys.Stdio.eprintln("tour $round : $bad") } }
             })
             assert get_meta(mut db, "ok")? == "10"
+            prove(path)?
             for end in ["", "-wal", "-shm"] { try { std.sys.Fs.remove("$path$end")? } catch { _ => {} } }
         }
     }
@@ -69,4 +71,50 @@ priv fn start_writing(path: str) -> str needs { std.sys.Fs, std.sys.Clock } {
         for n in 0..20 { set_meta(mut db, "bruit", "$n")? }
         ""
     } catch { e => "écrivain : $e" }
+}
+
+test "a connection that joins sees the rows and the indexes of the others" {
+    provide { std.sys.Host } {
+        let path = "/tmp/servitor-join-${std.text.to_hex(std.sys.Random.bytes(6)?)}.db"
+        let first = open(path)?
+        defer bsqlite.Database.close(move first)
+        let a = join(path)?
+        defer bsqlite.Database.close(move a)
+        let b = join(path)?
+        defer bsqlite.Database.close(move b)
+        for i in 0..200 {
+            let m = Message { place_id: 1, person_id: 1, discord_id: "d$i", author: "A$i", body: "bonjour $i", at: 1 }
+            if i % 2 == 0 { assert add_message(mut a, m)? is .Some(_); assert add_message(mut b, m)? is .None }
+            else { assert add_message(mut b, m)? is .Some(_); assert add_message(mut a, m)? is .None }
+            if i == 100 { let _ = b.exec("CREATE INDEX by_author ON message(author)")? }
+        }
+        for who in ["A7", "A150"] { assert int_at(a.query_params("SELECT count(*) FROM message WHERE author = ?", [txt(who)])?, 0, 0) == 1 }
+        assert text_at(a.query("PRAGMA integrity_check")?, 0, 0) == "ok"
+        for end in ["", "-wal", "-shm"] { let _ = try std.sys.Fs.remove("$path$end") }
+    }
+}
+
+test "a damaged file is refused at the start and by the proof made while the bot runs" {
+    provide { std.sys.Host } {
+        let path = "/tmp/servitor-damage-${std.text.to_hex(std.sys.Random.bytes(6)?)}.db"
+        {
+            let db = open(path)?
+            defer bsqlite.Database.close(move db)
+            for i in 0..200 { log_call(mut db, 1, "shell", "{}", true, "resultat ".repeat(40), 1, 5)? }
+            let _ = db.query("PRAGMA wal_checkpoint(TRUNCATE)")?
+        }
+        {
+            let busy = join(path)?
+            defer bsqlite.Database.close(move busy)
+            let fd = std.sys.Fs.open(path, .ReadWrite)?
+            defer { let _ = try std.sys.Fs.close(move fd) }
+            prove(path)?
+            let last = std.sys.Fs.size(fd)? - 4096
+            let _ = std.sys.Fs.write_at(fd, last, Vec.filled(4096, 0u8).view_of())?
+            assert (try prove(path)) is .Err(.Corrupt { .. })
+        }
+        let refused = match try open(path) { .Ok(db) => { bsqlite.Database.close(move db); false }, .Err(_) => true }
+        assert refused
+        for end in ["", "-wal", "-shm"] { let _ = try std.sys.Fs.remove("$path$end") }
+    }
 }
