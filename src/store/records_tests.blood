@@ -46,6 +46,7 @@ test "a command being shown keeps its place, and is stored once" {
         let _ = add_message(mut db, command)?
         let _ = add_message(mut db, Message { place_id: 1, person_id: 8, discord_id: "b", author: "y", body: "b", state: WAITING, at: 1 })?
         assert take_work(mut db, offer("t1"))? is .None && add_message(mut db, command)? is .None
+        assert waiting(mut db, 1)?[0].state == SHOWING
         shown(mut db, "r:i", "50")?
         assert kind(take_work(mut db, offer("t1"))?) == "Talk"
         assert (turn_by_token(mut db, "t1")? ?? Turn { id: 0, place_id: 0, person_id: 0, job_run_id: 0, token: "", state: "" }).person_id == 7
