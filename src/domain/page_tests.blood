@@ -37,6 +37,22 @@ test "broken html never traps" (seed: u64, mut t: std.Tape) {
     assert p.text.len() <= s.len() * 8 + 8
 }
 
+test "a title without an end hides no text" {
+    let b = WebUrl.parse("https://site.fr/")?
+    let p = read_html("<title>un</title>a<TITLE>b<p>c<title>d</p>", b)
+    assert p.title == "" && p.text == "ab\ncd"
+    // A title runs to the first `</title`, in any case, even over another `<title>`.
+    assert read_html("<title>un<title>deux</TITLE>a", b).title == "un<title>deux"
+    assert read_html("<title>un</title><title>deux</title>", b).title == "deux"
+}
+
+test "a page full of open titles is read once" {
+    let s: str = "<title>x"
+    for _ in 0..19u64 { s.push(s.clone()) }
+    let p = read_html(s, WebUrl.parse("https://site.fr/")?)
+    assert p.title == "" && p.text.len() == 1 << 19
+}
+
 test "a link keeps the number it has in the text" {
     let b = WebUrl.parse("https://site.fr/")?
     let p = read_html("<a href='/a'>un</a><p>${std.text.repeat("mot ", 100)}milieu</p><a href='/b'>deux</a> <a href='/c'>trois</a>", b)

@@ -59,3 +59,12 @@ test "each kind of turn has its cache, and nothing else reaches the command line
     assert cache_setting(cache_life(0, false)) == "DISABLE_PROMPT_CACHING=1"
     for x in ["", "-Sreboot", "ANTHROPIC_BASE_URL=http://x"] { assert cache_setting(x).is_empty() }
 }
+
+priv fn line_with(blocks: Vec<std.json.Value>) -> std.json.Value { jobj([("message", jobj([("content", jlist(blocks))]))]) }
+
+test "messages that Claude took together count one by one" {
+    let one = "$ADDED Si"
+    assert added_in(line_with([text_block("<historique>")])) == 0
+    // An image, and somebody who quotes the sentence, do not count.
+    assert added_in(line_with([text_block(one), jobj([("type", js("image"))]), text_block(one), text_block("a $ADDED")])) == 2
+}
