@@ -12,7 +12,7 @@ class World:
     def __init__(s, bin, claude=HERE, keep=("PATH",)):
         s.bin = os.path.abspath(bin); s.claude = claude; s.keep = keep
         s.dir = tempfile.mkdtemp(prefix="servitor-e2e-"); s.ws = None; s.seq = 0; s.sent = []; s.hits = []; s.commands = None
-        s.next_id = 1000; s.history = {}; s.fail = []; s.identified = 0; s.resumed = 0; s.replies = []; s.defers = {}; s.edited = {}; s.procs = []; s.gw = None; s.nonces = {}; s.beats = True; s.pages = {}; s.refused = None; s.forum = []; s.patched = []; s.repo_private = True; s.closed = []; s.locked = set(); s.open = True; s.stuck = None; s.slow = {}; s.replay = []; s.hush = {}; s.silent = False; s.refuse_reads = None; s.pulse = []; s.reading = 0; s.peak = 0; s.reached = []; s.wait = lambda p: 0; s.down = lambda p: False; s.past = []; s.now = {}; s.most = {}; s.service_secs = 0; s.asked_at = {}; s.reports = []; s.mute = None
+        s.next_id = 1000; s.history = {}; s.fail = []; s.identified = 0; s.resumed = 0; s.replies = []; s.defers = {}; s.edited = {}; s.procs = []; s.gw = None; s.nonces = {}; s.lost = 0; s.beats = True; s.pages = {}; s.refused = None; s.forum = []; s.patched = []; s.repo_private = True; s.closed = []; s.locked = set(); s.open = True; s.stuck = None; s.slow = {}; s.replay = []; s.hush = {}; s.silent = False; s.refuse_reads = None; s.pulse = []; s.reading = 0; s.peak = 0; s.reached = []; s.wait = lambda p: 0; s.down = lambda p: False; s.past = []; s.now = {}; s.most = {}; s.service_secs = 0; s.asked_at = {}; s.reports = []; s.mute = None
     async def start(s):
         app = web.Application(client_max_size=50_000_000); app.router.add_route("*", "/{p:.*}", s.http)
         s.runner = web.AppRunner(app, handler_cancellation=True); await s.runner.setup(); site = web.TCPSite(s.runner, "127.0.0.1", 0); await site.start()
@@ -130,6 +130,7 @@ mcp.concerts = https://concerts.test/mcp x-api-key:concerts lister
             if d["nonce"] in s.nonces: return web.json_response(s.nonces[d["nonce"]])
             s.next_id += 1; o = {"id": str(s.next_id), "channel_id": m[1], **d, "file": files}
             ret = {"id": o["id"], "channel_id": m[1], "content": d["content"]}; s.nonces[d["nonce"]] = ret; s.sent.append(o)
+            if s.lost: s.lost -= 1; return web.Response(status=502)  # posted, but the bot is told that it failed
             return web.json_response(ret)
         if re.match(r"/channels/[^/]+$", p): return web.json_response({"id": p.split("/")[2], "type": 0, "name": "salon", "permission_overwrites": [{"id": "g", "deny": "1024"}] if p.split("/")[2] in s.locked else []})
         return web.json_response({"message": "inconnu " + p}, status=404)
@@ -376,6 +377,14 @@ async def discord_en_panne(w):
     await w.ws.close(); await w.until(lambda: w.resumed == 1, "reprise de session")
 
 @scenario
+async def panne_courte(w):  # Discord fails for a moment: the answer leaves seconds later, once and in order, even after a restart
+    left = lambda: w.sql("select count(*) from outbox where state = 'attente'")[0][0]; said = lambda: [x["content"] for x in w.sent]
+    w.lost = 1; await w.ask("dis posté"); t = time.time(); await w.until(lambda: not left(), "le second essai", 10); assert said() == ["posté"] and time.time() - t < 8, said()
+    w.fail = [lambda: web.Response(status=503)] * 4; await w.say("dis un"); await w.until(lambda: len(w.fail) < 3, "deux refus")
+    w.kill(); w.up(); await w.until(lambda: w.ws is not None, "retour"); await w.say("dis deux")
+    await w.until(lambda: not left() and len(w.sent) > 2, "envoi après la panne", 25); assert said() == ["posté", "un", "deux"], said()
+
+@scenario
 async def salon_bloque(w):  # un salon qui ne répond pas ne retient pas les autres
     db = sqlite3.connect(w.dir + "/db", timeout=10); db.executemany("insert into place(id, kind, discord_id) values(?, 'channel', ?)", [(i, f"b{i}") for i in range(100, 109)])
     db.executemany("insert into outbox(place_id, body, nonce, state, at) values(?, ?, ?, 'attente', 1)", [(i, f"pour {i}", f"b{i}") for i in range(100, 109)]); w.stuck = "b100"; db.commit(); db.close()
@@ -452,6 +461,18 @@ async def accords_groupes(w):
         await w.click(m, 0); await w.until(lambda: [x for x in w.sent if x["channel_id"] == "c1" and x["content"] == f"envoi {i + 1}"], "envoi")
         if i < 2: await asyncio.sleep(1.5); assert not told(), told()
     await w.until(told, "bilan", 8); await asyncio.sleep(2); assert len(told()) == 1, told()
+
+@scenario
+async def accord_oublie(w):  # a request left open since another moment does not hold the answer to a click; those asked together still make one answer
+    told = lambda n: [x for x in w.sent[n:] if x["channel_id"] == "dm2" and not x.get("components")]
+    async def ask(*texts):
+        n = len(w.sent); await w.say(" ;; ".join('outil envoyer_message {"destination":"salon","texte":"%s"}' % x for x in texts), who="2")
+        asks = await w.until(lambda: (a := [x for x in w.sent[n:] if x.get("components")])[len(texts) - 1:] and a, "demandes"); await w.until(lambda: told(n), "attente dite"); await asyncio.sleep(1); return asks
+    old = await ask("vieux 1", "vieux 2"); w.set("update approval set created = created - 7200"); new, = await ask("neuf")
+    n = len(w.sent); await w.click(new, 0); await w.until(lambda: told(n), "réponse au clic", 5); await asyncio.sleep(1)
+    n = len(w.sent); await w.click(old[0], 0); await asyncio.sleep(2); assert not told(n), told(n)
+    w.kill(); w.up(); await w.until(lambda: w.ws is not None, "retour"); await asyncio.sleep(1); assert not told(n), told(n)
+    await w.click(old[1], 0); await w.until(lambda: told(n), "bilan", 5); await asyncio.sleep(2); assert len(told(n)) == 1, told(n)
 
 @scenario
 async def mains_et_fichiers(w):
@@ -581,6 +602,19 @@ async def message_vocal(w):
     open(w.dir + "/secrets/openai_key", "w").write("oa-test\n")
     await w.ask("", attachments=audio); assert calls() == 1
     await w.ask("contexte"); assert calls() == 1 and "[message vocal transcrit] « dis bonjour vocal »" in w.sent[-1]["content"], w.sent[-1]
+
+@scenario
+async def vocal_ecrit(w):  # who calls the bot sees « is typing » while a voice is written down; who does not call it sees nothing
+    w.pages["cdn.test/v.ogg"] = lambda: web.Response(body=b"OGGDATA"); w.hush = {"api.openai.com": 2}; open(w.dir + "/secrets/openai_key", "w").write("oa-test\n")
+    shown = lambda: [h for h in w.hits if h[0] == "typing"]; written = lambda: [h for h in w.hits if h[0] == "api.openai.com"]
+    async def voice(called, text="", **k):
+        w.hits.clear(); n = len(w.sent); await w.say(text, attachments=[{"filename": "v.ogg", "content_type": "audio/ogg", "size": 7, "url": "https://cdn.test/v.ogg"}], **k)
+        await w.until(lambda: [h for h in w.hits if h[0] == "muet"], "envoi à la transcription"); await asyncio.sleep(1); assert not written() and bool(shown()) == called, w.hits
+        await w.until(lambda: w.sent[n:], "réponse"); assert written() and bool(shown()) == called, w.hits
+    chan = dict(channel="c1", guild="g")
+    await voice(True); await voice(True, f"<@{ME}>", **chan); mine = w.sent[-1]
+    await voice(True, who="2", referenced_message={"id": mine["id"], "author": {"id": ME}}, message_reference={"message_id": mine["id"]}, **chan)
+    await w.command("mode-libre", channel="c1", actif=True); await voice(False, who="3", **chan)
 
 @scenario
 async def forums(w):

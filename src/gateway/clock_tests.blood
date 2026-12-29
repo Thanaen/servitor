@@ -114,3 +114,28 @@ test "a review gives at most three problems, and none when all is well" {
     assert problems("- Trop long | réponse de dix lignes\n\nautre chose").len() == 1
     assert problems("a | b\nc | d\ne | f\ng | h").len() == 3
 }
+
+/// The dates of the tries of a message while Discord fails at once, counted from the first.
+priv fn tries_of(failed: bool, secs: i64, during: i64) -> Vec<i64> {
+    let out: Vec<i64> = []
+    let at: i64 = 0
+    let tries: i64 = 0
+    while at <= during {
+        out.push(at)
+        let (wait, counts) = next_wait(failed, secs, tries, at)
+        at += wait
+        if counts { tries += 1 }
+    }
+    out
+}
+
+test "a failure of Discord is tried again at once, and later exactly when it always was" {
+    assert tries_of(true, 30, 300) == [0, 1, 2, 4, 8, 16, 30, 90, 180, 300]
+    assert tries_of(false, 30, 300) == [0, 30, 90, 180, 300]
+    assert tries_of(true, 10, 100) == [0, 1, 2, 4, 8, 10, 30, 60, 100]
+    // A try that waited for its own answer is not repeated sooner than before, nor one made before the clock stepped back.
+    assert next_wait(true, 10, 0, 30) == (10, true) && next_wait(true, 30, 0, -5) == (30, true)
+    // The early tries do not make a later limit longer, nor bring the end of the tries closer.
+    assert next_wait(false, 2, 1, 7) == (4, true)
+    assert tries_of(true, 30, 180_000).len() == tries_of(false, 30, 180_000).len() + 5
+}

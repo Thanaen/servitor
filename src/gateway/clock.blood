@@ -168,6 +168,15 @@ priv fn daily(mut db: bsqlite.Database, c: Config, bot: Bot, now: i64) needs { h
 /// How many threads send. Discord takes 50 requests per second from a bot, all threads together.
 pub const SENDERS: u64 = 4
 
+/// How long to wait before the next try of a message, and whether the last one counts. `age` is the time since the first.
+/// A failure of Discord often lasts a second, so tries are added after 1, 2, 4, 8 and 16 seconds, but only before the
+/// date of the second try as it always was. From that one on, the rhythm does not change. Discord knows a nonce for a few
+/// minutes, and the added tries stay well inside.
+pub fn next_wait(failed: bool, secs: i64, tries: i64, age: i64) -> (i64, bool) {
+    if failed && age >= 0 && age < secs { return (std.num.min(std.num.max(age, 1), secs - age), tries == 0) }
+    (std.num.min(secs * (1 + tries), 300), true)
+}
+
 /// Sends the outbox, one message at a time and in order for each place. A place always belongs to the same thread.
 pub fn send_loop(mut db: bsqlite.Database, c: Config, bot: Bot, n: u64, bell: std.sync.Channel<u8>) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bsqlite.Error } {
     while true {
@@ -187,10 +196,13 @@ pub fn send_loop(mut db: bsqlite.Database, c: Config, bot: Bot, n: u64, bell: st
                         servitor.store.sent_outgoing(mut db, m, id, c.name, now, first, wall_ms())?
                         if m.job_run_id > 0 { finish_delivery(mut db, m, "livree", "", c.english)? }
                     }
-                    .Later(secs) => {
+                    .Later(secs) | .Failed(secs) => {
                         // Two days of tries, then it is lost and said so.
                         if m.tries > 600 { servitor.store.drop_outgoing(mut db, m.id)?; if m.job_run_id > 0 { finish_delivery(mut db, m, "echec", pick(c.english, "Discord injoignable", "Discord cannot be reached"), c.english)? } }
-                        else { servitor.store.retry_outgoing(mut db, m.id, now + std.num.min(secs * (1 + m.tries), 300), first)? }
+                        else {
+                            let (wait, counts) = next_wait(sent is .Failed(_), secs, m.tries, now - first / 1000)
+                            servitor.store.retry_outgoing(mut db, m.id, now + wait, first, counts)?
+                        }
                     }
                     .Pause(secs) => { log("discord: tout le bot doit attendre $secs s"); servitor.store.pause_outgoing(mut db, now, secs)?; servitor.store.note_first_try(mut db, m.id, first)? }
                     .Refused(why) => {

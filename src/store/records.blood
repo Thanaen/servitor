@@ -257,10 +257,13 @@ priv fn approvals_of(r: bsqlite.RowSet) -> Vec<Approval> {
     out
 }
 
-/// Records a request. The same request still waiting is returned again instead of asked twice.
+/// Records a request. The same request still waiting is returned again instead of asked twice, and counts as asked now.
 pub fn ask_approval(mut db: bsqlite.Database, a: Approval, now: i64) -> (i64, bool) needs { std.sys.Fs } fails { bsqlite.Error } {
     let same = db.query_params("SELECT id FROM approval WHERE place_id = ? AND action = ? AND args = ? AND state = 'attente' AND expires > ?", [num(a.place_id), txt(a.action), txt(a.args), num(now)])?
-    if !same.is_empty() { return (int_at(same, 0, 0), false) }
+    if !same.is_empty() {
+        let _ = db.exec_params("UPDATE approval SET created = ? WHERE id = ?", [num(now), num(int_at(same, 0, 0))])?
+        return (int_at(same, 0, 0), false)
+    }
     let _ = db.exec_params("INSERT INTO approval(place_id, person_id, by_owner, action, args, summary, state, created, expires) VALUES(?, ?, ?, ?, ?, ?, 'attente', ?, ?)", [num(a.place_id), num(a.person_id), flag(a.by_owner), txt(a.action), txt(a.args), txt(a.summary), num(now), num(a.expires)])?
     (db.last_insert_rowid(), true)
 }
@@ -287,10 +290,14 @@ pub fn decide_approval(mut db: bsqlite.Database, id: i64, person_id: i64, is_own
 /// How long the outcome of a request waits for the answers to the others, in seconds.
 priv const GATHER: i64 = 20
 
-/// Wakes the model with the outcome of a request. While the same person has others to be answered here, it waits a
-/// little for them: several clicks in a row make one answer.
+/// Requests asked within this many seconds of each other are answered together. A turn that asks ends soon after.
+priv const SAME_TIME: i64 = 600
+
+/// Wakes the model with the outcome of a request. While the same person has others to be answered here, asked at
+/// about the same time, it waits a little for them: several clicks in a row make one answer. A request left open since
+/// this morning is not about to be answered.
 pub fn wake(mut db: bsqlite.Database, a: Approval, body: str, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
-    let more = !db.query_params("SELECT 1 FROM approval WHERE place_id = ? AND person_id = ? AND id <> ? AND state = 'attente' AND expires > ? AND action <> 'publier_probleme' LIMIT 1", [num(a.place_id), num(a.person_id), num(a.id), num(now)])?.is_empty()
+    let more = !db.query_params("SELECT 1 FROM approval WHERE place_id = ? AND person_id = ? AND id <> ? AND state = 'attente' AND expires > ? AND abs(created - (SELECT created FROM approval WHERE id = ?)) <= $SAME_TIME AND action <> 'publier_probleme' LIMIT 1", [num(a.place_id), num(a.person_id), num(a.id), num(now), num(a.id)])?.is_empty()
     let _ = add_message(mut db, Message { place_id: a.place_id, person_id: a.person_id, author: "système", body: body.clone(), state: WAITING, at: now, not_before: if more { now + GATHER } else { 0 } })?
 }
 
