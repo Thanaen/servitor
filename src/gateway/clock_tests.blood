@@ -197,3 +197,27 @@ test "who called learns once that the service does not answer, whatever starts a
         assert !say_stuck(mut db, c, turn, wall())? && state_of(mut db, "SELECT count(*) FROM outbox")? == "2"
     }
 }
+
+test "a new message joins the refused one of the same person, and what may have been done keeps its mark" {
+    provide { std.sys.Host } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        servitor.store.prepare(mut db)?
+        let place = servitor.store.upsert_place(mut db, servitor.domain.Place { id: 0, kind: .Channel, discord_id: "c" })?
+        let who = servitor.store.upsert_person(mut db, "1", "Ana", false, wall())?
+        let offer = servitor.store.Offer { token: "t", model: "m", job_model: "m", small_model: "m", now: wall() }
+        for why in [servitor.store.Later.Busy, .Failed] {
+            let _ = db.exec("DELETE FROM message")?
+            let _ = db.exec("DELETE FROM turn")?
+            let _ = heard(mut db, place, who, "1$why")?
+            let _ = servitor.store.take_work(mut db, offer)?
+            servitor.store.answer_later(mut db, place, wall() + 60, wall(), why)?
+            let _ = db.exec("DELETE FROM turn")?
+            assert why == .Failed || servitor.store.take_work(mut db, offer)? is .None
+            let _ = heard(mut db, place, who, "2$why")?
+            let _ = servitor.store.take_work(mut db, offer)?
+            assert state_of(mut db, "SELECT group_concat(state, ' ') FROM message")? == "pris pris"
+            assert servitor.store.already_tried(mut db, place)? == (why == .Failed)
+        }
+    }
+}

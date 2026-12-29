@@ -169,10 +169,10 @@ priv fn talk(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.store
     }?
 }
 
-/// How long what a busy service refused waits for its next try: from one to three minutes, longer with its age, and for half
-/// an hour. Then it is a failure like another.
+/// How long what a busy service refused waits for its next try: from one to three minutes, longer with its age. The
+/// last one starts after half an hour. Then it is a failure like another.
 pub fn pause_of(f: Fault, age: i64) -> Option<i64> {
-    if f.kind == .Busy && age < 1800 { .Some(std.num.min(std.num.max(age / 3, 60), 180)) } else { .None }
+    if f.kind == .Busy && age < 1800 { .Some(std.num.min(std.num.clamp(age / 3, 60, 180), 1800 - age)) } else { .None }
 }
 
 /// Decides when an answer that failed is tried again. Returns what the person must know, or nothing when they need not

@@ -1022,7 +1022,7 @@ async def pannes_sans_perte(w):
 
 @scenario
 async def frein_passager(w):  # the service is busy: each place and each automation waits for its own next try, and the others do not wait
-    k = os.path.basename(w.dir); f = "/tmp/" + k; open(f, "w").close(); said = lambda t: [x for x in w.sent if t in x["content"]]; now = "strftime('%s','now')"
+    k = os.path.basename(w.dir) + "-busy"; f = "/tmp/" + k; open(f, "w").close(); said = lambda t: [x for x in w.sent if t in x["content"]]; now = "strftime('%s','now')"
     held = lambda: w.sql("select place_id, not_before - " + now + " from message where state = 'attente'"); tries = lambda: w.sql("select count(*) from turn where fault = 'panne'")[0][0]
     await w.ask('outil creer_tache {"type":"agent","titre":"t","contenu":"tant_que ' + k + ' tâche faite","quand":"+1h"}'); n = len(w.sent)
     await w.say(f"tant_que {k} un"); await w.say(f"tant_que {k} pour dm3", channel="dm3", who="3"); w.set("update job set next_at = " + now)
@@ -1037,8 +1037,19 @@ async def frein_passager(w):  # the service is busy: each place and each automat
     os.remove(f); await asyncio.sleep(2); assert not said("quatre") and tries() == n + 3, w.sent[-3:]
 
 @scenario
+async def suite_d_un_message_refuse(w):  # who writes again while a refused message waits gets one try for both, then one answer to both, in order
+    k = os.path.basename(w.dir) + "-busy"; f = "/tmp/" + k; open(f, "w").close(); turns = lambda: w.sql("select count(*) from turn where person_id > 0")[0][0]; notices = lambda: [x for x in w.sent if "Je continue d'essayer" in x["content"]]
+    rows = lambda: w.sql("select state, not_before - strftime('%s','now') from message where person_id > 0"); held = lambda n: len(rows()) == n and all(st == "attente" and s > 5 for st, s in rows())
+    await w.say(f"tant_que {k} premier"); await w.until(lambda: held(1), "attente"); assert turns() == 1
+    for i in (2, 3): await w.say(f"tant_que {k} encore{i}"); await w.until(lambda: held(i) and turns() == i, "les deux attendent")
+    assert len(notices()) == 1; w.set("update message set at = at - 600"); await w.say(f"tant_que {k} encore4"); await w.until(lambda: held(4), "attente"); assert all(s > 150 for _, s in rows()), rows()  # since the first one
+    said = lambda: [x["content"] for x in w.sent if x not in notices()]  # the date is in the nonce of the notice, so moving it gives another one
+    os.remove(f); await w.say("contexte"); await w.until(said, "réponse"); await w.quiet(); r = said()[0]
+    assert len(said()) == 1 and turns() == 5 and r.index("premier") < r.index("encore2") < r.index("encore4") < r.rindex("contexte"), (turns(), w.sent[n:])
+
+@scenario
 async def frein_entre_deux_reponses(w):  # the service gets busy after a first answer left: the rest waits like any other, and holds up nobody
-    k = os.path.basename(w.dir); f = "/tmp/" + k; open(f, "w").close(); said = lambda t: [x for x in w.sent if x["content"] == t]
+    k = os.path.basename(w.dir) + "-busy"; f = "/tmp/" + k; open(f, "w").close(); said = lambda t: [x for x in w.sent if x["content"] == t]
     held = lambda: w.sql("select body, not_before - strftime('%s','now') from message where state = 'attente'"); turns = lambda who: w.sql(f"select count(*) from turn t join person p on p.id = t.person_id where p.discord_id = '{who}'")[0][0]
     chan = dict(channel="c1", guild="g"); await w.say(f"<@{ME}> dors 3 ;; dis un", who="2", **chan); await asyncio.sleep(1); await w.say(f"<@{ME}> tant_que {k} deux", who="2", **chan)
     await w.until(lambda: said("un"), "première réponse", 10); await w.until(held, "la suite attend"); assert turns(2) == 1 and all(50 < s <= 60 for _, s in held()) and len(held()) == 1, (turns(2), held())
