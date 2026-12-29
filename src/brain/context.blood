@@ -287,7 +287,7 @@ pub fn talk_content(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, now: 
             continue
         }
         let line = line_of(tz, m, c.name, "")
-        if m.state == servitor.store.WAITING && m.called { later.push(line) } else if fresh.is_empty() && later.is_empty() { past.push(line) } else { beside.push(line) }
+        if (m.state == servitor.store.WAITING || m.state == servitor.store.SHOWING) && m.called { later.push(line) } else if fresh.is_empty() && later.is_empty() { past.push(line) } else { beside.push(line) }
     }
     // « Regarde », then a call to the bot in the next message: the last images of the talk count too.
     let most = std.num.min(shown.count + 2, 8)

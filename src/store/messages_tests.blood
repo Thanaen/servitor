@@ -51,7 +51,7 @@ test "the messages being answered in a place are its own, whatever waits elsewhe
         defer bsqlite.Database.close(move db)
         prepare(mut db)?
         for i in 0..12i64 {
-            let _ = add_message(mut db, Message { place_id: 1 + i % 2, person_id: 1, discord_id: "$i", author: "x", body: "$i", state: if i < 8 { TAKEN } else { WAITING }, called: i % 2 == 0, at: if i < 2 { NOW - 9 * 86400 } else { NOW } })?
+            let _ = add_message(mut db, Message { place_id: 1 + i % 2, person_id: 1, discord_id: "$i", author: "x", body: "$i", state: if i < 8 { TAKEN } else if i == 8 { SHOWING } else { WAITING }, called: i % 2 == 0, at: if i < 2 { NOW - 9 * 86400 } else { NOW } })?
         }
         assert is_called(mut db, 1)? && !is_called(mut db, 2)? && !is_called(mut db, 3)?
         answer_later(mut db, 1, NOW + 60, NOW, .Failed)?

@@ -33,6 +33,10 @@ test "messages are answered or only kept, as the rules say" {
         // `chut` silences the thread, a mention wakes the bot.
         assert hear(mut db, c, ME, said("8", "t1", "g", "chut"), 10)? is .Hush(_)
         assert hear(mut db, c, ME, said("9", "t1", "g", "encore"), 11)? == .Nothing
+        // Heard twice, a message to the bot does not end the silence that followed.
+        assert hear(mut db, c, ME, said("9b", "dm", "", "chut"), 11)? is .Hush(_) && hear(mut db, c, ME, said("9b", "dm", "", "chut"), 11)? == .Nothing
+        let dm = servitor.store.place_by_discord(mut db, "dm")? ?? servitor.domain.Place { id: 0, kind: .Dm, discord_id: "" }
+        assert dm.muted_until > 11
         assert hear(mut db, c, ME, said("10", "t1", "g", "<@900> reviens"), 12)? == .ToAnswer
         assert hear(mut db, c, ME, said("11", "t1", "g", "encore"), 13)? == .ToAnswer
         assert hear(mut db, c, ME, said("12", "t1", "g", "Stop !"), 14)? is .Stop(_)
@@ -45,7 +49,7 @@ test "messages are answered or only kept, as the rules say" {
     }
 }
 
-priv fn known(mut db: bsqlite.Database, discord_id: str) -> servitor.domain.Place needs { std.sys.Fs } fails { bsqlite.Error } {
+priv fn known_as(mut db: bsqlite.Database, discord_id: str) -> servitor.domain.Place needs { std.sys.Fs } fails { bsqlite.Error } {
     servitor.store.place_by_discord(mut db, discord_id)? ?? servitor.domain.Place { id: 0, kind: .Dm, discord_id: "" }
 }
 
@@ -56,15 +60,15 @@ test "a server described again keeps its places and what people set there" {
         servitor.store.prepare(mut db)?
         // The parent of `t1` is not in the list.
         learn_guild(mut db, jparse(r#"{"id":"g","channels":[{"id":"c1","type":0,"name":"salon"}],"threads":[{"id":"t1","type":11,"name":"fil","parent_id":"c9","owner_id":"900"}]}"#), ME)?
-        let c1 = known(mut db, "c1")?.id
-        let c9 = known(mut db, "c9")?.id
+        let c1 = known_as(mut db, "c1")?.id
+        let c9 = known_as(mut db, "c9")?.id
         servitor.store.set_muted(mut db, c1, 50)?
         learn_guild(mut db, jparse(r#"{"id":"g","channels":[{"id":"c1","type":0,"name":"accueil"},{"id":"c2","type":0,"name":"neuf"}],"threads":[{"id":"t1","type":11,"parent_id":"c9","owner_id":"5"}]}"#), ME)?
-        let c = known(mut db, "c1")?
+        let c = known_as(mut db, "c1")?
         assert c.id == c1 && c.name == "accueil" && c.muted_until == 50 && c.guild_id == "g"
-        let t = known(mut db, "t1")?
+        let t = known_as(mut db, "t1")?
         assert t.kind is .Thread && t.name == "fil" && t.mine && t.parent_id == c9 && c9 != 0
-        assert known(mut db, "c2")?.id != 0
+        assert known_as(mut db, "c2")?.id != 0
     }
 }
 
@@ -123,6 +127,26 @@ test "every command has a name in both languages, and Discord accepts them" {
             assert called(jtext(x, "name_localizations.en-US"), "fr") == jtext(x, "name_localizations.fr")
         }
     }
+}
+
+test "a call left when the queue is full keeps nobody waiting" {
+    provide { std.sys.Host } {
+        let calls: std.sync.Channel<Call> = std.sync.Channel.new(1)
+        defer std.sync.Channel.release(move calls)
+        respond(calls, jparse(r#"{"id":"i","token":"t"}"#), 4, "un", true)
+        let _ = leave(calls, Call { method: .Put, path: reaction_path("c", "m", "🛑") })
+        let first = calls.try_recv()
+        assert first is .Ok(_)
+        match first { .Ok(x) => { assert x.path == "/interactions/i/t/callback" && x.secs == 3 && jtext(jparse(x.body), "data.content") == "un" }, .Err(_) => {} }
+        assert !(calls.try_recv() is .Ok(_))
+    }
+    // Discord refuses a first answer sent after three seconds. A reaction may wait longer, an edit even more.
+    let answer = Call { method: .Post, path: "/interactions/i/t/callback", left_ms: 1000 }
+    assert !too_late(answer, 3500) && too_late(answer, 3501)
+    let reaction = Call { method: .Put, path: reaction_path("c", "m", "🛑"), left_ms: 1000 }
+    assert !too_late(reaction, 11_000) && too_late(reaction, 11_001)
+    let edit = Call { method: .Patch, path: "/webhooks/b/t/messages/@original", left_ms: 1000 }
+    assert !too_late(edit, 31_000) && too_late(edit, 31_001)
 }
 
 test "a long work shows that an answer comes" {

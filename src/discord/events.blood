@@ -5,32 +5,44 @@ pub fn admits(mut db: bsqlite.Database, c: Config, bot: Bot, user: str) -> bool 
     admitted(mut db, c, bot, user, 1)? ?? false
 }
 
-/// Like `admits`, with the tries and the bound of `ask_again`. `.None` when Discord does not say and nothing here does.
-pub fn admitted(mut db: bsqlite.Database, c: Config, bot: Bot, user: str, tries: u64, until: u64 = 0) -> Option<bool> needs { http.Client, std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+/// What is known without asking Discord.
+pub fn kept_right(mut db: bsqlite.Database, c: Config, user: str) -> Option<bool> needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
     if user.is_empty() { return .Some(false) }
     if user == c.owner { return .Some(true) }
-    let key = "membre:$user"
-    let kept = jparse(servitor.store.get_meta(mut db, key)?)
+    let kept = jparse(servitor.store.get_meta(mut db, "membre:$user")?)
     let age = wall() - jint(kept, "at")
     // Someone who leaves loses access within a day. Someone who joins gets it within ten minutes.
-    if jhas(kept, "at") && age < (if jbool(kept, "ok") { 86400 } else { 600 }) { return .Some(jbool(kept, "ok")) }
+    if jhas(kept, "at") && age < (if jbool(kept, "ok") { 86400 } else { 600 }) { .Some(jbool(kept, "ok")) } else { .None }
+}
+
+/// Whether someone was seen as a member before. Enough while Discord does not say more.
+pub fn was_member(mut db: bsqlite.Database, user: str) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    match servitor.store.person_by_discord(mut db, user)? { .Some(p) => servitor.store.is_member(mut db, p.id)?, .None => false }
+}
+
+/// Like `admits`, with the tries and the bound of `ask_again`. `.None` when Discord may say it later and nothing here
+/// does. When Discord limits us, `membres_apres` keeps the date before which it must not be asked again.
+pub fn admitted(mut db: bsqlite.Database, c: Config, bot: Bot, user: str, tries: u64, until: u64 = 0) -> Option<bool> needs { http.Client, std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    match kept_right(mut db, c, user)? { .Some(x) => return .Some(x), .None => {} }
     let guilds = c.guilds.clone()
+    let later = false
+    let wait: i64 = 0
     if guilds.is_empty() {
         let mine = try ask_again(c, bot.token, "/users/@me/guilds", tries, until)
-        match mine { .Ok(r) => { for g in jelems(r.json()) { guilds.push(jtext(g, "id")) } }, .Err(_) => {} }
+        match mine { .Ok(r) => { if r.status == 429 { wait = asked_wait(r) }; let v = r.json(); later = !v.is_array(); for g in jelems(v) { guilds.push(jtext(g, "id")) } }, .Err(_) => { later = true } }
     }
     let found = false
     let sure = !guilds.is_empty()
     for g in guilds {
         let r = try ask_again(c, bot.token, "/guilds/$g/members/$user", tries, until)
-        match r { .Ok(x) => { if x.ok() { found = true } else if x.status != 404 { sure = false } }, .Err(_) => { sure = false } }
+        match r { .Ok(x) => { if x.ok() { found = true } else if x.status != 404 { sure = false; if x.status == 429 || x.status >= 500 { later = true }; if x.status == 429 { wait = std.num.max(wait, asked_wait(x)) } } }, .Err(_) => { sure = false; later = true } }
         if found { break }
     }
     if !found && !sure {
-        let known = match servitor.store.person_by_discord(mut db, user)? { .Some(p) => servitor.store.is_member(mut db, p.id)?, .None => false }
-        return if known { .Some(true) } else { .None }
+        if wait > 0 { servitor.store.set_meta(mut db, "membres_apres", "${wall() + wait}")? }
+        return if was_member(mut db, user)? { .Some(true) } else if later { .None } else { .Some(false) }
     }
-    servitor.store.set_meta(mut db, key, jobj([("at", jn(wall())), ("ok", jb(found))]).encode())?
+    servitor.store.set_meta(mut db, "membre:$user", jobj([("at", jn(wall())), ("ok", jb(found))]).encode())?
     .Some(found)
 }
 
@@ -140,7 +152,6 @@ pub fn hear(mut db: bsqlite.Database, c: Config, me: str, d: std.json.Value, now
     let raw = jtext(d, "content")
     let reply_author = jtext(d, "referenced_message.author.id")
     let direct = p.kind is .Dm || raw.contains("<@$me>") || raw.contains("<@!$me>") || mentions_me || reply_author == me
-    if direct && p.muted_until > now && !(jbool(d, "author.bot")) { servitor.store.set_muted(mut db, p.id, 0)? }
     let choice = servitor.domain.decide(servitor.domain.Incoming {
         kind: p.kind,
         admitted: guild.is_empty() || c.guilds.is_empty() || c.guilds.contains(guild),
@@ -171,6 +182,7 @@ pub fn hear(mut db: bsqlite.Database, c: Config, me: str, d: std.json.Value, now
         state: if answer && !is_order { servitor.store.WAITING } else { servitor.store.SEEN }, called: choice == .Reply, at: now, heard_ms,
     })?
     if added is .None { return .Nothing }
+    if direct && p.muted_until > now && !(jbool(d, "author.bot")) { servitor.store.set_muted(mut db, p.id, 0)? }
     let said = "$raw${forwarded(d)}"
     for a in attachments(d) { said.push("\n${jtext(a, "url")}") }
     servitor.store.see_urls(mut db, p.id, servitor.domain.find_urls(said), now)?

@@ -125,10 +125,13 @@ priv fn has_spoken(mut db: bsqlite.Database, place_id: i64) -> bool needs { std.
     !db.query_params("SELECT 1 FROM message INDEXED BY message_own WHERE place_id = ? AND person_id = 0 LIMIT 1", [num(place_id)])?.is_empty()
 }
 
+/// Places where a command is being shown. It is answered before what was said after it.
+priv const SHOWN_SOON: str = "SELECT place_id FROM message WHERE state = '$SHOWING'"
+
 /// Gives one piece of work, once. A place never has two conversations at a time, nor two automations.
 pub fn take_work(mut db: bsqlite.Database, o: Offer) -> Option<Work> needs { std.sys.Fs } fails { bsqlite.Error } {
     db.transaction_immediate { mut d =>
-        let m = d.query_params("SELECT place_id FROM message WHERE state = '$WAITING' AND not_before <= ? AND place_id NOT IN ($TALKING) AND place_id NOT IN ($GRANTED) GROUP BY place_id ORDER BY min(id) LIMIT 1", [num(o.now)])?
+        let m = d.query_params("SELECT place_id FROM message WHERE state = '$WAITING' AND not_before <= ? AND place_id NOT IN ($TALKING) AND place_id NOT IN ($GRANTED) AND place_id NOT IN ($SHOWN_SOON) GROUP BY place_id ORDER BY min(id) LIMIT 1", [num(o.now)])?
         if !m.is_empty() {
             let place_id = int_at(m, 0, 0)
             // Under the write lock, so all of these find messages by their state: see `waiting`.
