@@ -165,11 +165,14 @@ priv fn daily(mut db: bsqlite.Database, c: Config, bot: Bot, now: i64) needs { h
     }
 }
 
-/// Sends the outbox, one message at a time and in order for each place.
-pub fn send_loop(mut db: bsqlite.Database, c: Config, bot: Bot) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bsqlite.Error } {
+/// How many threads send. Discord takes 50 requests per second from a bot, all threads together.
+pub const SENDERS: u64 = 4
+
+/// Sends the outbox, one message at a time and in order for each place. A place always belongs to the same thread.
+pub fn send_loop(mut db: bsqlite.Database, c: Config, bot: Bot, n: u64) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bsqlite.Error } {
     while true {
         let seen = servitor.store.stamp(c.db)
-        match servitor.store.next_outgoing(mut db, wall())? {
+        match servitor.store.next_outgoing(mut db, wall(), n.to_i64(), SENDERS.to_i64())? {
             .None => rest(c.db, seen, 1000),
             .Some(m) => {
                 let to = match servitor.store.place(mut db, m.place_id)? { .Some(p) => p.discord_id, .None => "" }
@@ -189,6 +192,7 @@ pub fn send_loop(mut db: bsqlite.Database, c: Config, bot: Bot) needs { http.Cli
                         if m.tries > 600 { servitor.store.drop_outgoing(mut db, m.id)?; if m.job_run_id > 0 { finish_delivery(mut db, m, "echec", pick(c.english, "Discord injoignable", "Discord cannot be reached"), c.english)? } }
                         else { servitor.store.retry_outgoing(mut db, m.id, now + std.num.min(secs * (1 + m.tries), 300), first)? }
                     }
+                    .Pause(secs) => { log("discord: tout le bot doit attendre $secs s"); servitor.store.pause_outgoing(mut db, now, secs)?; servitor.store.note_first_try(mut db, m.id, first)? }
                     .Refused(why) => {
                         log("discord: message ${m.id} refusé : $why")
                         servitor.store.drop_outgoing(mut db, m.id)?
