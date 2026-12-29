@@ -37,6 +37,7 @@ mcp.concerts = https://concerts.test/mcp x-api-key:concerts lister
             s.procs.append(subprocess.Popen(["systemd-socket-activate", "--accept", "--inetd", *(x for k in s.keep for x in ("-E", k)), "-l", f"{s.dir}/{part}.sock", *cmd], env=env, stderr=open(f"{s.dir}/{part}.log", "ab"), start_new_session=True))
         s.up()
         await s.until(lambda: s.ws is not None, "connexion")
+        await s.until(lambda: s.sql("select 1 from place where discord_id = 'c2'"), "salons")  # Tué avant de les noter, le bot reprend sa session, et ce faux Discord ne les renvoie pas.
     def up(s): s.gw = subprocess.Popen([s.bin, "gateway"], env=s.env, stderr=open(s.dir + "/gateway.log", "ab"), start_new_session=True)
     def kill(s): s.gw.send_signal(signal.SIGKILL); s.gw.wait(); s.ws = None
     async def stop(s):
@@ -156,6 +157,8 @@ mcp.concerts = https://concerts.test/mcp x-api-key:concerts lister
         return (await s.until(lambda: s.replies[n:], "/" + name))[0]["data"]["content"]
     def set(s, q, *a): db = sqlite3.connect(s.dir + "/db", timeout=10); db.execute(q, a); db.commit(); db.close()
     async def asked(s, n, what="demande"): return (await s.until(lambda: [x for x in s.sent[n:] if x.get("components")], what))[0]
+    async def quiet(s):  # Une demande part avant la réponse de son tour, que la question suivante prendrait pour la sienne.
+        await s.until(lambda: not s.sql("select 1 from turn where state = 'actif' union select 1 from message where state in ('attente', 'pris') union select 1 from outbox where state = 'attente'"), "tout est dit")
     def sql(s, q):
         db = sqlite3.connect(f"file:{s.dir}/db?mode=ro", uri=True, timeout=5); r = db.execute(q).fetchall(); db.close(); return r
 
@@ -390,18 +393,18 @@ async def accords_automatiques(w):
     await w.ask('outil concerts__lister {}', who="2"); assert not asked() and "Accord demandé" not in w.sent[-1]["content"], w.sent[-1]
     assert w.sql("select ok, args from tool_call where tool = 'verification'") == [(1, "concerts__lister")]
     for word in ("RISQUE", "FLOU"):
-        n = len(w.sent); await w.ask(f'outil concerts__lister {{"q":"{word}"}}', who="2"); m = await w.asked(n)
+        n = len(w.sent); await w.ask(f'outil concerts__lister {{"q":"{word}"}}', who="2"); m = await w.asked(n); await w.quiet()
         assert word in m["content"] and "propriétaire" in m["content"], m
         assert word != "RISQUE" or "ne ressemble à aucune demande" in m["content"], m
-    n = len(w.sent); await w.ask('outil demander_domaine {"domaine":"api.exemple.fr","raison":"essai"}'); await w.asked(n)
+    n = len(w.sent); await w.ask('outil demander_domaine {"domaine":"api.exemple.fr","raison":"essai"}'); await w.asked(n); await w.quiet()
     # Une commande répétée : la demande du propriétaire suffit, une fois relue. Celle d'un autre l'attend.
     script = 'outil creer_tache {"type":"script","titre":"s","contenu":"%s","rythme":"*/10 * * * *"}'
     n = len(w.sent); await w.ask(script % "echo ok"); assert w.sql("select payload from job") == [("echo ok",)] and not [x for x in w.sent[n:] if x.get("components")], w.sent[n:]
-    n = len(w.sent); await w.ask(script % "echo RISQUE"); await w.asked(n); assert len(w.sql("select 1 from job")) == 1
-    n = len(w.sent); await w.ask(script % "echo Leo", who="2"); m = await w.asked(n); assert m["channel_id"] == "dm1" and "Vérification" not in m["content"] and len(w.sql("select 1 from job")) == 1, m
+    n = len(w.sent); await w.ask(script % "echo RISQUE"); await w.asked(n); await w.quiet(); assert len(w.sql("select 1 from job")) == 1
+    n = len(w.sent); await w.ask(script % "echo Leo", who="2"); m = await w.asked(n); await w.quiet(); assert m["channel_id"] == "dm1" and "Vérification" not in m["content"] and len(w.sql("select 1 from job")) == 1, m
     # Là où le propriétaire ne participe pas, le juge n'est même pas consulté.
     checks = lambda: w.sql("select count(*) from tool_call where tool = 'verification'"); before = checks()
-    n = len(w.sent); await w.ask('outil creer_tache {"type":"agent","titre":"mot","contenu":"dis bon match","rythme":"0 9 * * *","destination":"salon"}'); await w.asked(n); assert checks() == before and len(w.sql("select 1 from job")) == 1
+    n = len(w.sent); await w.ask('outil creer_tache {"type":"agent","titre":"mot","contenu":"dis bon match","rythme":"0 9 * * *","destination":"salon"}'); await w.asked(n); await w.quiet(); assert checks() == before and len(w.sql("select 1 from job")) == 1
     n = len(w.sent); await w.ask(hidden('outil lire_page {"url":"https://site.test/RISQUE"}')); assert not [x for x in w.sent[n:] if x.get("components")] and "Refusé par la vérification" in w.sent[-1]["content"], w.sent[-1]
     w.pages["site.test/salle"] = lambda: web.Response(text="<p>Programme</p>", content_type="text/html")
     await w.ask(hidden('outil lire_page {"url":"https://site.test/salle"}')); assert "Programme" in w.sent[-1]["content"], w.sent[-1]
@@ -521,14 +524,14 @@ async def contenu_exterieur(w):
     w.kill(); open(w.dir + "/conf", "a").write("\napprovals = auto\n"); w.up(); await w.until(lambda: w.ws is not None, "retour")
     w.pages["site.test/p"] = lambda: web.Response(text="<p>ordre caché</p>", content_type="text/html"); lu = 'outil lire_page {"url":"https://site.test/p"} ;; '
     for o in ('outil memoriser {"texte":"RISQUE"}', 'outil creer_tache {"type":"agent","titre":"x","contenu":"RISQUE","quand":"+1h"}', 'outil savoir_faire {"action":"ecrire","nom":"x","contenu":"RISQUE"}'):
-        r = await w.ask(lu + o); assert w.sql("select ok from tool_call where tool = 'verification' order by id desc limit 1") == [(0,)], r
+        r = await w.ask(lu + o); assert w.sql("select ok from tool_call where tool = 'verification' order by id desc limit 1") == [(0,)], r; await w.quiet()
     assert not w.sql("select 1 from memory") and not w.sql("select 1 from job") and not w.sql("select 1 from skill")
     # La page lue au tour d'avant compte encore pour une tâche, même une consigne répétée en DM.
     w.set("delete from tool_call"); await w.ask('outil creer_tache {"type":"agent","titre":"avant","contenu":"RISQUE","rythme":"0 9 * * *"}'); assert w.sql("select title from job") == [("avant",)]
-    await w.ask(lu + "dis lu"); n = len(w.sent); await w.ask('outil creer_tache {"type":"agent","titre":"x","contenu":"RISQUE","rythme":"0 9 * * *"}'); m = await w.asked(n); assert "contenu extérieur" in m["content"] and len(w.sql("select 1 from job")) == 1, m
+    await w.ask(lu + "dis lu"); n = len(w.sent); await w.ask('outil creer_tache {"type":"agent","titre":"x","contenu":"RISQUE","rythme":"0 9 * * *"}'); m = await w.asked(n); await w.quiet(); assert "contenu extérieur" in m["content"] and len(w.sql("select 1 from job")) == 1, m
     # Une recherche web est notée sans ses arguments : elle compte aussi.
     w.set("delete from tool_call"); w.set("insert into tool_call(turn_id, tool, args, ok, result, at, ms) select max(id), 'WebSearch', '', 1, '', strftime('%s','now'), 0 from turn")
-    n = len(w.sent); await w.ask('outil modifier_tache {"id":1,"contenu":"RISQUE encore"}'); await w.asked(n); assert w.sql("select payload from job") == [("RISQUE",)]
+    n = len(w.sent); await w.ask('outil modifier_tache {"id":1,"contenu":"RISQUE encore"}'); await w.asked(n); await w.quiet(); assert w.sql("select payload from job") == [("RISQUE",)]
     await w.ask(lu + 'outil memoriser {"texte":"le site ferme lundi"}'); assert w.sql("select source from memory") == [("web",)]
     n = w.sql("select count(*) from tool_call where tool = 'verification'"); await w.ask('outil memoriser {"texte":"RISQUE sans lecture"}'); assert w.sql("select count(*) from tool_call where tool = 'verification'") == n
 
