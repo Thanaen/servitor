@@ -188,11 +188,21 @@ priv fn new_line(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, raw: ser
     line_of(tz, m, c.name, quoted, missing)
 }
 
+/// How a message that arrives while the model works begins.
+priv const ADDED: str = "Nouveau message pendant ton travail."
+
+/// How many added messages Claude took at once: it makes one of those that waited together, and keeps their blocks.
+pub fn added_in(line: std.json.Value) -> i64 {
+    let n: i64 = 0
+    for b in jitems(line, "message.content") { if jtext(b, "text").starts_with(ADDED) { n += 1 } }
+    n
+}
+
 /// A message that arrives while the model works, exactly as complete as the first ones.
 pub fn added_content(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, m: servitor.store.Message) -> Vec<std.json.Value> needs { std.sys.Fs, http.Client } fails { bsqlite.Error } {
     let shown = Shown {}
     let line = new_line(mut db, c, bot, t, m, mut shown)?
-    let out: Vec<std.json.Value> = [text_block("Nouveau message pendant ton travail. Si ta réponse n'est pas encore écrite, tiens-en compte sans repartir de zéro. Si elle est déjà écrite, elle part telle quelle, juste avant la prochaine : écris seulement ce qui s'y ajoute, sans rien en redire, ou appelle rien_a_dire s'il n'y a rien à ajouter.\n${std.text.trim(line)}")]
+    let out: Vec<std.json.Value> = [text_block("$ADDED Si ta réponse n'est pas encore écrite, tiens-en compte sans repartir de zéro. Si elle est déjà écrite, elle part telle quelle, juste avant la prochaine : écris seulement ce qui s'y ajoute, sans rien en redire, ou appelle rien_a_dire s'il n'y a rien à ajouter.\n${std.text.trim(line)}")]
     for b in shown.blocks { out.push(b.clone()) }
     out
 }
