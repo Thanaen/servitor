@@ -1045,7 +1045,7 @@ async def suite_d_un_message_refuse(w):  # who writes again while a refused mess
     assert len(notices()) == 1; w.set("update message set at = at - 600"); await w.say(f"tant_que {k} encore4"); await w.until(lambda: held(4), "attente"); assert all(s > 150 for _, s in rows()), rows()  # since the first one
     said = lambda: [x["content"] for x in w.sent if x not in notices()]  # the date is in the nonce of the notice, so moving it gives another one
     os.remove(f); await w.say("contexte"); await w.until(said, "réponse"); await w.quiet(); r = said()[0]
-    assert len(said()) == 1 and turns() == 5 and r.index("premier") < r.index("encore2") < r.index("encore4") < r.rindex("contexte"), (turns(), w.sent[n:])
+    assert len(said()) == 1 and turns() == 5 and r.index("premier") < r.index("encore2") < r.index("encore4") < r.rindex("contexte"), (turns(), w.sent)
 
 @scenario
 async def frein_entre_deux_reponses(w):  # the service gets busy after a first answer left: the rest waits like any other, and holds up nobody
