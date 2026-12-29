@@ -1,0 +1,9 @@
+[Unit]
+Description=Servitor : rapport technique de la semaine
+[Timer]
+# Every day at a random hour, never around midnight UTC, when the week changes. The script sends one report a week.
+OnCalendar=*-*-* 00:15:00 UTC
+Persistent=true
+RandomizedDelaySec=20h
+[Install]
+WantedBy=timers.target

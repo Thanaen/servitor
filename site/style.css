@@ -57,6 +57,20 @@ pre { flex: 1; min-width: 0; overflow-x: auto; font: inherit; font-size: 14px; l
 pre i { font-style: normal; color: var(--ash); }
 .lost { padding-block: 96px; }
 .lost p { margin-top: 20px; }
+.page { max-width: 760px; padding-block: 24px 80px; }
+.page .top { display: flex; justify-content: space-between; font-size: 13px; }
+.page h1 { margin: 56px 0 28px; font: 400 clamp(36px, 8vw, 56px)/1.05 Anton, Impact, sans-serif; text-transform: uppercase; color: var(--bone); text-wrap: balance; }
+.page h2 { margin: 64px 0 20px; font-size: 28px; }
+.page :is(p, ul, ol, pre, .wide) + :is(p, ul, ol, pre, .wide) { margin-top: 20px; }
+.page :is(ul, ol) { padding-left: 24px; }
+.page li + li { margin-top: 12px; }
+.page pre { padding: 16px 20px; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--soot); font-size: 13px; }
+.wide { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; text-align: left; }
+th { color: var(--bone); font-weight: 600; }
+th, td { padding: 10px 16px 10px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+td:first-child { width: 40%; }
+td code { display: block; }
 footer { border-top: 1px solid var(--line); padding-block: 32px 56px; font-size: 13px; }
 
 @media (max-width: 1080px) {

@@ -23,4 +23,5 @@ or in French.
 - The commands that build and test are in the
   [README](README.md#développer). Run at least the first three before you open the
   pull request; the CI runs them too.
-- The maintainer publishes the versions: the README says how.
+- What reaches `main` is published the next night and installs itself on every
+  machine: the README says how.
