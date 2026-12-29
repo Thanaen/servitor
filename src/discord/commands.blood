@@ -148,6 +148,18 @@ pub const PRIVACY: str = "**Ce que je garde**\n- Les messages des lieux où je s
 
 pub const PRIVACY_EN: str = "**What I keep**\n- The messages of the places I am in, on my owner's machine. Technically, only the owner can read them, DMs included.\n- The memories I note. They are private: they stay in the conversation where they were born. I ask you before making one shareable with others.\n- My conversations, summaries included, go through Claude, by Anthropic. Voice messages are transcribed by OpenAI.\n- I review my days to improve. When something works badly, I send a technical description, without names or quotes, to my owner, on a private GitHub repository.\n\n**What you can do**\n- `/memory` to see, `/forget` to erase.\n- `/clear-history` to empty my copy of the conversation and its summary.\n- Deleting a message on Discord also erases it from my copy. It may remain in my summary, my logs (90 days) and my backups."
 
+priv const REPORT: str = "\n- Mon propriétaire a accepté d'envoyer chaque semaine un rapport technique au projet servitor : ma version, la taille de ma base en trois classes et des mesures de performance arrondies (temps de réponse, part du cache, taux d'échec, taille des requêtes, mémoire, processeur, coupures). Il ne contient rien de ce que tu écris, ni ton nom."
+
+priv const REPORT_EN: str = "\n- My owner agreed to send a weekly technical report to the servitor project: my version, the size of my database in three classes and rounded performance figures (response times, cache share, failure rate, request size, memory, processor, disconnections). It contains nothing you write, and not your name."
+
+/// What the bot keeps, and what it sends when its owner agreed to it.
+pub fn privacy(c: Config) -> str {
+    let text = pick(c.english, PRIVACY, PRIVACY_EN)
+    if !c.telemetry { return text }
+    let end = std.text.find(text, "\n\n") ?? text.len()
+    "${servitor.domain.cut(text, 0, end)}${pick(c.english, REPORT, REPORT_EN)}${servitor.domain.cut(text, end, text.len())}"
+}
+
 /// One page of a long answer to a command.
 priv fn paged(c: Config, d: std.json.Value, name: str, text: str) -> str {
     let pages = servitor.domain.split_message(text, 1750)
@@ -222,7 +234,7 @@ priv fn run_command(mut db: bsqlite.Database, c: Config, d: std.json.Value, p: s
         return pick(c.english, "Fuseau réglé. Il est ${servitor.agenda.local_text(z, now, "%H:%M")} chez toi.", "Time zone set. It is ${servitor.agenda.local_text(z, now, "%H:%M")} where you are.")
     }
     if name == "etat" { return state_text(mut db, c, now)? }
-    if name == "confidentialite" { return pick(c.english, PRIVACY, PRIVACY_EN) }
+    if name == "confidentialite" { return privacy(c) }
     if !who.is_owner { return pick(c.english, "Seul le propriétaire du bot peut faire ça.", "Only the owner of the bot can do that.") }
     if name == "autorisations" {
         let gone = option_of(d, "retirer").as_i64() ?? 0

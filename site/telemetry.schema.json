@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://servitor.thanaen.dev/telemetry.schema.json",
+  "type": "object", "additionalProperties": false,
+  "required": ["schema", "week", "version", "messages", "ms", "pct", "tokens", "host"],
+  "properties": {
+    "schema": { "const": 1 },
+    "week": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+    "version": { "type": "string", "pattern": "^[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,5}$" },
+    "messages": { "enum": ["<10k", "10k-100k", ">=100k"] },
+    "ms": {
+      "type": "object",
+      "propertyNames": { "enum": ["answer_p50", "answer_p95", "wait_p50", "wait_p95", "start_p50", "start_p95", "model_p50", "model_p95", "tools_p50", "tools_p95", "send_p50", "send_p95", "discord_p50", "discord_p95"] },
+      "additionalProperties": { "enum": [50, 100, 150, 200, 300, 400, 600, 800, 1200, 1600, 2500, 5000, 10000, 20000, 30000, 60000, 300000, 1800000] }
+    },
+    "pct": {
+      "type": "object",
+      "propertyNames": { "enum": ["cache_first", "cache_turn", "cache_cold", "failed", "retried"] },
+      "additionalProperties": { "enum": [0, 1, 2, 5, 10, 20, 30, 40, 50, 60, 70, 80, 85, 90, 95, 98, 100] }
+    },
+    "tokens": {
+      "type": "object",
+      "propertyNames": { "enum": ["context_p50", "context_p95", "output_p50"] },
+      "additionalProperties": { "enum": [100, 200, 500, 1000, 2000, 5000, 10000, 20000, 30000, 50000, 75000, 100000, 150000, 200000, 500000, 1000000] }
+    },
+    "host": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "memory_mb": { "enum": [32, 64, 96, 128, 192, 256, 384, 512, 768, 1024, 2048, 4096] },
+        "cpu_pct": { "enum": [0, 1, 2, 5, 10, 20, 30, 40, 50, 60, 70, 80, 85, 90, 95, 98, 100] },
+        "offline_min": { "enum": [0, 1, 5, 15, 60, 240, 1440, 10080] }
+      }
+    }
+  }
+}

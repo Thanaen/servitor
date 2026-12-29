@@ -190,7 +190,8 @@ priv fn follow(mut db: bsqlite.Database, c: Config, bot: Bot, q: Question, searc
                     for m in jitems(v, "mcp_servers") { if jtext(m, "status") == "failed" { return broken(pick(c.english, "Claude ne joint pas mes outils", "Claude cannot reach my tools")) } }
                 }
                 if kind == "user" && jbool(v, "isReplay") {
-                    taken += 1
+                    // The first ones make one, and open the first of these lines.
+                    taken += if taken == 0 { 1 + added_in(v) } else { std.num.max(1, added_in(v)) }
                     // What was decided before this correction, silence included, no longer counts.
                     if taken > 1 { hush.silent = false }
                 }
