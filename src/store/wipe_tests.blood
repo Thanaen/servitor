@@ -1,0 +1,239 @@
+namespace servitor.store
+
+/// A wipe in the plainest way: all at once.
+priv fn wipe_plainly(mut db: bsqlite.Database, place_id: i64, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("INSERT INTO tombstone(kind, ref, at) SELECT 'message', discord_id, ? FROM message WHERE place_id = ? AND discord_id IS NOT NULL", [num(now), num(place_id)])?
+    let _ = db.exec_params("INSERT INTO tombstone(kind, ref, at) VALUES('lieu', ?, ?)", [txt("$place_id"), num(now)])?
+    let _ = db.exec_params("DELETE FROM message WHERE place_id = ?", [num(place_id)])?
+    set_summary(mut db, place_id, "", 0)?
+    let _ = db.exec_params("UPDATE tool_call SET args = '', result = '' WHERE turn_id IN (SELECT id FROM turn WHERE place_id = ?)", [num(place_id)])?
+    let _ = db.exec_params("DELETE FROM outbox WHERE place_id = ? AND state <> 'attente'", [num(place_id)])?
+    let _ = db.exec_params("DELETE FROM approval WHERE place_id = ? AND state NOT IN ('attente', 'accorde', 'en_cours')", [num(place_id)])?
+}
+
+/// Messages without their numbers, which a wipe in steps does not give again.
+priv fn told(all: Vec<Message>) -> str {
+    let out: str = "("
+    for m in all { out.push("${m.place_id} ${m.discord_id} ${m.body} ${m.state} ${m.at}, ") }
+    "$out)\n"
+}
+
+/// All that can be read of two places and of a thread of the first one. During a wipe, only each read itself hides what
+/// is not erased yet: ADD HERE every new function that reads messages or tool calls.
+priv fn readable_rows(mut db: bsqlite.Database, ids: Vec<str>, now: i64) -> str from {} needs { std.sys.Fs } fails { bsqlite.Error } {
+    let out: str = ""
+    for p in [1i64, 2, 3] {
+        let (text, upto) = summary(mut db, p)?
+        out.push("$text ${last_own_message(mut db, p)?} ${newest_message(mut db, p)?} ${last_message_of(mut db, p, 0)?} ${last_message_of(mut db, p, 1)?} ${in_talk(mut db, p, "1", now)?} ${is_called(mut db, p)?} ${already_tried(mut db, p)?}\n")
+        for v in [recent(mut db, p, 0, 12)?, recent(mut db, p, upto, 500)?, since_summary(mut db, p, upto)?, oldest(mut db, p, upto, 400)?, oldest(mut db, p, 0, 5)?, waiting(mut db, p)?] { out.push(told(v)) }
+        match place(mut db, p)? {
+            .Some(here) => for w in [Wanted { words: "secret" }, Wanted { words: "secret 7" }, Wanted { author: "x" }, Wanted { since: 1, until: now }] { out.push(told(search_messages(mut db, here, w, 300)?)) },
+            .None => {}
+        }
+        for c in past_calls(mut db, p, now - 86400, 25)? { out.push("${c.at} ${c.args} ${c.result}\n") }
+        out.push("${skill_calls(mut db, p, now - 1800)?}\n")
+    }
+    for x in ids { match message_by_discord(mut db, x)? { .Some(m) => out.push(told([m])), .None => {} } }
+    out.push("${last_heard(mut db)?}\n")
+    for x in weak_tools(mut db, now - 86400)? { out.push(x.3) }
+    out
+}
+
+/// What the file holds, the erased texts included.
+priv fn kept_rows(mut db: bsqlite.Database) -> str from {} needs { std.sys.Fs } fails { bsqlite.Error } {
+    let out: str = ""
+    for sql in ["SELECT place_id || ' ' || coalesce(discord_id, '') || ' ' || body || ' ' || state FROM message ORDER BY id", "SELECT id || ' ' || args || ' ' || result FROM tool_call ORDER BY id", "SELECT DISTINCT kind || ' ' || ref FROM tombstone ORDER BY 1", "SELECT id || ' ' || summary FROM place ORDER BY id", "SELECT id || ' ' || body || ' ' || state FROM outbox ORDER BY id", "SELECT id || ' ' || args || ' ' || state FROM approval ORDER BY id", "SELECT m.discord_id FROM message_fts JOIN message m ON m.id = message_fts.rowid WHERE message_fts MATCH 'secret' ORDER BY m.id", "SELECT count(*) FROM message_fts WHERE message_fts MATCH 'secret'", "SELECT key || value FROM meta WHERE key <> 'base_id' ORDER BY key"] {
+        let r = db.query(sql)?
+        for i in 0..r.len() { out.push("${text_at(r, i, 0)}\n") }
+        out.push("--\n")
+    }
+    out
+}
+
+/// Ends all the wipes. Returns how many steps they took.
+priv fn end_wipes(mut db: bsqlite.Database, now: i64) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let steps: i64 = 0
+    loop {
+        match wipes(mut db)?.get_cloned(0) { .Some(w) => wipe_step(mut db, w.place_id, now)?, .None => return steps }
+        steps += 1
+    }
+}
+
+/// The first line that is not the same.
+priv fn difference(a: str, b: str) -> str {
+    let (x, y) = (std.text.split(a, "\n"), std.text.split(b, "\n"))
+    for i in 0..std.num.min(x.len(), y.len()) { if x[i] != y[i] { return "$i: ${x[i]} / ${y[i]}" } }
+    if x.len() == y.len() { "" } else { "${x.len()} / ${y.len()} lines" }
+}
+
+/// The same action on a database whose wipes are plain and on one whose wipes go in steps.
+priv fn act(mut db: bsqlite.Database, plain: bool, what: u64, x: i64, n: i64, ids: Vec<str>, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let place_id = 1 + x % 3
+    // Often one of the last.
+    let old = ids[ids.len() - 1 - x.to_u64() % (if x % 2 == 0 { std.num.min(ids.len(), 30) } else { ids.len() })].clone()
+    match what {
+        0 => if plain { wipe_plainly(mut db, place_id, now)? } else { wipe_history(mut db, place_id, now)? },
+        1 => delete_message(mut db, old, now)?,
+        2 => delete_messages(mut db, [old.clone(), ids[0].clone(), ids[ids.len() - 1].clone()], now)?,
+        3 => delete_reaction(mut db, "r:${x % (n + 1)}")?,
+        4 => edit_message(mut db, old, "secret changé $n")?,
+        5 => { let _ = add_message(mut db, Message { place_id, person_id: 1, discord_id: old.clone(), author: "x", body: "secret revenu", at: now })? }
+        6 => { let v = oldest(mut db, place_id, 0, 10)?; if v.len() == 10 { set_summary(mut db, place_id, "résumé secret $n", v[9].id)? } }
+        7 => { let _ = requeue_taken(mut db)? }
+        8 => tidy(mut db, now)?,
+        9 => { let t = start_turn(mut db, place_id, 1, 0, "t$n", "m", "", now - 60)?; log_call(mut db, t, "savoir_faire", "secret $n", true, "secret", now, 0)?; end_turn(mut db, t, "fini", "", now)? }
+        10 => {
+            enqueue(mut db, Outgoing { place_id, body: "secret $n", nonce: "o$n" }, now)?
+            match next_outgoing(mut db, now, 0, 1)? { .Some(m) => sent_outgoing(mut db, m, "e$n", "bot", now, 0, 0)?, .None => {} }
+        }
+        11 => { let a = ask_approval(mut db, Approval { place_id, person_id: 1, by_owner: false, action: "a", args: "secret $n", summary: "", state: "attente", expires: now + 9 }, now)?; if x % 2 == 0 { close_approval(mut db, a.0, "fait")? } }
+        _ => {
+            let kind = x % 11
+            let _ = add_message(mut db, Message { place_id, person_id: if kind < 3 { 0 } else { kind % 2 + 1 }, discord_id: if kind == 4 { "r:$n" } else if kind == 5 { "" } else { "m$n" }, author: if kind < 3 { "bot" } else { "x" }, body: "secret $n", state: if kind == 6 { WAITING } else if kind == 7 { TAKEN } else if kind == 8 { SHOWING } else { SEEN }, at: now })?
+        }
+    }
+}
+
+priv fn seed_places(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    prepare(mut db)?
+    for n in ["1", "2"] { let _ = upsert_person(mut db, n, "p$n", false, 1)? }
+    let a = seed_place(mut db, .Channel, "a", "g", 0)?
+    let _ = seed_place(mut db, .Dm, "b", "", 0)?
+    let _ = seed_place(mut db, .Thread, "c", "g", a.id)?
+}
+
+test "a wipe in steps reads like one done at once from its first moment, and ends with the same rows" {
+    provide { std.sys.Host } {
+        for seed in 1..3u64 {
+            let once = bsqlite.Database.open_memory_rw()?
+            defer bsqlite.Database.close(move once)
+            let steps = bsqlite.Database.open_memory_rw()?
+            defer bsqlite.Database.close(move steps)
+            let ids: Vec<str> = ["m0"]
+            let now: i64 = 100_000_000
+            seed_places(mut once)?
+            seed_places(mut steps)?
+            let dice = seed * 7919
+            for n in 1..500i64 {
+                // The first calls are old ones when the wipes begin.
+                now += if n == 60 { 5 * 86400 } else { 600 }
+                dice = (dice * 1_103_515_245 + 12_345) % 2_147_483_648
+                let what = if n < 60 && n % 2 == 0 { 9 } else if n < 250 { 9 + (dice / 65_536) % 60 } else { (dice / 65_536) % 40 }
+                let x = (dice / 1024 % 32_768).to_i64()
+                act(mut once, true, what, x, n, ids, now)?
+                act(mut steps, false, what, x, n, ids, now)?
+                ids.push("m$n")
+                if x % 4 == 0 { wipe_step(mut steps, 1 + x / 4 % 3, now)? }
+                if what == 0 || n % 8 == 0 { assert difference(readable_rows(mut once, ids, now)?, readable_rows(mut steps, ids, now)?) == "" }
+            }
+            let _ = end_wipes(mut steps, now)?
+            assert difference(kept_rows(mut once)?, kept_rows(mut steps)?) == ""
+        }
+    }
+}
+
+test "a summary written during a wipe is not kept" {
+    provide { std.sys.Host } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        prepare(mut db)?
+        let p = seed_place(mut db, .Dm, "a", "", 0)?
+        let before = times_wiped(mut db, p.id)?
+        wipe_history(mut db, p.id, 50)?
+        keep_summary(mut db, p.id, "secret", 3, before)?
+        assert summary(mut db, p.id)? == ("", 0)
+        keep_summary(mut db, p.id, "la suite", 3, times_wiped(mut db, p.id)?)?
+        assert summary(mut db, p.id)? == ("la suite", 3)
+    }
+}
+
+test "what is deleted or said while a wipe goes on touches nothing that came after it" {
+    provide { std.sys.Host } {
+        for told_by in [0i64, 1] {
+            let db = bsqlite.Database.open_memory_rw()?
+            defer bsqlite.Database.close(move db)
+            seed_places(mut db)?
+            for i in 0..120i64 { let _ = add_message(mut db, Message { place_id: 1, person_id: i % 2, discord_id: if i == 119 { "r:119" } else { "m$i" }, author: "x", body: "secret", at: 1000 })? }
+            end_turn(mut db, start_turn(mut db, 1, 1, 0, "avant", "m", "", 1000)?, "fini", "", 1000)?
+            assert in_talk(mut db, 1, "1", 1010)?
+            wipe_history(mut db, 1, 1010)?
+            // One side of the talk alone is not a talk.
+            let _ = add_message(mut db, Message { place_id: 1, person_id: told_by, discord_id: "n0", author: "x", body: "suite", at: 1011 })?
+            assert !in_talk(mut db, 1, "1", 1012)?
+            delete_message(mut db, "n0", 1012)?
+            log_call(mut db, start_turn(mut db, 1, 1, 0, "après", "m", "", 1012)?, "chercher", "suite", true, "suite", 1012, 0)?
+            // Without the last one, its number would be free.
+            delete_message(mut db, "m118", 1013)?
+            delete_reaction(mut db, "r:119")?
+            let _ = add_message(mut db, Message { place_id: 1, person_id: 1, discord_id: "n1", author: "x", body: "suite", at: 1014 })?
+            assert end_wipes(mut db, 1015)? > 0 && told(recent(mut db, 1, 0, 9)?) == told([Message { place_id: 1, discord_id: "n1", author: "x", body: "suite", at: 1014 }])
+            assert past_calls(mut db, 1, 0, 9)?.len() == 1
+            assert int_at(db.query("SELECT count(*) FROM message")?, 0, 0) == 1
+        }
+    }
+}
+
+test "a wipe that an older version of the program did again meanwhile takes nothing of what came after" {
+    provide { std.sys.Host } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        seed_places(mut db)?
+        for i in 0..200i64 { let _ = add_message(mut db, Message { place_id: 1, person_id: 1, discord_id: "m$i", author: "x", body: "secret", at: 1000 })? }
+        wipe_history(mut db, 1, 1010)?
+        wipe_plainly(mut db, 1, 1020)?
+        for i in 0..60i64 { let _ = add_message(mut db, Message { place_id: 1, person_id: 1, discord_id: "n$i", author: "x", body: "suite", at: 1030 })? }
+        prepare(mut db)?
+        assert recent(mut db, 1, 0, 100)?.len() == 60
+        assert end_wipes(mut db, 1040)? == 0
+        // The mark of a wipe that runs stays.
+        for i in 0..60i64 { let _ = add_message(mut db, Message { place_id: 1, person_id: 1, discord_id: "o$i", author: "x", body: "secret", at: 1050 })? }
+        wipe_history(mut db, 1, 1060)?
+        // The older version sums up what it still sees.
+        set_summary(mut db, 1, "secret", 55)?
+        prepare(mut db)?
+        assert summary(mut db, 1)? == ("", 0)
+        assert recent(mut db, 1, 0, 100)?.is_empty()
+        // The step that erases the last message frees its number.
+        while int_at(db.query("SELECT count(*) FROM message")?, 0, 0) > 0 { wipe_step(mut db, 1, 1070)? }
+        assert add_message(mut db, Message { place_id: 1, person_id: 1, discord_id: "o1", author: "x", body: "secret", at: 1080 })? is .None
+        let _ = add_message(mut db, Message { place_id: 1, person_id: 1, discord_id: "p", author: "x", body: "suite", at: 1080 })?
+        assert recent(mut db, 1, 0, 100)?.len() == 1
+        let _ = end_wipes(mut db, 1090)?
+        assert recent(mut db, 1, 0, 100)?.len() == 1
+    }
+}
+
+test "right after a wipe, before any step, nothing that reads the store returns what it erased" {
+    provide { std.sys.Host } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        let empty = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move empty)
+        let ids: Vec<str> = []
+        seed_places(mut db)?
+        seed_places(mut empty)?
+        for i in 0..400i64 {
+            let state = if i < 390 { SEEN } else if i % 3 == 0 { WAITING } else if i % 3 == 1 { TAKEN } else { SHOWING }
+            ids.push(if i % 9 == 0 { "r:secret$i" } else { "secret$i" })
+            let _ = add_message(mut db, Message { place_id: 1, person_id: i % 2, discord_id: ids[i.to_u64()].clone(), author: "x", body: "secret $i", state, called: true, at: 1000 + i })?
+        }
+        for i in 0..3i64 {
+            let t = start_turn(mut db, 1, 1, 0, "t$i", "m", "", 1300)?
+            log_call(mut db, t, if i == 0 { "savoir_faire" } else { "chercher" }, "secret", true, "secret", 1300, 0)?
+            for _ in 0..3 { log_call(mut db, t, "lire", "secret", false, "secret", 1300, 0)? }
+            end_turn(mut db, t, "fini", "", 1300)?
+        }
+        set_summary(mut db, 1, "secret", 200)?
+        answer_later(mut db, 1, 0, 1400, .Failed)?
+        for m in waiting(mut db, 1)? { if m.state == WAITING && m.id % 2 == 0 { set_message_state(mut db, m.id, TAKEN)? } }
+        assert in_talk(mut db, 1, "1", 1400)? && is_called(mut db, 1)? && already_tried(mut db, 1)?
+        // Each kind of read finds it before.
+        let before = readable_rows(mut db, ids, 1400)?
+        let blank = readable_rows(mut empty, ids, 1400)?
+        assert std.text.split(before, "secret").len() > 1000
+        wipe_history(mut db, 1, 1400)?
+        assert int_at(db.query("SELECT count(*) FROM message")?, 0, 0) > 300
+        assert difference(readable_rows(mut db, ids, 1400)?, blank) == ""
+        assert take_work(mut db, Offer { token: "t", model: "m", small_model: "m", job_model: "m", version: "", now: 1400 })? is .None
+    }
+}

@@ -681,6 +681,21 @@ async def effacement(w):
     assert w.sql("select count(*) from message where body='dis motsecret'")[0][0] == 0; await w.command("effacer-historique"); assert w.sql("select count(*) from message")[0][0] == 0
 
 @scenario
+async def effacement_long(w):  # erased for everybody as soon as it is said, though the rows leave little by little, across a stop
+    await w.ask("dis avant"); w.kill()
+    w.set("insert into message(place_id, person_id, discord_id, author, body, state, at) with recursive n(i) as (select 1 union all select i + 1 from n where i < 6000) select 1, i % 2, 'v' || i, 'Ana', 'motsecret ' || i, 'vu', unixepoch() - 6000 + i from n")
+    w.set("insert into tool_call(turn_id, tool, args, ok, result, at, ms) select 1, 'lire_page', 'motsecret', 1, 'motsecret', unixepoch() - 86400 * d, 0 from (select 0 d union select 1 union select 5)")
+    left = lambda: w.sql("select count(*) from message where body like 'motsecret%'")[0][0]; w.up(); await w.until(lambda: w.ws is not None, "retour")
+    assert "motsecret" in (await w.ask("contexte"))["content"]; await w.until(lambda: not w.sql("select 1 from outbox where state = 'attente'"), "tout est parti"); assert "effacé" in await w.command("effacer-historique"); assert left() > 3000, left()
+    for q in ("contexte", 'outil chercher_historique {"mots":"motsecret"}', 'outil chercher_historique {"auteur":"Ana"}'): r = await w.ask(q); assert "motsecret 5" not in r["content"] and "motsecret 1" not in r["content"], r["content"]
+    r = await w.ask("contexte", message_reference={"message_id": "v5990"}); assert "motsecret 5990" not in r["content"], r["content"]
+    await w.event("MESSAGE_DELETE", {"id": "v6000", "channel_id": "dm1"}); await w.event("MESSAGE_CREATE", {**w.msg("motsecret revenu"), "id": "v3000"}); await w.ask("dis après"); n = left(); assert n > 100, n
+    w.kill(); w.up(); await w.until(lambda: w.ws is not None, "second retour"); await w.ask("dis encore"); await w.until(lambda: not left(), "effacement fini", 60)
+    await w.until(lambda: not w.sql("select 1 from meta where key like 'effacer:%'"), "appels effacés"); assert not w.sql("select 1 from tool_call where args like '%motsecret%' and tool = 'lire_page'")
+    got = w.sql("select count(distinct ref) from tombstone where ref like 'v%'"), w.sql("select body from message where body like 'dis %'"); assert got == ([(6000,)], [("dis après",), ("dis encore",)]), got
+    c = (await w.ask("contexte"))["content"]; assert "dis après" in c and not re.search(r"motsecret \d", c), c
+
+@scenario
 async def effacement_en_nombre(w):
     ids = [(await w.say(f"dis motsecret {i}"))["id"] for i in range(4)]; await w.until(lambda: w.sql("select count(*) from message where person_id = 0 and discord_id is not null")[0][0] and not w.sql("select 1 from message where state <> 'vu'"), "réponses")
     left = lambda: [x[0] for x in w.sql("select discord_id from message where body like 'dis %' order by id")]; late = w.msg("dis en retard")

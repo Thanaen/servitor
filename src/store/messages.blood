@@ -45,15 +45,18 @@ priv fn messages_of(r: bsqlite.RowSet) -> Vec<Message> {
 
 /// Stores a message once. Returns its id, or `.None` when Discord sent it before or when it was erased here.
 pub fn add_message(mut db: bsqlite.Database, m: Message) -> Option<i64> needs { std.sys.Fs } fails { bsqlite.Error } {
-    if !m.discord_id.is_empty() && !db.query_params("SELECT 1 FROM tombstone WHERE kind = 'message' AND ref = ? LIMIT 1", [txt(m.discord_id)])?.is_empty() { return .None }
     let did: bsqlite.OwnedVal = if m.discord_id.is_empty() { .Null } else { txt(m.discord_id) }
-    let n = db.exec_params("INSERT INTO message(place_id, person_id, discord_id, author, body, files, reply_to, job_id, state, at, called, not_before, heard_ms) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(discord_id) DO NOTHING",
+    // In one statement: a wipe may erase it while this waits to write.
+    let n = db.exec_params("INSERT INTO message(place_id, person_id, discord_id, author, body, files, reply_to, job_id, state, at, called, not_before, heard_ms) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13 WHERE NOT EXISTS (SELECT 1 FROM tombstone WHERE kind = 'message' AND ref = ?3) ON CONFLICT(discord_id) DO NOTHING",
         [num(m.place_id), num(m.person_id), move did, txt(m.author), txt(m.body), txt(m.files), txt(m.reply_to), num(m.job_id), txt(m.state), num(m.at), flag(m.called), num(m.not_before), num(m.heard_ms)])?
     if n == 0 { .None } else { .Some(db.last_insert_rowid()) }
 }
 
 pub fn message_by_discord(mut db: bsqlite.Database, discord_id: str) -> Option<Message> needs { std.sys.Fs } fails { bsqlite.Error } {
+    // Before the message: the wipe may end in between.
+    let wiped = wipes(mut db)?
     let v = messages_of(db.query_params("SELECT $MSG_COLS FROM message WHERE discord_id = ?", [txt(discord_id)])?)
+    if v.len() > 0 && wiped.any({ w => w.place_id == v[0].place_id && v[0].id <= w.last }) { return .None }
     v.get_cloned(0)
 }
 
@@ -67,7 +70,7 @@ pub fn set_body(mut db: bsqlite.Database, id: i64, body: str) needs { std.sys.Fs
 
 /// The Discord number of the last message the bot wrote in a place.
 pub fn last_own_message(mut db: bsqlite.Database, place_id: i64) -> str from {} needs { std.sys.Fs } fails { bsqlite.Error } {
-    text_at(db.query_params("SELECT discord_id FROM message WHERE place_id = ? AND discord_id IS NOT NULL AND person_id = 0 ORDER BY id DESC LIMIT 1", [num(place_id)])?, 0, 0)
+    text_at(db.query_params("SELECT discord_id FROM message WHERE place_id = ? AND id > ? AND discord_id IS NOT NULL AND person_id = 0 ORDER BY id DESC LIMIT 1", [num(place_id), num(wiped_upto(mut db, place_id)?)])?, 0, 0)
 }
 
 /// Forgets a message deleted on Discord, everywhere it was copied, and remembers to forget it again after a restore.
@@ -90,13 +93,14 @@ priv fn erase(mut db: bsqlite.Database, ids: Vec<str>, now: i64) needs { std.sys
     db.transaction_immediate { mut d =>
         let found: Vec<(i64, i64)> = []
         for x in ids {
-            let r = d.query_params("SELECT m.place_id, m.at, m.id <= p.summary_upto FROM message m LEFT JOIN place p ON p.id = m.place_id WHERE m.discord_id = ?", [txt(x)])?
-            if !r.is_empty() {
+            let r = d.query_params("SELECT m.place_id, m.at, m.id <= p.summary_upto, m.id FROM message m LEFT JOIN place p ON p.id = m.place_id WHERE m.discord_id = ?", [txt(x)])?
+            // A wipe erases its own messages, and counts on the last of them staying until its end.
+            if !r.is_empty() && int_at(r, 0, 3) > wiped_upto(mut d, int_at(r, 0, 0))? {
                 // A summary that covers it is written again without it.
                 if int_at(r, 0, 2) == 1 { set_summary(mut d, int_at(r, 0, 0), "", 0)? }
                 found.push((int_at(r, 0, 0), int_at(r, 0, 1)))
+                let _ = d.exec_params("DELETE FROM message WHERE discord_id = ?", [txt(x)])?
             }
-            let _ = d.exec_params("DELETE FROM message WHERE discord_id = ?", [txt(x)])?
             let _ = d.exec_params("INSERT INTO tombstone(kind, ref, at) VALUES('message', ?, ?)", [txt(x), num(now)])?
         }
         if !found.is_empty() {
@@ -117,14 +121,15 @@ priv fn erase(mut db: bsqlite.Database, ids: Vec<str>, now: i64) needs { std.sys
 
 /// The last messages of a place after its summary, oldest first.
 pub fn recent(mut db: bsqlite.Database, place_id: i64, after: i64, limit: i64) -> Vec<Message> needs { std.sys.Fs } fails { bsqlite.Error } {
-    let v = messages_of(db.query_params("SELECT $MSG_COLS FROM message WHERE place_id = ? AND id > ? ORDER BY id DESC LIMIT ?", [num(place_id), num(after), num(limit)])?)
+    let v = messages_of(db.query_params("SELECT $MSG_COLS FROM message WHERE place_id = ? AND id > ? ORDER BY id DESC LIMIT ?", [num(place_id), num(std.num.max(after, wiped_upto(mut db, place_id)?)), num(limit)])?)
     v.reverse()
     v
 }
 
 /// The messages of a place after its summary, oldest first. Past a thousand, the oldest leave five hundred at a time, so
 /// that the first one rarely changes: the history sent to the model begins there. Those being answered never leave.
-pub fn since_summary(mut db: bsqlite.Database, place_id: i64, upto: i64) -> Vec<Message> needs { std.sys.Fs } fails { bsqlite.Error } {
+pub fn since_summary(mut db: bsqlite.Database, place_id: i64, summed: i64) -> Vec<Message> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let upto = std.num.max(summed, wiped_upto(mut db, place_id)?)
     let count = int_at(db.query_params("SELECT count(*) FROM message WHERE place_id = ? AND id > ?", [num(place_id), num(upto)])?, 0, 0)
     let skip = if count > 1000 { (count - 501) / 500 * 500 } else { 0 }
     let start = db.query_params("SELECT id FROM message WHERE place_id = ? AND id > ? ORDER BY id LIMIT 1 OFFSET ?", [num(place_id), num(upto), num(skip)])?
@@ -183,6 +188,18 @@ pub fn set_summary(mut db: bsqlite.Database, place_id: i64, text: str, upto: i64
     let _ = db.exec_params("UPDATE place SET summary = ?, summary_upto = ? WHERE id = ?", [txt(text), num(upto), num(place_id)])?
 }
 
+/// How many times this place was wiped.
+pub fn times_wiped(mut db: bsqlite.Database, place_id: i64) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    int_at(db.query_params("SELECT count(*) FROM tombstone WHERE kind = 'lieu' AND ref = ?", [txt("$place_id")])?, 0, 0)
+}
+
+/// Keeps a summary that a model began to write after `times` wipes, unless its messages were wiped since.
+pub fn keep_summary(mut db: bsqlite.Database, place_id: i64, text: str, upto: i64, times: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    db.transaction_immediate { mut d =>
+        if times_wiped(mut d, place_id)? == times { set_summary(mut d, place_id, text, upto)? }
+    }?
+}
+
 /// The words of a user text, without anything FTS5 could read as query syntax.
 pub fn fts_words(text: str) -> Vec<str> {
     let out: Vec<str> = []
@@ -217,14 +234,14 @@ pub fn search_messages(mut db: bsqlite.Database, p: servitor.domain.Place, w: Wa
     // Words hold no quote, so they can stand in the text of the query.
     let from_ = if quoted.is_empty() { "message m WHERE 1" } else { "message_fts JOIN message m ON m.id = message_fts.rowid WHERE message_fts MATCH '${std.text.join(quoted, " ")}'" }
     let until = if w.until == 0 { 9_999_999_999 } else { w.until }
-    messages_of(db.query_params("SELECT m.id, m.place_id, m.person_id, coalesce(m.discord_id, ''), m.author, m.body, m.files, m.reply_to, m.job_id, m.state, m.at, m.called FROM $from_ AND (m.place_id = ?1 OR m.place_id = ?2) AND m.at >= ?3 AND m.at < ?4 AND (?5 = '' OR instr(lower(m.author), lower(?5)) > 0) ORDER BY m.id DESC LIMIT ?6",
+    messages_of(db.query_params("SELECT m.id, m.place_id, m.person_id, coalesce(m.discord_id, ''), m.author, m.body, m.files, m.reply_to, m.job_id, m.state, m.at, m.called FROM $from_ AND (m.place_id = ?1 OR m.place_id = ?2) AND m.at >= ?3 AND m.at < ?4 AND (?5 = '' OR instr(lower(m.author), lower(?5)) > 0)${not_wiped(mut db)?} ORDER BY m.id DESC LIMIT ?6",
         [num(p.id), num(parent), num(w.since), num(until), txt(w.author), num(limit)])?)
 }
 
 /// For each place: its Discord id, where to read again from, and its server. The bot may have written since, before
 /// it read what people said, so only their messages count.
 pub fn last_heard(mut db: bsqlite.Database) -> Vec<(str, str, str)> needs { std.sys.Fs } fails { bsqlite.Error } {
-    let r = db.query("SELECT p.discord_id, p.guild_id, coalesce(max(CASE WHEN m.person_id <> 0 THEN m.id END), min(m.id)) FROM message m JOIN place p ON p.id = m.place_id WHERE m.discord_id NOT LIKE 'r:%' GROUP BY p.id")?
+    let r = db.query("SELECT p.discord_id, p.guild_id, coalesce(max(CASE WHEN m.person_id <> 0 THEN m.id END), min(m.id)) FROM message m JOIN place p ON p.id = m.place_id WHERE m.discord_id NOT LIKE 'r:%'${not_wiped(mut db)?} GROUP BY p.id")?
     let out: Vec<(str, str, str)> = []
     for i in 0..r.len() {
         let last = text_at(db.query_params("SELECT discord_id FROM message WHERE id = ?", [num(int_at(r, i, 2))])?, 0, 0)
@@ -233,32 +250,126 @@ pub fn last_heard(mut db: bsqlite.Database) -> Vec<(str, str, str)> needs { std.
     out
 }
 
-/// Erases our copy of a conversation. The last Discord id is kept so it is not read again.
+/// A wipe that still runs. Those who read see neither its last message nor those before it.
+@derive(Copy)
+pub struct Wipe {
+    pub place_id: i64
+    pub last: i64
+    /// The calls of the turns up to this one are erased, except those since `since`, erased at the start.
+    pub turn: i64
+    pub since: i64
+    /// How many times the place was wiped, this one included.
+    pub times: i64
+}
+
+pub fn wipes(mut db: bsqlite.Database) -> Vec<Wipe> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let r = db.query("SELECT CAST(substr(key, 9) AS INTEGER), value FROM meta WHERE key >= 'effacer:' AND key < 'effacer;'")?
+    let out: Vec<Wipe> = []
+    for i in 0..r.len() {
+        let v = std.text.split(text_at(r, i, 1), " ")
+        if v.len() == 4 { out.push(Wipe { place_id: int_at(r, i, 0), last: std.num.parse_i64(v[0]) ?? 0, turn: std.num.parse_i64(v[1]) ?? 0, since: std.num.parse_i64(v[2]) ?? 0, times: std.num.parse_i64(v[3]) ?? 0 }) }
+    }
+    out
+}
+
+/// The last message that a wipe erases in a place, 0 when none runs there.
+priv fn wiped_upto(mut db: bsqlite.Database, place_id: i64) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    for w in wipes(mut db)? { if w.place_id == place_id { return w.last } }
+    0
+}
+
+/// An older version of the program, back for a while, does not know the wipes that run. When it wiped the place again, all
+/// is erased and new messages may have taken the numbers. Otherwise it may have summed up what is being erased.
+priv fn check_wipes(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    if wipes(mut db)?.is_empty() { return }
+    db.transaction_immediate { mut d =>
+        for w in wipes(mut d)? { if times_wiped(mut d, w.place_id)? != w.times { let _ = d.exec_params("DELETE FROM meta WHERE key = ?", [txt("effacer:${w.place_id}")])? } else { set_summary(mut d, w.place_id, "", 0)? } }
+    }?
+}
+
+/// The end of a condition on `message m` that leaves out what is being wiped.
+priv fn not_wiped(mut db: bsqlite.Database) -> str from {} needs { std.sys.Fs } fails { bsqlite.Error } {
+    let out: str = ""
+    for w in wipes(mut db)? { out.push(" AND (m.place_id <> ${w.place_id} OR m.id > ${w.last})") }
+    out
+}
+
+/// Erases our copy of a conversation. What reads after this short write does not find it, and `wipe_step` erases the rows
+/// that a long one leaves.
 pub fn wipe_history(mut db: bsqlite.Database, place_id: i64, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
     db.transaction_immediate { mut d =>
-        let _ = d.exec_params("INSERT INTO tombstone(kind, ref, at) SELECT 'message', discord_id, ? FROM message WHERE place_id = ? AND discord_id IS NOT NULL", [num(now), num(place_id)])?
         // For the lines that have no Discord id.
         let _ = d.exec_params("INSERT INTO tombstone(kind, ref, at) VALUES('lieu', ?, ?)", [txt("$place_id"), num(now)])?
-        let _ = d.exec_params("DELETE FROM message WHERE place_id = ?", [num(place_id)])?
+        // What waits or is being answered is looked for by its state alone.
+        for state in [WAITING, SHOWING, TAKEN] {
+            let r = d.query_params("SELECT id FROM message WHERE +place_id = ? AND state = ?", [num(place_id), txt(state)])?
+            for i in 0..r.len() {
+                let _ = d.exec_params("INSERT INTO tombstone(kind, ref, at) SELECT 'message', discord_id, ? FROM message WHERE id = ? AND discord_id IS NOT NULL", [num(now), num(int_at(r, i, 0))])?
+                let _ = d.exec_params("DELETE FROM message WHERE id = ?", [num(int_at(r, i, 0))])?
+            }
+        }
         set_summary(mut d, place_id, "", 0)?
-        let _ = d.exec_params("UPDATE tool_call SET args = '', result = '' WHERE turn_id IN (SELECT id FROM turn WHERE place_id = ?)", [num(place_id)])?
+        // The model reads the calls of the last day.
+        let since = now - 2 * 86400
+        // One by one: to change or delete rows, the engine rarely follows the index that finds them.
+        let calls = d.query_params("SELECT c.id FROM tool_call c JOIN turn t ON t.id = c.turn_id WHERE c.at > ? AND t.place_id = ?", [num(since), num(place_id)])?
+        for i in 0..calls.len() { let _ = d.exec_params("UPDATE tool_call SET args = '', result = '' WHERE id = ?", [num(int_at(calls, i, 0))])? }
         let _ = d.exec_params("DELETE FROM outbox WHERE place_id = ? AND state <> 'attente'", [num(place_id)])?
         let _ = d.exec_params("DELETE FROM approval WHERE place_id = ? AND state NOT IN ('attente', 'accorde', 'en_cours')", [num(place_id)])?
+        // This message goes last, so those that come meanwhile have higher numbers.
+        let last = int_at(d.query_params("SELECT id FROM message WHERE place_id = ? ORDER BY id DESC LIMIT 1", [num(place_id)])?, 0, 0)
+        let _ = wipe_some(mut d, Wipe { place_id, last, turn: 0, since, times: times_wiped(mut d, place_id)? }, now)?
     }?
+}
+
+/// Goes on with the wipe of a place, in one short write.
+pub fn wipe_step(mut db: bsqlite.Database, place_id: i64, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    // Read under the lock: the place may have been wiped once more.
+    db.transaction_immediate { mut d => for w in wipes(mut d)? { if w.place_id == place_id { wipe_some(mut d, w, now)? } } }?
+}
+
+/// How many messages, and the calls of how many turns, one write erases.
+priv const WIPED_AT_ONCE: i64 = 50
+
+priv fn wipe_some(mut db: bsqlite.Database, w: Wipe, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let r = db.query_params("SELECT id FROM message WHERE place_id = ? AND id <= ? ORDER BY id LIMIT ?", [num(w.place_id), num(w.last), num(WIPED_AT_ONCE)])?
+    let turn = w.turn
+    let last = w.last
+    if r.is_empty() { last = 0 } else {
+        // With both ends, the engine does not walk what the steps before this one erased.
+        let first = int_at(r, 0, 0)
+        let end = int_at(r, r.len() - 1, 0)
+        // Once it is erased, a new message may take its number.
+        if end == last { last = 0 }
+        let _ = db.exec_params("INSERT INTO tombstone(kind, ref, at) SELECT 'message', discord_id, ? FROM message WHERE place_id = ? AND id >= ? AND id <= ? AND discord_id IS NOT NULL", [num(now), num(w.place_id), num(first), num(end)])?
+        let _ = db.exec_params("DELETE FROM message WHERE place_id = ? AND id >= ? AND id <= ?", [num(w.place_id), num(first), num(end)])?
+    }
+    if last == 0 {
+        let t = db.query_params("SELECT id FROM turn WHERE place_id = ? AND id > ? ORDER BY id LIMIT ?", [num(w.place_id), num(turn), num(WIPED_AT_ONCE)])?
+        for i in 0..t.len() {
+            turn = int_at(t, i, 0)
+            let _ = db.exec_params("UPDATE tool_call SET args = '', result = '' WHERE turn_id = ? AND +at <= ?", [num(turn), num(w.since)])?
+        }
+        if t.len().to_i64() < WIPED_AT_ONCE {
+            let _ = db.exec_params("DELETE FROM meta WHERE key = ?", [txt("effacer:${w.place_id}")])?
+            return
+        }
+    }
+    set_meta(mut db, "effacer:${w.place_id}", "$last $turn ${w.since} ${w.times}")?
 }
 
 /// Discord id of the newest message here, whoever wrote it.
 pub fn newest_message(mut db: bsqlite.Database, place_id: i64) -> str from {} needs { std.sys.Fs } fails { bsqlite.Error } {
-    text_at(db.query_params("SELECT discord_id FROM message WHERE place_id = ? AND discord_id NOT LIKE 'r:%' ORDER BY id DESC LIMIT 1", [num(place_id)])?, 0, 0)
+    text_at(db.query_params("SELECT discord_id FROM message WHERE place_id = ? AND id > ? AND discord_id NOT LIKE 'r:%' ORDER BY id DESC LIMIT 1", [num(place_id), num(wiped_upto(mut db, place_id)?)])?, 0, 0)
 }
 
 /// Discord id of the last message of a person here, or of anyone for `person_id` 0.
 pub fn last_message_of(mut db: bsqlite.Database, place_id: i64, person_id: i64) -> str from {} needs { std.sys.Fs } fails { bsqlite.Error } {
-    text_at(db.query_params("SELECT discord_id FROM message WHERE place_id = ?1 AND discord_id NOT LIKE 'r:%' AND person_id <> 0 AND (?2 = 0 OR person_id = ?2) ORDER BY id DESC LIMIT 1", [num(place_id), num(person_id)])?, 0, 0)
+    text_at(db.query_params("SELECT discord_id FROM message WHERE place_id = ?1 AND id > ?3 AND discord_id NOT LIKE 'r:%' AND person_id <> 0 AND (?2 = 0 OR person_id = ?2) ORDER BY id DESC LIMIT 1", [num(place_id), num(person_id), num(wiped_upto(mut db, place_id)?)])?, 0, 0)
 }
 
 pub fn oldest(mut db: bsqlite.Database, place_id: i64, after: i64, limit: i64) -> Vec<Message> needs { std.sys.Fs } fails { bsqlite.Error } {
-    messages_of(db.query_params("SELECT $MSG_COLS FROM message WHERE place_id = ? AND id > ? ORDER BY id LIMIT ?", [num(place_id), num(after), num(limit)])?)
+    messages_of(db.query_params("SELECT $MSG_COLS FROM message WHERE place_id = ? AND id > ? ORDER BY id LIMIT ?", [num(place_id), num(std.num.max(after, wiped_upto(mut db, place_id)?)), num(limit)])?)
 }
 
 /// Whether the messages being answered here speak to the bot.
@@ -269,7 +380,7 @@ pub fn is_called(mut db: bsqlite.Database, place_id: i64) -> bool needs { std.sy
 /// Whether the bot answered this person a moment ago, so that what they say next may be for it.
 pub fn in_talk(mut db: bsqlite.Database, place_id: i64, discord_id: str, now: i64) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
     // The engine follows an index to a date given as a number, not to one computed in the query.
-    let r = db.query_params("SELECT (SELECT max(at) FROM message WHERE place_id = ?1 AND person_id = 0 AND job_id = 0 AND discord_id IS NOT NULL AND at > ?3), (SELECT max(m.at) FROM message m JOIN person p ON p.id = m.person_id WHERE m.place_id = ?1 AND p.discord_id = ?2 AND m.called = 1 AND m.state = '$SEEN' AND m.at > ?4)", [num(place_id), txt(discord_id), num(now - 180), num(now - 1800)])?
+    let r = db.query_params("SELECT (SELECT max(at) FROM message WHERE place_id = ?1 AND person_id = 0 AND job_id = 0 AND discord_id IS NOT NULL AND at > ?3 AND +id > ?5), (SELECT max(m.at) FROM message m JOIN person p ON p.id = m.person_id WHERE m.place_id = ?1 AND p.discord_id = ?2 AND m.called = 1 AND m.state = '$SEEN' AND m.at > ?4 AND +m.id > ?5)", [num(place_id), txt(discord_id), num(now - 180), num(now - 1800), num(wiped_upto(mut db, place_id)?)])?
     int_at(r, 0, 0) > 0 && int_at(r, 0, 1) > 0 && last_served_is(mut db, place_id, discord_id)?
 }
 
@@ -280,6 +391,7 @@ priv fn last_served_is(mut db: bsqlite.Database, place_id: i64, discord_id: str)
 
 /// Forgets a reaction that somebody took back.
 pub fn delete_reaction(mut db: bsqlite.Database, key: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    if message_by_discord(mut db, key)? is .None { return }
     let _ = db.exec_params("DELETE FROM message WHERE discord_id = ?", [txt(key)])?
 }
 
