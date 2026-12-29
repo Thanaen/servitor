@@ -253,5 +253,14 @@ test "a turn knows since when people wait, and whether only a worker was missing
         // A sudden stop.
         assert requeue_taken(mut db)? == 1
         assert db.query("SELECT 1 FROM turn WHERE token = 't4' AND state = 'perdu' AND fault = 'coupure'")?.len() == 1
+        let _ = take_work(mut db, offer("t5"))?
+        assert dates_of_turn(mut db, "t5")?.1 == 1
+        // Somebody says stop, somebody else waits, then the program is cut: no failure, and no wait for a worker.
+        assert stop_turn(mut db, 1)?
+        let _ = add_message(mut db, Message { person_id: 9, discord_id: "d", heard_ms: 3000, ..said.clone() })?
+        assert requeue_taken(mut db)? == 0
+        assert db.query("SELECT 1 FROM turn WHERE token = 't5' AND state = 'perdu' AND fault = ''")?.len() == 1
+        let _ = take_work(mut db, offer("t6"))?
+        assert dates_of_turn(mut db, "t6")? == (3000, 1, 0)
     }
 }
