@@ -60,6 +60,9 @@ priv fn words(s: str) -> Vec<str> {
     out
 }
 
+/// Whether it is an IPv4 address with a port. Nothing looks up the name of the proxy: a name would fail later without saying why.
+priv fn is_numeric(v: str) -> bool { match try std.sys.SocketAddr.parse(v) { .Ok(a) => a is .V4 { .. }, .Err(_) => false } }
+
 /// Reads settings. Returns the lines it does not understand, so a typo is never silent.
 pub fn read_config(text: str) -> (Config, Vec<str>) {
     let c = Config {}
@@ -81,7 +84,7 @@ pub fn read_config(text: str) -> (Config, Vec<str>) {
         else if k == "lang" && (v == "fr" || v == "en") { c.english = v == "en" }
         else if k == "db" { c.db = v }
         else if k == "secrets" { c.secrets = v }
-        else if k == "proxy" { c.proxy = v }
+        else if k == "proxy" && is_numeric(v) { c.proxy = v }
         else if k == "api" { c.api = v }
         else if k == "gateway" { c.gateway = v }
         else if k == "brain" { c.brain = v }

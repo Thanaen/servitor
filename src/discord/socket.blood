@@ -14,6 +14,8 @@ priv struct Session {
     pub url: str = ""
     /// An event that stopped the process twice. It is not handled again.
     pub skip: i64 = 0
+    /// An event that stopped the process once. This time it is saved step by step, to keep what can be kept.
+    pub cut: i64 = 0
     /// Discord ids of the places that an absence left unread.
     pub unread: Vec<str> = []
     /// How many times places were read since the session began.
@@ -72,7 +74,9 @@ pub fn listen_discord(mut db: bsqlite.Database, c: Config, bot: Bot, bell: std.s
     if cut && before == tried { s.skip = last_try }
     // An event that waits for Discord was not tried again yet: it keeps its first cut, and a restart is not a second one.
     if cut && s.skip == 0 { servitor.store.set_meta(mut db, "ws_try", "")? }
-    servitor.store.set_meta(mut db, "ws_cut", if cut { tried } else if (std.num.parse_i64(before) ?? 0) > s.seq { before } else { "" })?
+    let once = if cut { tried } else if (std.num.parse_i64(before) ?? 0) > s.seq { before } else { "" }
+    s.cut = std.num.parse_i64(once) ?? 0
+    servitor.store.set_meta(mut db, "ws_cut", once)?
     // Stopped while it read what it missed: a new session makes it read again at once. Three times at most, in case a message is the cause.
     // Edits, deletions and reactions that the old session still held are lost.
     let missed = std.num.parse_i64(servitor.store.get_meta(mut db, "ws_missed")?) ?? 0
@@ -133,7 +137,7 @@ priv fn done_upto(s: Session) -> i64 {
     n
 }
 
-/// Marks an event as finished. Written after the event is stored: a crash in between replays it, and storing twice is
+/// Marks an event as finished. Written with the event or after it: a crash in between replays it, and storing twice is
 /// harmless. A crash between the two values only replays more events, which are then known as finished.
 priv fn finish(mut db: bsqlite.Database, mut s: Session, seq: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
     let open: Vec<i64> = []
@@ -160,7 +164,18 @@ priv fn go_on(mut db: bsqlite.Database, c: Config, bot: Bot, bell: std.sync.Chan
         match (if answer is .None { known(mut db, c, bot, held[i])? } else { answer }) {
             .Some(welcome) => match try held.remove(i) {
                 .Ok(h) => {
+                    // Apart from the rest: it must still be there when the event stops the process.
                     servitor.store.set_meta(mut db, "ws_try", "${h.seq}")?
+                    // Asked before the transaction: a busy place may take long, and inside, no other thread can write.
+                    let w: Option<Weighed> = if h.kind == "MESSAGE_CREATE" && welcome && h.seq != s.cut { .Some(weigh(mut db, c, bot.id, h.d, wall())?) } else { .None }
+                    if match w { .Some(x) => x.choice == .Record, .None => false } {
+                        // Said to others: one write to the disk for all of it, since the bot hears nobody meanwhile.
+                        db.transaction_immediate { mut d =>
+                            let _ = hear(mut d, c, bot.id, h.d, wall(), h.heard_ms, w)?
+                            finish(mut d, mut s, h.seq)?
+                        }?
+                        continue
+                    }
                     let work = on_event(mut db, c, bot, lines.calls, h, welcome)?
                     // Not a command still being typed (4), nor a reaction that was not noted: one on the message of somebody else.
                     if h.kind == "INTERACTION_CREATE" && jint(h.d, "type") != 4 || h.kind == "MESSAGE_REACTION_ADD" && !(servitor.store.message_by_discord(mut db, reaction_key(h.d))? is .None) { leave_unread(mut db, mut s, h.place)? }

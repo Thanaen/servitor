@@ -14,6 +14,15 @@ test "the language comes from the reader, then from the settings" {
     assert reads_english("de", true) && !reads_english("de", false) && !reads_english("", false)
 }
 
+test "the proxy is an address with a port, or stays the default" {
+    let (c, bad) = read_config("proxy = 10.0.0.2:8080\n")
+    assert c.proxy == "10.0.0.2:8080" && bad.is_empty()
+    for no in ["localhost:18443", "127.0.0.1", "127.0.0.1:", "", "127.1:18443", "[::1]:18443"] {
+        let (c, bad) = read_config("proxy = $no\n")
+        assert c.proxy == "127.0.0.1:18443" && bad.len() == 1
+    }
+}
+
 test "only a clear yes turns the report on, and the members are then told" {
     for no in ["", "telemetry =\n", "telemetry = off\n", "# telemetry = on\n", "telemetry = on\ntelemetry = off\n"] {
         let (c, bad) = read_config(no)

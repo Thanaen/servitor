@@ -133,10 +133,17 @@ pub enum Heard {
     Hush(i64)
 }
 
-/// Stores a message and decides, without any model, whether the bot answers.
-pub fn hear(mut db: bsqlite.Database, c: Config, me: str, d: std.json.Value, now: i64, heard_ms: i64 = 0) -> Heard needs { std.sys.Fs } fails { bsqlite.Error } {
+/// What the bot does with a message, decided without any model.
+pub struct Weighed {
+    place: servitor.domain.Place
+    choice: servitor.domain.Decision
+    /// Said to the bot.
+    direct: bool = false
+}
+
+pub fn weigh(mut db: bsqlite.Database, c: Config, me: str, d: std.json.Value, now: i64) -> Weighed needs { std.sys.Fs } fails { bsqlite.Error } {
     let t = jint(d, "type")
-    if t != 0 && t != 19 { return .Nothing }
+    if t != 0 && t != 19 { return Weighed { place: servitor.domain.Place { id: 0, kind: .Channel, discord_id: "" }, choice: .Ignore } }
     let author = jtext(d, "author.id")
     let guild = jtext(d, "guild_id")
     let known = servitor.store.place_by_discord(mut db, jtext(d, "channel_id"))?
@@ -166,7 +173,15 @@ pub fn hear(mut db: bsqlite.Database, c: Config, me: str, d: std.json.Value, now
         in_talk: servitor.store.in_talk(mut db, p.id, author, now)?,
         named: servitor.domain.named_in(raw, c.name),
     })
+    Weighed { place: p, choice, direct }
+}
+
+/// Stores a message and tells whether the bot answers. `weighed` is what `weigh` says, when the caller already asked.
+pub fn hear(mut db: bsqlite.Database, c: Config, me: str, d: std.json.Value, now: i64, heard_ms: i64 = 0, weighed: Option<Weighed> = .None) -> Heard needs { std.sys.Fs } fails { bsqlite.Error } {
+    let Weighed { place: p, choice, direct } = match weighed { .Some(w) => w.clone(), .None => weigh(mut db, c, me, d, now)? }
     if choice == .Ignore { return .Nothing }
+    let author = jtext(d, "author.id")
+    let raw = jtext(d, "content")
     let name = name_in(d)
     let person_id = servitor.store.upsert_person(mut db, author, name, jbool(d, "author.bot"), now)?
     servitor.store.touch_member(mut db, p.id, person_id, now)?

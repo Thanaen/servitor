@@ -360,9 +360,13 @@ pub fn allowed_like(mut db: bsqlite.Database, prefix: str) -> Vec<str> needs { s
 /// Notes a whole list with one write to the disk: all of it, or nothing.
 pub fn see_urls(mut db: bsqlite.Database, place_id: i64, urls: Vec<servitor.domain.WebUrl>, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
     if urls.is_empty() { return }
-    db.transaction_immediate { mut d =>
-        for u in urls { let _ = d.exec_params("INSERT INTO seen_url(place_id, key, at) VALUES(?, ?, ?) ON CONFLICT(place_id, key) DO UPDATE SET at = excluded.at", [num(place_id), txt(u.key), num(now)])? }
-    }?
+    // The transaction of a message saves them with it, and undoes them with it: a failure here must reach it.
+    if db.is_in_transaction() { note_urls(mut db, place_id, urls, now)?; return }
+    db.transaction_immediate { mut d => note_urls(mut d, place_id, urls, now)? }?
+}
+
+priv fn note_urls(mut db: bsqlite.Database, place_id: i64, urls: Vec<servitor.domain.WebUrl>, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    for u in urls { let _ = db.exec_params("INSERT INTO seen_url(place_id, key, at) VALUES(?, ?, ?) ON CONFLICT(place_id, key) DO UPDATE SET at = excluded.at", [num(place_id), txt(u.key), num(now)])? }
 }
 
 pub fn has_seen_url(mut db: bsqlite.Database, place_id: i64, key: str) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
