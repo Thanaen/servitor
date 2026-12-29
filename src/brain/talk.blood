@@ -20,7 +20,7 @@ pub struct Told {
     pub used: servitor.store.Usage = servitor.store.Usage {}
     /// The model chose to say nothing.
     pub silent: bool = false
-    /// When Claude was ready to read, and when it gave its last word, in milliseconds.
+    /// When Claude was ready to read, and when it gave the last word of its first answer, in milliseconds.
     pub ready_ms: i64 = 0
     pub said_ms: i64 = 0
 }
@@ -132,6 +132,14 @@ pub fn Hush.read(mut h: Hush, line: std.json.Value) {
     }
 }
 
+/// The first message that nothing answers yet, once Claude took `taken` of them, the first ones being one. The smallest
+/// number and not the next one: a deletion or a wipe gives the numbers of the last messages again.
+pub fn first_left(added: Vec<i64>, taken: i64) -> i64 {
+    let out = servitor.store.NO_END
+    for i in (taken - 1).to_u64()..added.len() { out = std.num.min(out, added[i]) }
+    out
+}
+
 priv fn broken(why: str) -> Told { Told { outcome: .Failed(Fault { kind: .Broken, why: why.clone() }) } }
 
 priv fn follow(mut db: bsqlite.Database, c: Config, bot: Bot, q: Question, search_place: i64, mut link: Link) -> Told needs { std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, http.Client } fails { bsqlite.Error } {
@@ -140,7 +148,8 @@ priv fn follow(mut db: bsqlite.Database, c: Config, bot: Bot, q: Question, searc
     match first { .Line(s) => { if jtext(jparse(s), "type") != "ready" { return broken(pick(c.english, "le cerveau n'a pas démarré", "the brain did not start")) } }, _ => return broken(pick(c.english, "le cerveau n'a pas démarré", "the brain did not start")) }
     try { link.send(user_line(marked(q.content, q.stable)))? } catch { _ => return broken(pick(c.english, "le cerveau a coupé", "the brain hung up")) }
     let began = wall()
-    let sent: i64 = 1
+    // The messages sent after the first ones, which make one.
+    let added: Vec<i64> = []
     let hush = Hush {}
     let taken: i64 = 0
     let last_typing: i64 = if q.channel.is_empty() || q.unsure { 0 } else { typing(c, bot.token, q.channel); began }
@@ -149,6 +158,8 @@ priv fn follow(mut db: bsqlite.Database, c: Config, bot: Bot, q: Question, searc
     let last_error: str = ""
     let said: str = ""
     let ready_ms: i64 = 0
+    let said_ms: i64 = 0
+    let early: i64 = 0
     let used = servitor.store.Usage {}
     loop {
         let now = wall()
@@ -173,7 +184,7 @@ priv fn follow(mut db: bsqlite.Database, c: Config, bot: Bot, q: Question, searc
                             let more = match t { .Some(x) => added_content(mut db, c, bot, x, m)?, .None => break }
                             servitor.store.set_message_state(mut db, m.id, servitor.store.TAKEN)?
                             try { link.send(user_line(more))? } catch { _ => return broken(pick(c.english, "le cerveau a coupé", "the brain hung up")) }
-                            sent += 1
+                            added.push(m.id)
                         }
                     }
                     if !q.channel.is_empty() && !unsure && now - last_typing >= 8 { typing(c, bot.token, q.channel); last_typing = now }
@@ -208,11 +219,18 @@ priv fn follow(mut db: bsqlite.Database, c: Config, bot: Bot, q: Question, searc
                     if stopping > 0 { return Told { outcome: .Stopped, used } }
                     if jbool(v, "is_error") { return Told { outcome: .Failed(fault_of(if jhas(v, "result") { jtext(v, "result") } else { jtext(v, "errors.0") })), used } }
                     // A correction sent too late for this answer gets its own. A silence then takes back only its own part.
-                    let last = taken >= sent
+                    let last = taken > added.len().to_i64()
                     let silent = hush.silent && said.is_empty()
                     if !hush.silent { said = std.text.trim("$said\n\n${jtext(v, "result")}") }
                     hush.silent = false
-                    if last { return Told { outcome: .Said(said), used, silent, ready_ms, said_ms: wall_ms() } }
+                    if last { return Told { outcome: .Said(said), used, silent, ready_ms, said_ms: if said_ms > 0 { said_ms } else { wall_ms() } } }
+                    if taken > 0 && !said.is_empty() && say_early(mut db, q.turn, early, said, first_left(added, taken), began)? {
+                        said = ""
+                        early += 1
+                        if said_ms == 0 { said_ms = wall_ms() }
+                        // Discord hides « writes… » when a message lands.
+                        last_typing = 0
+                    }
                 }
             }
         }

@@ -85,6 +85,34 @@ priv fn say(mut db: bsqlite.Database, place_id: i64, text: str, reply_to: str, k
     }
 }
 
+/// Queues the answer of a conversation, in one to three messages.
+priv fn say_answer(mut db: bsqlite.Database, place_id: i64, turn_id: i64, text: str, reply_to: str, key: str) needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    let parts = servitor.domain.bubbles(text)
+    for i in 0..parts.len() { say(mut db, place_id, parts[i], if i == 0 { reply_to } else { "" }, "$key-$i", 0, 0, i.to_i64() * 2, if i == 0 { turn_id } else { 0 })? }
+    servitor.store.set_meta(mut db, "absent:$place_id", "")?
+}
+
+/// The message an answer quotes, among those before `next`. People quote one only when something came in between, or when
+/// they answer late.
+priv fn quoted_by(mut db: bsqlite.Database, t: Ctx, began: i64, next: i64 = servitor.store.NO_END) -> str from {} needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    let theirs = servitor.store.last_message_of(mut db, t.place.id, t.person.id, next)?
+    if t.place.kind is .Dm || (servitor.store.newest_message(mut db, t.place.id)? == theirs && wall() - began < 120) { "" } else { theirs }
+}
+
+/// Lets a finished answer leave while the model writes the next one. It answers what came before the message `next`: the
+/// rest stays to be answered, also after a crash. `n` counts those that left before; a refused cache mark starts it again, so
+/// the nonce holds `next` too. False when nothing left, because somebody said stop.
+pub fn say_early(mut db: bsqlite.Database, turn_id: i64, n: i64, text: str, next: i64, began: i64) -> bool needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    db.transaction_immediate { mut d =>
+        let turn = match servitor.store.turn(mut d, turn_id)? { .Some(x) => x, .None => return false }
+        if turn.state != "actif" { return false }
+        let t = match context_of(mut d, turn)? { .Some(x) => x, .None => return false }
+        say_answer(mut d, t.place.id, turn_id, text, quoted_by(mut d, t, began, next)?, "t$turn_id-r$n-$next")?
+        servitor.store.close_taken(mut d, t.place.id, next)?
+        true
+    }?
+}
+
 /// Asks for the answer of a conversation. The cache mark is a gain, never a condition: refused, it is left out for six hours.
 priv fn answer(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.store.Turn, t: Ctx) -> Told needs { std.tasks.Tasks, http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
     let (content, stable) = talk_content(mut db, c, bot, t, wall())?
@@ -105,19 +133,11 @@ priv fn talk(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.store
     let began = wall()
     let told = answer(mut db, c, bot, turn, t)?
     let silent = told.silent
-    let theirs = servitor.store.last_message_of(mut db, t.place.id, t.person.id)?
-    // People quote a message only when something came in between, or when they answer late.
-    let last = if t.place.kind is .Dm || (servitor.store.newest_message(mut db, t.place.id)? == theirs && wall() - began < 120) { "" } else { theirs }
+    let last = quoted_by(mut db, t, began)?
     let (state, error) = settle_brain(mut db, c, bot, told.outcome)?
     db.transaction_immediate { mut d =>
         match told.outcome {
-            .Said(text) => {
-                if !silent {
-                    let parts = servitor.domain.bubbles(text)
-                    for i in 0..parts.len() { say(mut d, t.place.id, parts[i], if i == 0 { last.clone() } else { "" }, "t${turn.id}-$i", 0, 0, i.to_i64() * 2, if i == 0 { turn.id } else { 0 })? }
-                }
-                servitor.store.set_meta(mut d, "absent:${t.place.id}", "")?
-            }
+            .Said(text) => say_answer(mut d, t.place.id, turn.id, if silent { "" } else { text }, last, "t${turn.id}")?,
             .Stopped => {}
             // Nobody waits for an answer that nobody asked.
             .Failed(f) => if !servitor.store.is_called(mut d, t.place.id)? {

@@ -195,7 +195,7 @@ pub fn drop_outgoing(mut db: bsqlite.Database, id: i64) needs { std.sys.Fs } fai
 pub fn sent_outgoing(mut db: bsqlite.Database, m: Outgoing, discord_id: str, bot_name: str, now: i64, sent_ms: i64 = 0, landed_ms: i64 = 0) needs { std.sys.Fs } fails { bsqlite.Error } {
     db.transaction_immediate { mut d =>
         let _ = d.exec_params("UPDATE outbox SET state = 'envoye', discord_id = ?, file = NULL WHERE id = ?", [txt(discord_id), num(m.id)])?
-        if m.turn_id > 0 { let _ = d.exec_params("UPDATE turn SET sent_ms = ?, landed_ms = ? WHERE id = ?", [num(sent_ms), num(landed_ms), num(m.turn_id)])? }
+        if m.turn_id > 0 { let _ = d.exec_params("UPDATE turn SET sent_ms = ?, landed_ms = ? WHERE id = ? AND sent_ms = 0", [num(sent_ms), num(landed_ms), num(m.turn_id)])? }
         if m.remember {
             let body = if m.file_name.is_empty() { m.body.clone() } else { "${m.body}\n[fichier envoyé : ${m.file_name}]" }
             let _ = add_message(mut d, Message { place_id: m.place_id, discord_id: discord_id.clone(), author: bot_name.clone(), body, reply_to: m.reply_to.clone(), job_id: m.job_id, at: now })?
