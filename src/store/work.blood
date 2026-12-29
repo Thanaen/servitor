@@ -171,7 +171,11 @@ pub fn next_outgoing(mut db: bsqlite.Database, now: i64, part: i64 = 0, parts: i
 /// Discord refused the whole bot: no message leaves for `secs` seconds, one hour at most.
 pub fn pause_outgoing(mut db: bsqlite.Database, now: i64, secs: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
     // One more, because `now` lost its fraction of a second.
-    set_meta(mut db, "send_after", "${now + std.num.min(secs, LONGEST_PAUSE) + 1}")?
+    let until = now + std.num.min(secs, LONGEST_PAUSE) + 1
+    // Two senders may be refused at once: the shorter wait does not end the longer one. A date too far comes from a wrong clock.
+    let before = std.num.parse_i64(get_meta(mut db, "send_after")?) ?? 0
+    if before > until && before <= now + LONGEST_PAUSE + 1 { return }
+    set_meta(mut db, "send_after", "$until")?
 }
 
 /// Keeps when a message was first given to Discord, so that the pause counts as time of Discord.
