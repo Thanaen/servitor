@@ -2,7 +2,7 @@ namespace servitor.store
 
 
 /// Later versions only add things, so an older program still works after a failed update.
-pub const SCHEMA_VERSION: i64 = 7
+pub const SCHEMA_VERSION: i64 = 8
 
 priv fn schema_v1() -> Vec<str> {
     [
@@ -97,6 +97,9 @@ priv fn schema_v7() -> Vec<str> {
     ]
 }
 
+/// What was said or done lately is found by its date: numbers follow the dates only as long as the clock never steps back.
+priv fn schema_v8() -> Vec<str> { ["CREATE INDEX message_at ON message(place_id, at)", "CREATE INDEX tool_call_at ON tool_call(at)"] }
+
 /// Opens the database, creating or upgrading it.
 pub fn open(path: str) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.Error } {
     let db = bsqlite.Database.open_rw(path)?
@@ -169,6 +172,12 @@ pub fn prepare(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Er
     if get_meta(mut db, "schema")? == "6" {
         db.transaction_immediate { mut d =>
             for sql in schema_v7() { let _ = d.exec(sql)? }
+            set_meta(mut d, "schema", "7")?
+        }?
+    }
+    if get_meta(mut db, "schema")? == "7" {
+        db.transaction_immediate { mut d =>
+            for sql in schema_v8() { let _ = d.exec(sql)? }
             set_meta(mut d, "schema", "$SCHEMA_VERSION")?
         }?
     }

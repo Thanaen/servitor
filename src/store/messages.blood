@@ -95,8 +95,10 @@ pub fn since_summary(mut db: bsqlite.Database, place_id: i64, upto: i64) -> Vec<
     messages_of(db.query_params("SELECT $MSG_COLS FROM message WHERE place_id = ?1 AND (state = '$TAKEN' OR id >= (SELECT id FROM message WHERE place_id = ?1 AND id > ?2 ORDER BY id LIMIT 1 OFFSET ?3)) ORDER BY id", [num(place_id), num(upto), num(skip)])?)
 }
 
+/// Here and below, `+place_id` sends the engine to the index on the state: the one on the place makes it read the whole
+/// history of the place.
 pub fn waiting(mut db: bsqlite.Database, place_id: i64) -> Vec<Message> needs { std.sys.Fs } fails { bsqlite.Error } {
-    messages_of(db.query_params("SELECT $MSG_COLS FROM message WHERE place_id = ? AND state = '$WAITING' ORDER BY id", [num(place_id)])?)
+    messages_of(db.query_params("SELECT $MSG_COLS FROM message WHERE +place_id = ? AND state = '$WAITING' ORDER BY id", [num(place_id)])?)
 }
 
 pub fn set_message_state(mut db: bsqlite.Database, id: i64, state: str) needs { std.sys.Fs } fails { bsqlite.Error } {
@@ -210,13 +212,14 @@ pub fn oldest(mut db: bsqlite.Database, place_id: i64, after: i64, limit: i64) -
 
 /// Whether the messages being answered here speak to the bot.
 pub fn is_called(mut db: bsqlite.Database, place_id: i64) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
-    !db.query_params("SELECT 1 FROM message WHERE place_id = ? AND state = '$TAKEN' AND called = 1 LIMIT 1", [num(place_id)])?.is_empty()
+    !db.query_params("SELECT 1 FROM message WHERE +place_id = ? AND state = '$TAKEN' AND called = 1 LIMIT 1", [num(place_id)])?.is_empty()
 }
 
 /// Whether the bot answered this person a moment ago, so that what they say next may be for it.
 pub fn in_talk(mut db: bsqlite.Database, place_id: i64, discord_id: str, now: i64) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
-    let r = db.query_params("SELECT (SELECT max(at) FROM message WHERE place_id = ?1 AND person_id = 0 AND job_id = 0 AND discord_id IS NOT NULL), (SELECT max(m.at) FROM message m JOIN person p ON p.id = m.person_id WHERE m.place_id = ?1 AND p.discord_id = ?2 AND m.called = 1 AND m.state = '$SEEN' AND m.at > ?3 - 1800)", [num(place_id), txt(discord_id), num(now)])?
-    now - int_at(r, 0, 0) < 180 && int_at(r, 0, 1) > 0 && last_served_is(mut db, place_id, discord_id)?
+    // The engine follows an index to a date given as a number, not to one computed in the query.
+    let r = db.query_params("SELECT (SELECT max(at) FROM message WHERE place_id = ?1 AND person_id = 0 AND job_id = 0 AND discord_id IS NOT NULL AND at > ?3), (SELECT max(m.at) FROM message m JOIN person p ON p.id = m.person_id WHERE m.place_id = ?1 AND p.discord_id = ?2 AND m.called = 1 AND m.state = '$SEEN' AND m.at > ?4)", [num(place_id), txt(discord_id), num(now - 180), num(now - 1800)])?
+    int_at(r, 0, 0) > 0 && int_at(r, 0, 1) > 0 && last_served_is(mut db, place_id, discord_id)?
 }
 
 /// Whether the last answer of the bot was for this person.
@@ -231,7 +234,7 @@ pub fn delete_reaction(mut db: bsqlite.Database, key: str) needs { std.sys.Fs } 
 
 /// Whether the messages being answered already failed once.
 pub fn already_tried(mut db: bsqlite.Database, place_id: i64) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
-    int_at(db.query_params("SELECT max(tries) FROM message WHERE place_id = ? AND state = '$TAKEN'", [num(place_id)])?, 0, 0) > 0
+    int_at(db.query_params("SELECT max(tries) FROM message WHERE +place_id = ? AND state = '$TAKEN'", [num(place_id)])?, 0, 0) > 0
 }
 
 /// Why an answer waits.
@@ -241,17 +244,17 @@ pub enum Later { Failed, LoggedOut, NoQuota }
 /// Puts the messages being answered back in the queue, until `not_before`. Those older than the
 /// longest window of the subscription are let go. The wait for the subscription is left out of the measures.
 pub fn answer_later(mut db: bsqlite.Database, place_id: i64, not_before: i64, now: i64, why: Later) needs { std.sys.Fs } fails { bsqlite.Error } {
-    let _ = db.exec_params("UPDATE message SET state = '$WAITING', not_before = ?, tries = tries + ?, heard_ms = heard_ms * ? WHERE place_id = ? AND state = '$TAKEN' AND at > ?", [num(not_before), flag(why == .Failed), flag(why != .NoQuota), num(place_id), num(now - 8 * 86400)])?
+    let _ = db.exec_params("UPDATE message SET state = '$WAITING', not_before = ?, tries = tries + ?, heard_ms = heard_ms * ? WHERE +place_id = ? AND state = '$TAKEN' AND at > ?", [num(not_before), flag(why == .Failed), flag(why != .NoQuota), num(place_id), num(now - 8 * 86400)])?
     close_taken(mut db, place_id)?
 }
 
 /// What still waits here when a turn ends waited for that turn, not for a free worker.
 pub fn mark_behind(mut db: bsqlite.Database, place_id: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
-    let _ = db.exec_params("UPDATE message SET behind = 1 WHERE place_id = ? AND state = '$WAITING' AND behind = 0", [num(place_id)])?
+    let _ = db.exec_params("UPDATE message SET behind = 1 WHERE +place_id = ? AND state = '$WAITING' AND behind = 0", [num(place_id)])?
 }
 
 /// The turn of a place answered these messages.
 pub fn close_taken(mut db: bsqlite.Database, place_id: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
-    let _ = db.exec_params("UPDATE message SET state = '$SEEN' WHERE place_id = ? AND state = '$TAKEN'", [num(place_id)])?
+    let _ = db.exec_params("UPDATE message SET state = '$SEEN' WHERE +place_id = ? AND state = '$TAKEN'", [num(place_id)])?
     mark_behind(mut db, place_id)?
 }
