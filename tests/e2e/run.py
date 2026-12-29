@@ -905,6 +905,23 @@ def real_world(bin, claude="/opt/servitor/claude/current"):
     os.environ.update(CLAUDE_CODE_OAUTH_TOKEN=open("/etc/servitor/claude_token").read().strip(), HOME="/tmp", DISABLE_AUTOUPDATER="1")
     return World(bin, claude, ("PATH", "CLAUDE_CODE_OAUTH_TOKEN", "HOME", "DISABLE_AUTOUPDATER"))
 
+@scenario
+async def base_abimee(w):  # An index without one of its rows is told to the owner, who can repair it; a damaged page stops the bot, touched or not.
+    await w.ask("dis x"); f = w.dir + "/db"; w.kill()
+    def schema(d, q, *a): d.execute("pragma writable_schema=on"); d.execute(q, a); d.execute(f"pragma schema_version={d.execute('pragma schema_version').fetchone()[0] + 1}"); d.execute("commit"); d.close()
+    d = sqlite3.connect(f, timeout=20, isolation_level=None); d.execute("begin immediate"); row = d.execute("select rowid, * from sqlite_master where name='message_place'").fetchone(); schema(d, "delete from sqlite_master where name='message_place'")
+    d = sqlite3.connect(f, timeout=20, isolation_level=None); d.execute("begin immediate"); d.execute("insert into message(place_id, person_id, author, body, state, at) values(1, 1, 'Ana', 'sans index', 'vu', 1)"); schema(d, "insert into sqlite_master(rowid, type, name, tbl_name, rootpage, sql) values(?,?,?,?,?,?)", *row)
+    w.up(); m = await w.until(lambda: [x for x in w.sent if "Un index de ma base" in x["content"]], "index signalé"); assert m[0]["channel_id"] == "dm1"
+    fix = subprocess.run(re.search(r"`sudo ([^`]*)`", m[0]["content"])[1], shell=True, capture_output=True, text=True); assert fix.returncode == 0, fix
+    assert (await w.ask("dis encore"))["content"] == "encore" and w.sql("pragma integrity_check") == [("ok",)]
+    # While a page is still in the journal, nobody reads it from the file.
+    w.kill(); d = sqlite3.connect(f); d.execute("pragma wal_checkpoint(truncate)"); d.close(); w.up(); await w.until(lambda: w.ws is not None, "retour")
+    root = w.sql("select rootpage from sqlite_master where name = 'skill'")[0][0]
+    with open(f, "r+b") as h: h.seek((root - 1) * 4096); h.write(b"\x05")
+    end = time.time() + 15
+    while w.gw.poll() is None: assert time.time() < end, "la passerelle continue sur une base abîmée"; await asyncio.sleep(.1)
+    assert "Corrupt" in open(w.dir + "/gateway.log", errors="replace").read()
+
 async def main():
     bad = 0; want = sys.argv[2:]
     for f in S:
