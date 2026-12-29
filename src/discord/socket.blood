@@ -18,6 +18,8 @@ priv struct Session {
     pub unread: Vec<str> = []
     /// How many times places were read since the session began.
     pub reads: i64 = 0
+    /// The places in `unread` come from before a restart, and none was read again yet.
+    pub kept: bool = false
     /// Without a connection since this date, 0 when connected.
     pub down: i64 = 0
 }
@@ -74,7 +76,14 @@ pub fn listen_discord(mut db: bsqlite.Database, c: Config, bot: Bot, bell: std.s
     // Stopped while it read what it missed: only a new session makes it read again. Three times at most, in case a message is the cause.
     // Edits, deletions and reactions that the old session still held are lost.
     let missed = std.num.parse_i64(servitor.store.get_meta(mut db, "ws_missed")?) ?? 0
-    if missed > 0 && missed < 3 { s = Session {} }
+    // Unless it holds events that still wait for Discord: they exist nowhere else, so it goes on, and the heartbeats read.
+    if missed > 0 && missed < 3 {
+        if s.open.is_empty() { s = Session {} } else {
+            s.unread = servitor.store.last_heard(mut db)?.map { p => p.0.clone() }
+            s.reads = 1
+            s.kept = true
+        }
+    }
     if missed >= 3 {
         log("discord: rattrapage abandonné après $missed essais")
         servitor.store.set_meta(mut db, "ws_missed", "")?
@@ -209,6 +218,8 @@ priv fn serve_socket(mut db: bsqlite.Database, c: Config, bot: Bot, bell: std.sy
                 if !beat(mut w, s) { return .Retry }
                 acked = false
                 next_beat = std.sys.Clock.now() + every
+                if s.kept && !s.unread.is_empty() { count_try(mut db)? }
+                s.kept = false
                 if !s.unread.is_empty() { catch_up(mut db, c, bot, lines.calls, mut w, mut s, every, mut next_beat)? }
                 continue
             }
@@ -248,7 +259,7 @@ priv fn serve_socket(mut db: bsqlite.Database, c: Config, bot: Bot, bell: std.sy
         let kind = jtext(v, "t")
         let d = match jat(v, "d") { .Some(x) => x.to_owned(), .None => std.json.Value.Null }
         if kind == "READY" {
-            servitor.store.set_meta(mut db, "ws_missed", "${(std.num.parse_i64(servitor.store.get_meta(mut db, "ws_missed")?) ?? 0) + 1}")?
+            count_try(mut db)?
             // The numbers start again: those of the old session mean nothing any more.
             s.last = 0
             s.open = []
@@ -279,6 +290,10 @@ priv fn serve_socket(mut db: bsqlite.Database, c: Config, bot: Bot, bell: std.sy
             if deferred { defer_answer(lines.calls, d) }
             held.push(Held { seq: s.seq, kind: kind.clone(), place: place.clone(), d, heard_ms: if live { wall_ms() } else { 0 }, deferred })
             if first { go_on(mut db, c, bot, bell, lines, mut s, mut held, place, .None)? }
+            // It still waits: written down, so that a restart knows this session holds something.
+            let waits = false
+            for h in held { if h.seq == s.seq { waits = true } }
+            if waits { finish(mut db, mut s, 0)? }
             // It waits, and Discord takes no first answer after three seconds.
             if kind == "INTERACTION_CREATE" { for h in mut held { if h.seq == s.seq && !h.deferred { h.deferred = true; defer_answer(lines.calls, h.d) } } }
         }
@@ -294,6 +309,11 @@ priv fn serve_socket(mut db: bsqlite.Database, c: Config, bot: Bot, bell: std.sy
             }
         }
     }
+}
+
+/// Counts a reading of what was missed, before it starts: one that stops the bot is not tried for ever.
+priv fn count_try(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    servitor.store.set_meta(mut db, "ws_missed", "${(std.num.parse_i64(servitor.store.get_meta(mut db, "ws_missed")?) ?? 0) + 1}")?
 }
 
 /// A command, a click or a reaction is newer than what is unread in its place: read after it, an old message could undo it.

@@ -1071,6 +1071,22 @@ async def coupure_pendant_une_question(w):
     await w.until(lambda: {"reste", "reste aussi"} <= set(said()) and stored(w, thread), "rien n'est perdu"); await asyncio.sleep(2); assert said() == ["fait", "reste", "reste aussi", "salut"], said()
 
 @scenario
+async def coupure_question_et_rattrapage(w):  # stopped with a place still unread and events that wait for Discord: neither is lost
+    log = lambda: open(w.dir + "/gateway.log").read(); missed = lambda: w.sql("select value from meta where key = 'ws_missed'"); texts = lambda: [x["content"] for x in w.sent]
+    await known(w, "2"); await w.say("avant", who="2", channel="c1", guild="g"); await w.until(lambda: w.sql("select 1 from message where body = 'avant'"), "avant"); w.kill(); w.set("delete from meta where key like 'ws_%'")
+    w.msg("raté", who="2", channel="c1", guild="g"); asked = []
+    w.refuse_reads = lambda p: (asked.append(p), web.Response(status=503))[1] if p == "/channels/c1/messages" else None; n = w.identified
+    w.up(); await w.until(lambda: "nouvel essai bientôt" in log() and missed() == [("1",)], "lieu non relu", 20)
+    w.wait = lambda p: 60 if lookup(p) else 0; await w.say("dis attendu", who="71")
+    await w.event("INTERACTION_CREATE", {"id": "i72", "token": "t72", "type": 2, "locale": "", "user": {"id": "72", "username": "72"}, "channel": {"id": "dm72", "type": 1}, "guild_id": "", "data": {"name": "etat", "options": []}})
+    await w.until(lambda: "t72" in w.defers, "commande en attente")
+    for i in range(3):  # each time the place is asked for again, and refused again: that is not a reading cut in the middle
+        w.kill(); asked.clear(); w.up(); await w.until(lambda: w.resumed == i + 1, "la session continue"); await w.until(lambda: asked and missed() == [("1",)], "lieu redemandé")
+    assert "attendu" not in texts() and not w.sql("select 1 from message where body = 'raté'"); w.kill(); w.wait = lambda p: 0; w.refuse_reads = None; w.up()
+    await w.until(lambda: "attendu" in texts() and [r for r in w.replies if "/t72" in r.get("late", "")], "ce qui attendait Discord"); await w.until(lambda: w.sql("select count(*) from message where body = 'raté'") == [(1,)], "le lieu relu", 60); await w.until(lambda: missed() == [("",)], "rattrapage fini")
+    assert w.identified == n + 1 and texts().count("attendu") == 1 and "rattrapage abandonné" not in log()
+
+@scenario
 async def discord_ne_dit_pas_qui_parle(w):
     # Une question sans réponse est posée de nouveau, même quand la connexion tombe entre-temps.
     await known(w, "2"); w.down = lookup; m = await w.say("dis enfin", who="71"); refused = await w.say("dis non", who="9")
