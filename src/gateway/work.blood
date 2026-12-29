@@ -257,6 +257,7 @@ priv fn run_granted(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servito
 
 /// Folds the older messages of a place into its summary. The last forty stay word for word.
 priv fn shorten(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.store.Turn, t: Ctx) needs { std.tasks.Tasks, http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
+    let times = servitor.store.times_wiped(mut db, t.place.id)?
     let (old, upto) = servitor.store.summary(mut db, t.place.id)?
     let all = servitor.store.oldest(mut db, t.place.id, upto, 400)?
     if all.len() <= 40 { servitor.store.end_turn(mut db, turn.id, "fini", "", wall())?; return }
@@ -273,7 +274,7 @@ priv fn shorten(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.st
     let _ = settle_brain(mut db, c, bot, told.outcome)?
     let done = false
     match told.outcome {
-        .Said(s) => { if s.is_empty() { () } else { servitor.store.set_summary(mut db, t.place.id, servitor.domain.clip(s, 6000), last)?; done = true } }
+        .Said(s) => { if s.is_empty() { () } else { servitor.store.keep_summary(mut db, t.place.id, servitor.domain.clip(s, 6000), last, times)?; done = true } }
         _ => {}
     }
     if !done { servitor.store.set_meta(mut db, "summary_after", "${wall() + 1800}")? }

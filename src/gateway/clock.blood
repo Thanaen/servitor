@@ -64,6 +64,10 @@ pub fn clock_loop(mut db: bsqlite.Database, c: Config, bot: Bot) needs { http.Cl
     let last_ping: i64 = 0
     let next_proof: u64 = 0
     let next_check: u64 = 0
+    let next_wipe: u64 = 0
+    let next_step: u64 = 0
+    let stuck: Vec<i64> = []
+    let wipe_faults: i64 = 0
     let last_sign: i64 = 0
     let last_commands = wall()
     let next_reports: i64 = 0
@@ -123,7 +127,36 @@ pub fn clock_loop(mut db: bsqlite.Database, c: Config, bot: Bot) needs { http.Cl
             servitor.store.tidy(mut db, now)?
             daily(mut db, c, bot, now)?
         }
-        std.sys.Clock.sleep(std.time.seconds(2))
+        // The wipes go on during the rest. Those who wait to write only look now and then whether the database is free, so
+        // the time between two steps is several times that of a step, and more when the disk is slow.
+        let end = std.sys.Clock.now() + 2_000_000_000
+        if std.sys.Clock.now() >= next_wipe { stuck = [] }
+        while std.sys.Clock.now() < end {
+            let start = std.sys.Clock.now()
+            if start >= next_step {
+                next_step = end
+                for w in servitor.store.wipes(mut db)? {
+                    if stuck.contains(w.place_id) { continue }
+                    match try servitor.store.wipe_step(mut db, w.place_id, wall()) {
+                        .Ok(_) => wipe_faults = 0,
+                        // What it erases stays hidden, so it does not stop the bot at each start, nor the other wipes.
+                        .Err(e) => {
+                            log("base de données : effacement remis à plus tard ($e)")
+                            stuck.push(w.place_id)
+                            next_wipe = std.sys.Clock.now() + 600_000_000_000
+                            wipe_faults += 1
+                            if wipe_faults == 2 { tell_owner(mut db, c, bot, pick(c.english, "⚠️ Je n'arrive pas à finir d'effacer un historique : je ne le lis plus, mais une partie reste dans ma base de données. Je réessaie toutes les dix minutes. Le détail est dans mon journal.", "⚠️ I cannot finish erasing a history: I no longer read it, but a part of it stays in my database. I try again every ten minutes. The details are in my log."))? }
+                        },
+                    }
+                    let took = std.sys.Clock.now() - start
+                    next_step = start + took + 100_000_000 + took * (if took > 100_000_000 { 20 } else { 3 })
+                    break
+                }
+            }
+            let now = std.sys.Clock.now()
+            let next = std.num.min(next_step, end)
+            if next > now { std.sys.Clock.sleep(std.time.millis(((next - now) / 1_000_000).to_i64() + 1)) }
+        }
     }
 }
 

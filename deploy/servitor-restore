@@ -25,12 +25,16 @@ $(add person)
 $(add place | sed "s/OR IGNORE/OR REPLACE/")
 $(add member)
 UPDATE message SET state=coalesce((SELECT o.state FROM old.message o WHERE o.id=message.id),'vu') WHERE state<>'vu';
+-- A wipe that still runs there has not listed its last messages yet. This base is a copy.
+INSERT INTO old.tombstone(kind, ref, at) SELECT 'message', m.discord_id, CAST(strftime('%s','now') AS INTEGER) FROM old.message m JOIN old.meta w ON w.key='effacer:'||m.place_id WHERE m.id<=CAST(w.value AS INTEGER) AND m.discord_id IS NOT NULL;
 DELETE FROM message WHERE discord_id IN (SELECT ref FROM old.tombstone WHERE kind='message');
 DELETE FROM message WHERE EXISTS (SELECT 1 FROM old.tombstone o WHERE o.kind='lieu' AND CAST(o.ref AS INTEGER)=message.place_id AND o.at>=message.at);
 -- Numbers are used again after an erasure, so the new messages come after it, and a memory is compared with its date.
-$(add message "WHERE id > (SELECT coalesce(max(id),0) FROM main.message)")
+-- What a wipe has not erased yet stays behind.
+$(add message "WHERE id > (SELECT coalesce(max(id),0) FROM main.message) AND NOT EXISTS (SELECT 1 FROM old.meta w WHERE w.key='effacer:'||place_id AND id<=CAST(w.value AS INTEGER))")
 DELETE FROM memory WHERE EXISTS (SELECT 1 FROM old.tombstone o WHERE o.kind='memory' AND CAST(o.ref AS INTEGER)=memory.id AND o.at>=memory.created);
 $(add tombstone)
+UPDATE tool_call SET args='', result='' WHERE EXISTS (SELECT 1 FROM turn t JOIN tombstone o ON o.kind='lieu' AND o.ref=CAST(t.place_id AS TEXT) WHERE t.id=tool_call.turn_id AND o.at>=tool_call.at);
 UPDATE outbox SET state=coalesce((SELECT o.state FROM old.outbox o WHERE o.nonce=outbox.nonce),'echec'), discord_id=coalesce((SELECT o.discord_id FROM old.outbox o WHERE o.nonce=outbox.nonce),discord_id) WHERE state='attente';
 DELETE FROM job WHERE NOT EXISTS (SELECT 1 FROM old.job o WHERE o.id=job.id AND o.created=job.created);
 UPDATE job SET next_at=(SELECT o.next_at FROM old.job o WHERE o.id=job.id), state=(SELECT o.state FROM old.job o WHERE o.id=job.id);
@@ -40,6 +44,7 @@ $(add approval)
 UPDATE approval SET state=coalesce((SELECT o.state FROM old.approval o WHERE o.id=approval.id AND o.created=approval.created),'expire') WHERE state IN ('attente','accorde','en_cours');
 DELETE FROM allowed WHERE NOT EXISTS (SELECT 1 FROM old.allowed o WHERE o.place_id=allowed.place_id AND o.what=allowed.what);
 INSERT OR REPLACE INTO meta(key, value) SELECT key, value FROM old.meta WHERE key <> 'schema';
+DELETE FROM meta WHERE key LIKE 'effacer:%';
 COMMIT;
 SQL
 fi
