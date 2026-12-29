@@ -182,8 +182,8 @@ pub fn note_first_try(mut db: bsqlite.Database, id: i64, tried_ms: i64) needs { 
     let _ = db.exec_params("UPDATE outbox SET tried_ms = ? WHERE id = ?", [num(tried_ms), num(id)])?
 }
 
-pub fn retry_outgoing(mut db: bsqlite.Database, id: i64, next_try: i64, tried_ms: i64 = 0) needs { std.sys.Fs } fails { bsqlite.Error } {
-    let _ = db.exec_params("UPDATE outbox SET tries = tries + 1, next_try = ?, tried_ms = ? WHERE id = ?", [num(next_try), num(tried_ms), num(id)])?
+pub fn retry_outgoing(mut db: bsqlite.Database, id: i64, next_try: i64, tried_ms: i64 = 0, counts: bool = true) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("UPDATE outbox SET tries = tries + ?, next_try = ?, tried_ms = ? WHERE id = ?", [flag(counts), num(next_try), num(tried_ms), num(id)])?
 }
 
 pub fn drop_outgoing(mut db: bsqlite.Database, id: i64) needs { std.sys.Fs } fails { bsqlite.Error } {

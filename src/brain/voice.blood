@@ -4,8 +4,9 @@ priv const HEARD: str = "[message vocal transcrit]"
 priv const MAX_AUDIO: i64 = 20_000_000
 
 /// The same message with its voice written down. The text is kept, so a recording is sent out once.
-/// Without the secret `openai_key`, a recording stays a plain attachment.
-pub fn written_voice(mut db: bsqlite.Database, c: Config, m: servitor.store.Message) -> servitor.store.Message needs { std.sys.Fs, http.Client } fails { bsqlite.Error } {
+/// Without the secret `openai_key`, a recording stays a plain attachment. « writes… » is shown as this starts, to who called
+/// the bot: the others may get no answer.
+pub fn written_voice(mut db: bsqlite.Database, c: Config, bot: Bot, channel: str, m: servitor.store.Message) -> servitor.store.Message needs { std.tasks.Tasks, std.sys.Fs, http.Client } fails { bsqlite.Error } {
     let out = m.clone()
     if m.body.contains(HEARD) { return out }
     let key = secret(c, "openai_key")
@@ -15,7 +16,13 @@ pub fn written_voice(mut db: bsqlite.Database, c: Config, m: servitor.store.Mess
     for f in jelems(jparse(m.files)) {
         if !jtext(f, "type").starts_with("audio/") { continue }
         if jint(f, "size") > MAX_AUDIO { missed = true; continue }
-        let got = try transcribe(c, key, jtext(f, "url"), jtext(f, "name"))
+        let called = servitor.store.is_called(mut db, m.place_id)?
+        let got = scope {
+            let notice = fork { if called { typing(c, bot.token, channel) } }
+            let text = try transcribe(c, key, jtext(f, "url"), jtext(f, "name"))
+            std.tasks.Task.join_ok(move notice)
+            text
+        }
         match got { .Ok(s) => said.push("\n$HEARD « $s »"), .Err(_) => { missed = true } }
     }
     if !said.is_empty() {

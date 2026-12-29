@@ -162,6 +162,8 @@ pub enum Sent {
     Done(str)
     /// Try again in this many seconds.
     Later(i64)
+    /// Discord failed or did not answer. Try again soon at first, then in this many seconds.
+    Failed(i64)
     /// The whole bot must be silent for this many seconds.
     Pause(i64)
     /// Discord will never accept it.
@@ -184,9 +186,10 @@ pub fn send(c: Config, token: str, channel: str, m: servitor.store.Outgoing, hid
         }
         if r.ok() { return .Done(jtext(r.json(), "id")) }
         if r.status == 429 { return if jbool(r.json(), "global") { .Pause(asked_wait(r)) } else { .Later(asked_wait(r)) } }
-        if r.status >= 500 || r.status == 401 { return .Later(30) }
+        if r.status >= 500 { return .Failed(30) }
+        if r.status == 401 { return .Later(30) }
         .Refused("${pick(c.english, "Discord a refusé", "Discord refused")} (${r.status}) : ${servitor.domain.clip(r.text(), 200)}")
-    } catch { _ => .Later(10) }
+    } catch { _ => .Failed(10) }
 }
 
 /// The seconds to wait before another try, at least one.

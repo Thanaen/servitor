@@ -114,6 +114,36 @@ test "several requests answered in a row wake the model once" {
     }
 }
 
+/// Whether the outcome of a request asked at `asked` waits, when `other`, asked at 5000, is still open.
+priv fn waits(asked: i64, other: Approval, again: bool = false) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_memory_rw()?
+    defer bsqlite.Database.close(move db)
+    prepare(mut db)?
+    let (id, _) = ask_approval(mut db, Approval { expires: asked + 86400, ..request(0, "mine") }, asked)?
+    let (left, _) = ask_approval(mut db, Approval { expires: 5000 + 86400, ..other.clone() }, 5000)?
+    if again { assert ask_approval(mut db, other, asked)? == (left, false) }
+    if other.state != "attente" { close_approval(mut db, left, other.state)? }
+    let now = std.num.max(asked, 5000) + 3600
+    assert decide_approval(mut db, id, 7, false, true, now, false)? == ""
+    close_approval(mut db, id, "fait")?
+    wake(mut db, request(id, "mine"), "r", now)?
+    take_work(mut db, Offer { now, ..offer("t") })? is .None
+}
+
+test "only a request asked at about the same time delays the outcome of another" {
+    provide { std.sys.Host } {
+        let other = request(0, "other")
+        // Asked together, and answered together an hour later.
+        assert waits(5000, other)? && waits(5060, other)? && waits(4900, other)?
+        // Left open since another moment, before or after.
+        assert !waits(9000, other)? && !waits(1000, other)?
+        // Unless it was asked again with the new one.
+        assert waits(9000, other, true)?
+        assert !waits(5000, Approval { state: "expire", ..other.clone() })? && !waits(5000, Approval { state: "remplace", ..other.clone() })?
+        assert !waits(5000, Approval { person_id: 8, ..other.clone() })? && !waits(5000, Approval { place_id: 2, ..other.clone() })?
+    }
+}
+
 test "reports are grouped and place skills hide shared ones" {
     provide { std.sys.Host } {
         let db = bsqlite.Database.open_memory_rw()?
