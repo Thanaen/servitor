@@ -1,6 +1,16 @@
 #!/bin/bash
 # Sauvegarde quotidienne, 14 jours gardés.
 . /opt/servitor/current/deploy/lib.sh
-install -d -m 700 $SAVES
+told=$OPT/sauvegarde-dite # Its date is the one of the last message about a failure.
+end() {
+  local r=$?; trap '' INT TERM HUP
+  if [ $r = 0 ]; then rm -f $told; return; fi
+  # The first failure, then once a week while it lasts. A message that could not be written is tried again the next night.
+  [ -z "$(find $told -mmin -$((6*1440 + 720)) 2>/dev/null)" ] || return
+  if en; then tell "I could not make my backup. The older ones are kept. To see why, on my machine: sudo journalctl -u servitor-backup -n 20. I will say it again in a week if it still fails."
+  else tell "Je n''ai pas pu faire ma sauvegarde. Les anciennes sont gardées. Pour voir pourquoi, sur ma machine : sudo journalctl -u servitor-backup -n 20. Je le redirai dans une semaine si ça échoue encore."; fi \
+    && touch $told || say "Le propriétaire n'a pas pu être prévenu."
+}
+trap end EXIT; trap 'exit 1' INT TERM HUP
 save "jour-$(date +%F)"
-find $SAVES -name 'jour-*.zst' -mtime +14 -delete; find $SAVES -name 'avant-*.zst' -mtime +60 -delete
+find $SAVES -maxdepth 1 -name 'jour-*.zst' -mtime +14 -delete; find $SAVES -maxdepth 1 -name 'avant-*.zst' -mtime +60 -delete
