@@ -47,6 +47,8 @@ pub struct Config {
     /// Lets a model accept ordinary actions. Only the risky ones are shown to a person.
     pub auto_consent: bool = false
     pub judge_model: str = "sonnet"
+    /// The owner agreed to the weekly technical report. Its own service sends it; the bot only tells the members.
+    pub telemetry: bool = false
     pub workers: u64 = 3
     pub quota_stop: i64 = 85
     pub mcp: Vec<McpServer> = []
@@ -93,6 +95,7 @@ pub fn read_config(text: str) -> (Config, Vec<str>) {
         else if k == "approvals" { c.auto_consent = v == "auto" }
         else if k == "judge_model" { c.judge_model = v }
         else if k == "github" { c.github = v }
+        else if k == "telemetry" { c.telemetry = v == "on"; if !(c.telemetry || v == "off" || v.is_empty()) { bad.push(line) } }
         else if k == "workers" { c.workers = std.num.clamp(std.num.parse_u64(v) ?? 3, 1, 16) }
         else if k == "quota_stop" { c.quota_stop = std.num.parse_i64(v) ?? 85 }
         else if k.starts_with("mcp.") {

@@ -67,4 +67,6 @@ trap 'rm -rf "$t"' EXIT
 rm -f $OPT/reportee
 # Said to nobody: only a fault is worth a message. « /etat » shows the version.
 ls -1dt $OPT/versions/*/ | tail -n +4 | while read -r d; do [ "$(readlink -f $OPT/current)/" = "$d" ] || rm -rf "$d"; done
+# Each version of Claude takes 300 MB. The one before this update stays, for a return.
+for d in $OPT/claude/*/; do case $(readlink -f "$d") in "$(readlink -f $OPT/claude/current)"|"$oldc") ;; *) rm -rf "$d" ;; esac; done
 say "Mis à jour : $now -> $v"

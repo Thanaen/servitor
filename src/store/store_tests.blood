@@ -24,7 +24,8 @@ test "a database of version 5 keeps everything and gains the measures" {
         let _ = db.exec("INSERT INTO outbox(place_id, body, nonce, state, at) VALUES(1, 'réponse', 'n1', 'attente', 10)")?
         prepare(mut db)?
         prepare(mut db)?
-        assert get_meta(mut db, "schema")? == "6"
+        assert get_meta(mut db, "schema")? == "$SCHEMA_VERSION"
+        assert db.query("SELECT 1 FROM sqlite_master WHERE name IN ('turn_live', 'turn_started', 'message_own')")?.len() == 3
         assert waiting(mut db, 1)?[0].body == "un café"
         assert (next_outgoing(mut db, 20)? ?? Outgoing { place_id: 0, body: "", nonce: "" }).body == "réponse"
         assert cache_share(mut db, 0)? == Option.Some(88i64)
