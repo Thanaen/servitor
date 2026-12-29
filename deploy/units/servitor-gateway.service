@@ -8,6 +8,9 @@ ExecStart=/opt/servitor/current/servitor gateway
 User=servitor
 Group=servitor-tools
 UMask=0077
+# glibc raises these limits by itself after a large buffer, then keeps the memory of images. Fixed, buffers of 1 MB
+# and more go back to the system as soon as they are freed.
+Environment=MALLOC_MMAP_THRESHOLD_=1048576 MALLOC_TRIM_THRESHOLD_=1048576
 LoadCredential=secrets:/etc/servitor/secrets
 StateDirectory=servitor
 StateDirectoryMode=0700

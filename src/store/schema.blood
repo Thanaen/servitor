@@ -2,7 +2,7 @@ namespace servitor.store
 
 
 /// Later versions only add things, so an older program still works after a failed update.
-pub const SCHEMA_VERSION: i64 = 5
+pub const SCHEMA_VERSION: i64 = 8
 
 priv fn schema_v1() -> Vec<str> {
     [
@@ -66,9 +66,43 @@ priv fn schema_v5() -> Vec<str> {
     ]
 }
 
+/// Where the time of an answer goes. The dates `*_ms` are in milliseconds, 0 when they were not measured. They are
+/// written with what is written anyway, so measuring costs no wait for the disk.
+priv fn schema_v6() -> Vec<str> {
+    [
+        "ALTER TABLE message ADD COLUMN heard_ms INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE message ADD COLUMN behind INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE turn ADD COLUMN version TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE turn ADD COLUMN fault TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE turn ADD COLUMN tries INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE turn ADD COLUMN behind INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE turn ADD COLUMN tokens_cached INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE turn ADD COLUMN heard_ms INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE turn ADD COLUMN taken_ms INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE turn ADD COLUMN ready_ms INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE turn ADD COLUMN said_ms INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE turn ADD COLUMN sent_ms INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE turn ADD COLUMN landed_ms INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE outbox ADD COLUMN turn_id INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE outbox ADD COLUMN tried_ms INTEGER NOT NULL DEFAULT 0",
+    ]
+}
+
+/// What each worker reads at each look for work.
+priv fn schema_v7() -> Vec<str> {
+    [
+        "CREATE INDEX turn_live ON turn(state) WHERE state IN ('actif', 'stop')",
+        "CREATE INDEX turn_started ON turn(started)",
+        "CREATE INDEX message_own ON message(place_id) WHERE person_id = 0",
+    ]
+}
+
+/// What was said or done lately is found by its date: numbers follow the dates only as long as the clock never steps back.
+priv fn schema_v8() -> Vec<str> { ["CREATE INDEX message_at ON message(place_id, at)", "CREATE INDEX tool_call_at ON tool_call(at)"] }
+
 /// Opens the database, creating or upgrading it.
-pub fn open(path: str) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.Error } {
-    let db = bsqlite.Database.open_rw(path)?
+pub fn open(path: str) -> bsqlite.Database needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    let db = connect(path, false)?
     errdefer bsqlite.Database.close(move db)
     prepare(mut db)?
     db
@@ -76,11 +110,29 @@ pub fn open(path: str) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.
 
 /// One more connection to a database that `open` prepared. Preparing takes the whole file for a moment, and
 /// connections that try it together refuse each other, so only the start of the service does it.
-pub fn join(path: str) -> bsqlite.Database needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+///
+/// Only `open` and `prove` walk the whole file: doing it again after each write of another thread costs more than the
+/// work itself. So this connection takes the indexes as right, and does not look for damage.
+pub fn join(path: str) -> bsqlite.Database needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } { connect(path, true)? }
+
+/// Fails when the structure of the file was damaged since `open`. It does not compare the indexes with their tables:
+/// `index_fault` does.
+pub fn prove(path: str) needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } { bsqlite.Database.close(connect(path, false)?) }
+
+/// The first index that does not match its table, or `""`. It does not look at the full-text ones. Ten times longer than
+/// `prove`; other connections write meanwhile.
+pub fn index_fault(mut db: bsqlite.Database) -> str needs { std.sys.Fs } fails { bsqlite.Error } {
+    let r = db.query("PRAGMA integrity_check")?
+    for i in 0..r.rows.len() { if text_at(r, i, 0).starts_with("corruption") { fail bsqlite.Error.Corrupt } }
+    let first = text_at(r, 0, 0)
+    if first == "ok" { "" } else { first }
+}
+
+priv fn connect(path: str, trusted: bool) -> bsqlite.Database needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
     // The wait for a lock is a setting of an open connection, so opening itself never waits.
     let tries: u64 = 0
     loop {
-        let got = try bsqlite.Database.open_rw(path)
+        let got = if trusted { try bsqlite.Database.open_rw_trusted(path) } else { try bsqlite.Database.open_rw(path) }
         match move got {
             .Ok(d) => { let db = d; db.set_busy_timeout(std.time.seconds(20)); return move db }
             .Err(e) => if tries >= 400 || !(e is .Busy) { fail e },
@@ -126,6 +178,24 @@ pub fn prepare(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Er
     if get_meta(mut db, "schema")? == "4" {
         db.transaction_immediate { mut d =>
             for sql in schema_v5() { let _ = d.exec(sql)? }
+            set_meta(mut d, "schema", "5")?
+        }?
+    }
+    if get_meta(mut db, "schema")? == "5" {
+        db.transaction_immediate { mut d =>
+            for sql in schema_v6() { let _ = d.exec(sql)? }
+            set_meta(mut d, "schema", "6")?
+        }?
+    }
+    if get_meta(mut db, "schema")? == "6" {
+        db.transaction_immediate { mut d =>
+            for sql in schema_v7() { let _ = d.exec(sql)? }
+            set_meta(mut d, "schema", "7")?
+        }?
+    }
+    if get_meta(mut db, "schema")? == "7" {
+        db.transaction_immediate { mut d =>
+            for sql in schema_v8() { let _ = d.exec(sql)? }
             set_meta(mut d, "schema", "$SCHEMA_VERSION")?
         }?
     }
