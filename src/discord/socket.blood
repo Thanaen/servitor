@@ -48,7 +48,7 @@ pub fn listen_discord(mut db: bsqlite.Database, c: Config, bot: Bot) needs { std
     if cut && servitor.store.get_meta(mut db, "ws_cut")? == tried { s.skip = std.num.parse_i64(tried) ?? 0 }
     servitor.store.set_meta(mut db, "ws_cut", if cut { tried } else { "" })?
     s.down = wall()
-    let pause: u64 = 1
+    let pause: u64 = 0
     while true {
         let began = wall()
         let end = one_connection(mut db, c, bot, mut s)?
@@ -64,11 +64,15 @@ pub fn listen_discord(mut db: bsqlite.Database, c: Config, bot: Bot) needs { std
             .Fresh => { s = Session { down: s.down } }
             .Retry => {}
         }
+        pause = next_pause(pause, wall() - began)
         log("discord: connexion terminée ($end), nouvelle tentative dans $pause s")
         std.sys.Clock.sleep(std.time.seconds(pause.to_i64()))
-        pause = if wall() - began > 120 { 1 } else { std.num.min(pause * 2, 60) }
     }
 }
+
+/// Seconds to wait before connecting again, from the wait before this connection (0 at first) and how long it lasted.
+/// Discord blocks a bot that insists, so the wait doubles until both together pass two minutes.
+priv fn next_pause(last: u64, lasted: i64) -> u64 { if lasted + last.to_i64() > 120 { 1 } else { std.num.clamp(last * 2, 1, 60) } }
 
 priv fn hello_frame(bot: Bot, s: Session) -> str {
     if !s.id.is_empty() {

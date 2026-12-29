@@ -37,8 +37,11 @@ pub fn learn_channel(mut db: bsqlite.Database, ch: std.json.Value, guild: str, m
 }
 
 pub fn learn_guild(mut db: bsqlite.Database, g: std.json.Value, me: str) needs { std.sys.Fs } fails { bsqlite.Error } {
-    for ch in jitems(g, "channels") { let _ = learn_channel(mut db, ch, jtext(g, "id"), me)? }
-    for ch in jitems(g, "threads") { let _ = learn_channel(mut db, ch, jtext(g, "id"), me)? }
+    // One commit for the whole server: Discord describes it at each start, and the bot hears nobody meanwhile.
+    db.transaction_immediate { mut d =>
+        for ch in jitems(g, "channels") { let _ = learn_channel(mut d, ch, jtext(g, "id"), me)? }
+        for ch in jitems(g, "threads") { let _ = learn_channel(mut d, ch, jtext(g, "id"), me)? }
+    }?
 }
 
 /// `<@123>` becomes `@Léa`, and the mention of the bot becomes its name.

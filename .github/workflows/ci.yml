@@ -15,8 +15,11 @@ jobs:
       - run: blood test
       - run: tools/pack.sh
       - run: python3 tests/e2e/run.py dist/servitor
+      - run: python3 tests/telemetrie.py dist/servitor
       - name: Scripts et réglages des proxys
         run: |
-          shellcheck -S warning -x -e SC1090,SC1091,SC2034 deploy/*.sh deploy/servitor-{secret,doctor,backup,restore,images,update} tools/*.sh
+          shellcheck -S warning -x -e SC1090,SC1091,SC2034 deploy/*.sh deploy/servitor-{secret,doctor,backup,restore,images,update,telemetry} tools/*.sh tests/sauvegarde.sh
           haproxy -c -f deploy/haproxy.cfg
           python3 -m py_compile deploy/servitor-import
+      - name: Sauvegarde
+        run: sudo tests/sauvegarde.sh

@@ -5,9 +5,6 @@
 cd /
 URL=; REPO=; [ ! -f $ETC/update.conf ] || . $ETC/update.conf
 [ -n "$URL$REPO" ] || { say "Pas de source de mise à jour : rien à faire."; exit 0; }
-owner=$(sed -nE 's/^owner *= *([0-9]+).*/\1/p' $ETC/servitor.conf)
-en() { grep -qE '^lang *= *en *$' $ETC/servitor.conf; }
-tell() { sqlite3 -cmd '.timeout 20000' "$DB" "INSERT INTO outbox(place_id, body, nonce, state, at) SELECT CAST(value AS INTEGER), '$1', 'maj-$(date +%s)', 'attente', strftime('%s','now') FROM meta WHERE key = 'dm:$owner'"; }
 later() { # later <reason in French> <in English>. Two nights in a row are no longer a coincidence.
   local n=$(( $(cat $OPT/reportee 2>/dev/null || echo 0) + 1 )); echo $n > $OPT/reportee
   if [ $n = 2 ]; then
@@ -67,4 +64,6 @@ trap 'rm -rf "$t"' EXIT
 rm -f $OPT/reportee
 # Said to nobody: only a fault is worth a message. « /etat » shows the version.
 ls -1dt $OPT/versions/*/ | tail -n +4 | while read -r d; do [ "$(readlink -f $OPT/current)/" = "$d" ] || rm -rf "$d"; done
+# Each version of Claude takes 300 MB. The one before this update stays, for a return.
+for d in $OPT/claude/*/; do case $(readlink -f "$d") in "$(readlink -f $OPT/claude/current)"|"$oldc") ;; *) rm -rf "$d" ;; esac; done
 say "Mis à jour : $now -> $v"
