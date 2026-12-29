@@ -1,23 +1,44 @@
 namespace servitor.app
 
-/// An answer of an MCP server comes as JSON, or as one event of a stream.
-priv fn rpc_answer(r: Reply) -> std.json.Value {
+/// An answer of an MCP server comes as JSON, or as one event of a stream, after other messages.
+priv fn rpc_answer(r: Reply, id: i64) -> std.json.Value {
     if !r.kind.contains("event-stream") { return r.json() }
     let last: std.json.Value = .Null
     for line in std.text.lines(r.text()) {
         if line.starts_with("data:") {
             let v = jparse(std.text.trim(servitor.domain.cut(line, 5, line.len())))
+            if answers(v, id) { return v }
             if jhas(v, "result") || jhas(v, "error") { last = v }
         }
     }
     last
 }
 
+priv fn answers(v: std.json.Value, id: i64) -> bool { jint(v, "id") == id && (jhas(v, "result") || jhas(v, "error")) }
+
+/// Whether a stream already gave the answer to `id`. Reads the lines that are whole, from `seen` on.
+priv fn has_answer(body: Vec<u8>, mut seen: u64, id: i64) -> bool {
+    loop {
+        let end = std.bytes.find_byte(body, seen, body.len(), '\n')
+        if end >= body.len() { return false }
+        let line = std.text.from_utf8_lossy(body[seen..end])
+        seen = end + 1
+        if line.starts_with("data:") && answers(jparse(std.text.trim(servitor.domain.cut(line, 5, line.len()))), id) { return true }
+    }
+}
+
+/// One request to a server, done as soon as its answer is there: some servers leave their stream open.
+priv fn ask_server(c: Config, s: McpServer, head: Vec<(str, str)>, q: std.json.Value, max: u64, secs: u64) -> Reply needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { WebFail } {
+    let seen: u64 = 0
+    call_until(c, .Post, s.url, head, std.bytes.of_str(q.encode()), max, secs, is_local(s), 0, |kind, body| kind.contains("event-stream") && has_answer(body, mut seen, jint(q, "id")))?
+}
+
+priv fn is_local(s: McpServer) -> bool { s.url.starts_with("http://127.0.0.1:") }
+
 /// One exchange with an external MCP server. The key never leaves the gateway.
 /// `within` limits the whole exchange, in seconds. At 0, each request has its own limit.
-priv fn rpc(c: Config, s: McpServer, method: str, params: std.json.Value, within: u64 = 0) -> std.json.Value needs { http.Client, std.sys.Fs, std.sys.Clock } fails { WebFail } {
+priv fn rpc(c: Config, s: McpServer, method: str, params: std.json.Value, within: u64 = 0) -> std.json.Value needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock } fails { WebFail } {
     let began = std.sys.Clock.now()
-    let local = s.url.starts_with("http://127.0.0.1:")
     let head: Vec<(str, str)> = [("content-type", "application/json"), ("accept", "application/json, text/event-stream"), ("user-agent", "servitor")]
     if s.secret != "-" {
         // `x-api-key:concerts` sends the secret `concerts` in that header; `concerts` alone is a bearer token.
@@ -28,15 +49,15 @@ priv fn rpc(c: Config, s: McpServer, method: str, params: std.json.Value, within
         if colon == 0 { head.push(("authorization", "Bearer $key")) } else { head.push((servitor.domain.cut(s.secret, 0, colon), key)) }
     }
     let hello = jobj([("jsonrpc", js("2.0")), ("id", jn(1)), ("method", js("initialize")), ("params", jobj([("protocolVersion", js("2025-06-18")), ("capabilities", jobj([])), ("clientInfo", jobj([("name", js("servitor")), ("version", js(VERSION))]))]))])
-    let r = call(c, .Post, s.url, head, std.bytes.of_str(hello.encode()), 2_000_000, time_left(s, began, within, 30)?, local)?
+    let r = ask_server(c, s, head, hello, 2_000_000, time_left(s, began, within, 30)?)?
     if !r.ok() { fail WebFail { why: "${s.name} répond ${r.status}" } }
     if !r.session.is_empty() { head.push(("mcp-session-id", r.session.clone())) }
-    head.push(("mcp-protocol-version", if jhas(rpc_answer(r), "result.protocolVersion") { jtext(rpc_answer(r), "result.protocolVersion") } else { "2025-06-18" }))
-    let _ = call(c, .Post, s.url, head, std.bytes.of_str(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#), 100_000, time_left(s, began, within, 30)?, local)?
+    head.push(("mcp-protocol-version", if jhas(rpc_answer(r, 1), "result.protocolVersion") { jtext(rpc_answer(r, 1), "result.protocolVersion") } else { "2025-06-18" }))
+    let _ = call(c, .Post, s.url, head, std.bytes.of_str(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#), 100_000, time_left(s, began, within, 30)?, is_local(s))?
     let ask_ = jobj([("jsonrpc", js("2.0")), ("id", jn(2)), ("method", js(method)), ("params", params.clone())])
-    let got = call(c, .Post, s.url, head, std.bytes.of_str(ask_.encode()), 8_000_000, time_left(s, began, within, 120)?, local)?
+    let got = ask_server(c, s, head, ask_, 8_000_000, time_left(s, began, within, 120)?)?
     if !got.ok() { fail WebFail { why: "${s.name} répond ${got.status}" } }
-    let v = rpc_answer(got)
+    let v = rpc_answer(got, 2)
     if jhas(v, "error") { fail WebFail { why: "${s.name} : ${servitor.domain.clip(jtext(v, "error.message"), 300)}" } }
     match jat(v, "result") { .Some(x) => x.to_owned(), .None => fail WebFail { why: "${s.name} n'a rien répondu d'utile" } }
 }
@@ -62,7 +83,7 @@ priv const RETRY_SECS: i64 = 180
 /// Asks the servers for the lists that are due, all at once. A turn asks for those older than one hour. `again` asks the
 /// servers that failed instead, and gives them longer: a slow one gets its list there.
 /// A failure is kept apart from the list: a turn that saw the server fail must not erase the list another one just got.
-pub fn refresh_external(mut db: bsqlite.Database, c: Config, again: bool) needs { std.tasks.Tasks, http.Client, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bsqlite.Error } {
+pub fn refresh_external(mut db: bsqlite.Database, c: Config, again: bool) needs { std.tasks.Tasks, http.Client, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bsqlite.Error } {
     let within = if again { 25 } else { LIST_SECS }
     let due: Vec<McpServer> = []
     for s in c.mcp {
@@ -89,7 +110,7 @@ pub fn refresh_external(mut db: bsqlite.Database, c: Config, again: bool) needs 
 }
 
 /// Asks the servers that failed again, away from the turns.
-pub fn retry_external(mut db: bsqlite.Database, c: Config) needs { std.tasks.Tasks, http.Client, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bsqlite.Error } {
+pub fn retry_external(mut db: bsqlite.Database, c: Config) needs { std.tasks.Tasks, http.Client, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bsqlite.Error } {
     while true {
         refresh_external(mut db, c, true)?
         std.sys.Clock.sleep(std.time.seconds(5))
@@ -113,7 +134,7 @@ pub fn external_tools(mut db: bsqlite.Database, c: Config) -> Vec<std.json.Value
 }
 
 /// Calls an external tool. The owner opens each server once per place.
-priv fn external(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str, args: std.json.Value) -> Out needs { http.Client, std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+priv fn external(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str, args: std.json.Value) -> Out needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
     let cut_at = std.text.find(name, "__") ?? 0
     let server = servitor.domain.cut(name, 0, cut_at)
     let tool_name = servitor.domain.cut(name, cut_at + 2, name.len())

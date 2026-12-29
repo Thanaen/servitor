@@ -9,6 +9,8 @@ pub struct Reply {
     pub retry_after: i64
     /// `mcp-session-id`, for external MCP servers.
     pub session: str = ""
+    /// The body stops before its end: the server was too slow to give the rest.
+    pub cut: bool = false
     pub body: Vec<u8>
 }
 
@@ -39,23 +41,48 @@ priv fn host_and_path(url: str) -> (str, str) {
 /// One HTTPS request through the local HAProxy, which alone opens and verifies TLS. Never follows redirects.
 /// `local` talks to a service of this machine instead: only for an address of the configuration, never for one the model gave.
 pub fn call(c: Config, method: http.Method, url: str, headers: Vec<(str, str)>, body: Vec<u8>, max: u64 = 8_000_000, secs: u64 = 60, local: bool = false) -> Reply needs { http.Client } fails { WebFail } {
-    let (host, path) = host_and_path(url)
     try {
-        let r = http.ClientRequest.new(method, "http://${if local { host.clone() } else { c.proxy.clone() }}$path").with_header("x-upstream", if local { "local" } else { host.clone() })?
-        for h in headers { r = http.ClientRequest.with_header(move r, h.0, h.1)? }
-        if !body.is_empty() { r = http.ClientRequest.with_bytes_body(move r, body.clone()) }
-        r = r.with_max_response_bytes(max).with_timeout(http.ClientTimeout { headers_ms: secs * 1000, total_ms: secs * 1000, idle_ms: secs * 1000 })
-        let got = http.Client.execute(r)?
-        Reply {
-            status: got.status,
-            kind: match got.header("content-type") { .Some(s) => s.clone(), .None => "" },
-            location: match got.header("location") { .Some(s) => s.clone(), .None => "" },
-            retry_after: std.num.parse_i64(match got.header("retry-after") { .Some(s) => s.clone(), .None => "0" }) ?? 0,
-            session: match got.header("mcp-session-id") { .Some(s) => s.clone(), .None => "" },
-            body: got.body,
-        }
-    } catch {
-        http.ClientError.Response { status, .. } => fail WebFail { why: "réponse illisible ($status)" }
-        _ => fail WebFail { why: "$host ne répond pas" }
-    }
+        let got = http.Client.execute(request(c, method, url, headers, body, max, secs, secs, local)?)?
+        let r = reply_of(got.status, got.headers)
+        r.body = got.body
+        r
+    } catch { http.ClientError.Response { status, .. } => fail WebFail { why: "réponse illisible ($status)" }, _ => fail no_answer(url) }
 }
+
+/// Like `call`, but reads the body as it comes, and closes the connection as soon as `enough(kind, body)`.
+/// With `quiet`, a body that sends nothing for that many seconds, or lasts longer than that, is given as it is, marked `cut`.
+pub fn call_until(c: Config, method: http.Method, url: str, headers: Vec<(str, str)>, body: Vec<u8>, max: u64, secs: u64, local: bool, quiet: u64, enough: |str, Vec<u8>| -> bool) -> Reply needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { WebFail } {
+    try {
+        let r = request(c, method, url, headers, body, max, secs, if quiet > 0 { quiet } else { secs }, local)?
+        // Always an address of this machine, in clear: the proxy, or a local service.
+        provide { http.LiteralLookup, http.TlsNone } {
+            let s = http.HttpStream.open(r, http.StreamConfig { allow_http: true, allow_private_ips: true, max_body_bytes: .Some(max) })?
+            defer http.HttpStream.close(move s)
+            let got = reply_of(http.HttpStream.status(s), http.HttpStream.headers(s))
+            let began = std.sys.Clock.now()
+            while !got.cut {
+                match http.HttpStream.next_chunk(mut s) catch { http.ClientError.Request { kind: .Timeout { .. }, .. } if quiet > 0 => { got.cut = true; .None }, _ => ? } {
+                    .Some(x) => got.body.push_bytes(x),
+                    .None => break,
+                }
+                if enough(got.kind, got.body) { break }
+                got.cut = quiet > 0 && !http.HttpStream.is_done(s) && std.sys.Clock.now() - began >= quiet * 1_000_000_000
+            }
+            got
+        }
+    } catch { http.ClientError.Response { status, .. } => fail WebFail { why: "réponse illisible ($status)" }, _ => fail no_answer(url) }
+}
+
+priv fn request(c: Config, method: http.Method, url: str, headers: Vec<(str, str)>, body: Vec<u8>, max: u64, secs: u64, idle: u64, local: bool) -> http.ClientRequest fails { http.InvalidHeader } {
+    let (host, path) = host_and_path(url)
+    let r = http.ClientRequest.new(method, "http://${if local { host.clone() } else { c.proxy.clone() }}$path").with_header("x-upstream", if local { "local" } else { host.clone() })?
+    for h in headers { r = http.ClientRequest.with_header(move r, h.0, h.1)? }
+    if !body.is_empty() { r = http.ClientRequest.with_bytes_body(move r, body.clone()) }
+    r.with_max_response_bytes(max).with_timeout(http.ClientTimeout { headers_ms: secs * 1000, total_ms: secs * 1000, idle_ms: idle * 1000 })
+}
+
+priv fn reply_of(status: u16, headers: http.ClientHeaders) -> Reply {
+    Reply { status, kind: headers.get("content-type") ?? "", location: headers.get("location") ?? "", retry_after: std.num.parse_i64(headers.get("retry-after") ?? "0") ?? 0, session: headers.get("mcp-session-id") ?? "", body: [] }
+}
+
+priv fn no_answer(url: str) -> WebFail { WebFail { why: "${host_and_path(url).0} ne répond pas" } }

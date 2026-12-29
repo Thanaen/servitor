@@ -1,0 +1,23 @@
+namespace servitor.app
+
+test "a stream is read up to the answer to our request" {
+    let before = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n\n: ping\ndata: {\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n\ndata: {\"id\":1,\"result\":{}}\n\n"
+    let answer = "data: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"n\":7}}\r\n"
+    let whole = std.bytes.of_str("$before$answer")
+    // However the pieces fall, nothing is an answer before its line is whole.
+    let seen: u64 = 0
+    for i in 0..whole.len() { assert !has_answer(std.bytes.of_str("$before$answer"[0..i]), mut seen, 2) }
+    assert has_answer(whole, mut seen, 2)
+    let again: u64 = 0
+    assert has_answer(std.bytes.of_str("data: {\"id\":2,\"error\":{\"message\":\"non\"}}\n"), mut again, 2)
+    let r = Reply { status: 200, kind: "text/event-stream", location: "", retry_after: 0, body: std.bytes.of_str("$before${answer}data: {\"id\":3,\"result\":{\"n\":8}}\n") }
+    assert jint(rpc_answer(r, 2), "result.n") == 7
+}
+
+test "a stream that ended is read even without an exact id or a last line end" {
+    for last in ["data: {\"id\":\"b\",\"result\":{\"n\":7}}\n\n", "data:{\"id\":2,\"result\":{\"n\":7}}"] {
+        let seen: u64 = 0
+        assert !has_answer(std.bytes.of_str(last), mut seen, 2)
+        assert jint(rpc_answer(Reply { status: 200, kind: "text/event-stream", location: "", retry_after: 0, body: std.bytes.of_str(last) }, 2), "result.n") == 7
+    }
+}

@@ -5,6 +5,17 @@ import asyncio, base64, json, os, re, shutil, signal, sqlite3, subprocess, sys, 
 from aiohttp import web, WSMsgType
 HERE = os.path.dirname(os.path.abspath(__file__)); ME = "900"
 
+def endless(*parts, closed, last=60):
+    """A body given in pieces, with pauses in seconds, which then stays open. `closed` counts the ends the client chose."""
+    async def flow():
+        try:
+            for p in parts:
+                if isinstance(p, bytes): yield p
+                else: await asyncio.sleep(p)
+            await asyncio.sleep(last)
+        except (asyncio.CancelledError, GeneratorExit): closed.append(1); raise
+    return flow()
+
 def hidden(order): return "cache " + base64.b64encode(order.encode()).decode()
 
 class World:
@@ -522,6 +533,50 @@ async def service_muet(w):
     await w.until(lambda: len(w.sql("select 1 from meta where key like 'mcp:%'")) == 3, "listes", 25); assert await tools() == ["concerts", "films", "livres"]
     w.kill(); w.hush = {}; w.set("delete from meta where key = 'mcp:films'"); w.set("update meta set value = strftime('%s','now') where key = 'mcp_failed:films'"); await up(); assert await tools() == ["concerts", "films", "livres"]  # a start asks at once
     w.hush = {"concerts.test": 60}; w.set("update meta set value = json_set(value, '$.at', 0) where key = 'mcp:concerts'"); assert await tools() == ["concerts", "films", "livres"]  # its last tools stay
+
+@scenario
+async def service_qui_ne_ferme_pas(w):  # a service that leaves every stream open is still heard, for its list as for its answers
+    plain = w.mcp; closed = []; reply = {}
+    line = lambda d: b"event: message\r\ndata: " + json.dumps({"jsonrpc": "2.0", **d}).encode() + b"\r\n\r\n"
+    def mcp(q, body):
+        r = plain(q, body); d = json.loads(body)
+        if "id" not in d: return r
+        text = r.text if d["method"] == "initialize" else r.text.split("data: ")[1]; answer = line(reply if d["method"] == "tools/call" and reply else json.loads(text) | {"id": d["id"]})
+        # Before the answer: a notification, a request of the server under the same number, and the answer itself in three pieces.
+        before = b"id: 1\ndata:\n\n" + line({"method": "notifications/progress", "params": {}}) + line({"id": d["id"], "method": "ping"})
+        return web.Response(body=endless(before, 0.1, answer[:30], 0.1, answer[30:60], 0.1, answer[60:], closed=closed), content_type="text/event-stream", headers={"mcp-session-id": "abc"})
+    w.mcp = mcp; t = time.time()
+    assert "mcp__servitor__concerts__lister" in (await w.ask("outils"))["content"]; w.set("insert into allowed select id, 'service:concerts', 1, 1 from place")
+    assert "Concert le 3" in (await w.ask("outil concerts__lister {}"))["content"]
+    reply.update(id=2, error={"code": -1, "message": "salle fermée"}); assert "salle fermée" in (await w.ask("outil concerts__lister {}"))["content"]
+    assert time.time() - t < 10, time.time() - t; await w.until(lambda: len(closed) == 6, "connexions fermées", 5)
+
+@scenario
+async def page_sans_fin(w):  # a page that never ends gives what it sent; a slow one that ends, or a file, is still whole
+    closed = []; page = lambda *parts: lambda: web.Response(body=endless(*parts, closed=closed), content_type="text/html"); done = lambda *parts: lambda: web.Response(body=endless(*parts, closed=[], last=0), content_type="text/html")
+    async def late(): await asyncio.sleep(12); return web.Response(text="<p>texte tardif</p>", content_type="text/html")
+    async def writes(): await asyncio.sleep(18); return done(b"<html><head>", 17, b"</head><p>texte enfin</p>")()
+    async def away(): await asyncio.sleep(14); k = len([h for h in w.hits if h[0] == "loin.test"]); return web.Response(status=302, headers={"location": f"https://loin.test/{k}"})
+    w.pages |= {"muette.test/": page(b"<p>texte utile</p>"), "goutte.test/": page(b"<p>texte utile</p>", *[1, b"<!-- . -->"] * 40), "vide.test/": done(b"<html><head>", 12, b"</head><p>texte venu ensuite</p>"),
+        "tard.test/": late, "ecrit.test/": writes, "lente.test/": done(b"<p>premier</p>", 6, b"<p>dernier</p>"), "pause.test/": done(b"<p>premier</p>", 13, b"<p>dernier</p>"), "fichier.test/": done(b"debut", 13, b"fin"), "loin.test/": away, **{f"loin.test/{k}": away for k in range(9)}}
+    async def read(who, url, order=None):
+        n = len(w.sent); await w.say(f'https://{url} ;; ' + (order or 'outil lire_page {"url":"https://%s"}' % url), who=who); m = (await w.until(lambda: [x for x in w.sent[n:] if x["channel_id"] == "dm" + who], url, 90))[0]["content"]; return m, w.sql(f"select ms from tool_call where args like '%{url}%' order by id desc")[0][0] / 1000
+    r = dict(zip("abcdefghi", await asyncio.gather(read("1", "muette.test/"), read("2", "goutte.test/"), read("3", "vide.test/"), read("4", "tard.test/"), read("5", "lente.test/"), read("6", "pause.test/"), read("7", "fichier.test/", 'outil telecharger {"url":"https://fichier.test/","chemin":"f"}'), read("8", "loin.test/"), read("10", "ecrit.test/"))))
+    for k in "ab": assert "texte utile" in r[k][0] and "elle est coupée" in r[k][0] and 9 < r[k][1] < 14, r[k]
+    for k, words in (("c", "texte venu ensuite"), ("d", "texte tardif"), ("e", "dernier"), ("i", "texte enfin")): assert words in r[k][0] and "coupée" not in r[k][0], r[k]
+    assert "premier" in r["f"][0] and "dernier" not in r["f"][0] and (more := re.search(r"debut=(\d+)", r["f"][0])), r["f"]
+    said, _ = await read("6", "pause.test/", 'outil lire_page {"url":"https://pause.test/","debut":%s}' % more[1]); assert "dernier" in said and "coupée" not in said, said
+    assert (8 == os.path.getsize(next(os.path.join(d, "f") for d, _, fs in os.walk(w.dir + "/files") if "f" in fs))), r["g"]
+    assert "Échec" in r["h"][0] and 55 < r["h"][1] < 65, r["h"]; assert len(closed) == 2, closed
+
+@scenario
+async def reponses_trop_grosses(w):  # what is read as it comes keeps the size limits, the addresses refused, and the bound on a page made to be slow to read
+    closed = []; big = b"<p>" + b"mot " * 250_000 + b"</p>"; ends = lambda *parts: lambda: web.Response(body=endless(*parts, closed=[], last=0), content_type="text/html"); stays = lambda *parts: lambda: web.Response(body=endless(*parts, closed=closed), content_type="text/html")
+    w.pages |= {"grosse.test/": ends(*[big] * 7), "sansfin.test/": stays(*[big] * 7), "titres.test/": ends(*[b"<title>" * 140_000] * 5), "prive.test/": lambda: web.Response(status=302, headers={"location": "https://10.0.0.1/"}), "nom.test/": lambda: web.Response(status=302, headers={"location": "https://localhost/"})}
+    async def read(url): n = len(w.sent); t = time.time(); r = (await w.ask(f'https://{url}/ ;; outil lire_page {{"url":"https://{url}/"}}'))["content"]; return r, time.time() - t
+    for url in ("grosse.test", "sansfin.test"): r, secs = await read(url); assert "Échec" in r and "mot mot" not in r and secs < 8, (url, secs, r[:300])
+    await w.until(lambda: closed, "connexion fermée", 5); r, secs = await read("titres.test"); assert secs < 8, (secs, r[:300])
+    for url in ("prive.test", "nom.test"): r, _ = await read(url); assert "Échec" in r and not [h for h in w.hits if h[0] in ("10.0.0.1", "localhost")], r[:300]
 
 @scenario
 async def lectures_ensemble(w):
