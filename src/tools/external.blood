@@ -104,7 +104,9 @@ pub fn external_tools(mut db: bsqlite.Database, c: Config) -> Vec<std.json.Value
         let list = jitems(jparse(servitor.store.get_meta(mut db, "mcp:${s.name}")?), "tools")
         for x in list {
             if !permits(s, jtext(x, "name")) { continue }
-            out.push(jobj([("name", js("${s.name}__${jtext(x, "name")}")), ("description", js(jtext(x, "description"))), ("inputSchema", match jat(x, "inputSchema") { .Some(i) => i.to_owned(), .None => jparse(r#"{"type":"object"}"#) })]))
+            let spec: Vec<(str, std.json.Value)> = [("name", js("${s.name}__${jtext(x, "name")}")), ("description", js(jtext(x, "description"))), ("inputSchema", match jat(x, "inputSchema") { .Some(i) => i.to_owned(), .None => jparse(r#"{"type":"object"}"#) })]
+            if declared_read(x) { spec.push(read_mark()) }
+            out.push(jobj(spec))
         }
     }
     out

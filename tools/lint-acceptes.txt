@@ -6,6 +6,8 @@
 1 empty_catch_swallow servitor.app.gateway
 1 empty_catch_swallow servitor.app.secret
 1 empty_catch_swallow servitor.store.twenty starts, ten connections each
+1 remove_front_in_loop servitor.app.read_together
+1 remove_front_in_loop servitor.app.serve_one
 1 silent_catch servitor.agenda.civil_secs
 5 silent_catch servitor.agenda.dates and rhythms follow the local clock across a change of hour
 1 silent_catch servitor.agenda.zone_or_utc
@@ -14,7 +16,10 @@
 1 silent_catch servitor.app.hands_main
 1 silent_catch servitor.app.hear
 1 silent_catch servitor.app.react
+1 silent_catch servitor.app.read_apart
+3 silent_catch servitor.app.read_together
 1 silent_catch servitor.app.register_commands
+1 silent_catch servitor.app.ring_then_ask
 1 silent_catch servitor.app.run
 1 silent_catch servitor.app.send
 3 silent_catch servitor.app.serve_one

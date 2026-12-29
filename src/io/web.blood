@@ -21,6 +21,9 @@ pub fn Reply.json(r: Reply) -> std.json.Value { std.json.Value.parse_bytes(r.bod
 
 pub fn Reply.text(r: Reply) -> str { std.text.from_utf8_lossy(r.body) }
 
+/// The text of a large body. It is not copied, unless it is not valid UTF-8.
+pub fn Reply.into_text(move r: Reply) -> str { std.bytes.Bytes.into_str_lossy(std.bytes.Bytes.from_vec(move r.body)) }
+
 /// Splits `https://host/rest` into the host and `/rest`.
 priv fn host_and_path(url: str) -> (str, str) {
     let bare = if url.starts_with("https://") { servitor.domain.cut(url, 8, url.len()) } else if url.starts_with("http://") { servitor.domain.cut(url, 7, url.len()) } else { url.clone() }
@@ -49,7 +52,7 @@ pub fn call(c: Config, method: http.Method, url: str, headers: Vec<(str, str)>, 
             location: match got.header("location") { .Some(s) => s.clone(), .None => "" },
             retry_after: std.num.parse_i64(match got.header("retry-after") { .Some(s) => s.clone(), .None => "0" }) ?? 0,
             session: match got.header("mcp-session-id") { .Some(s) => s.clone(), .None => "" },
-            body: got.body.clone(),
+            body: got.body,
         }
     } catch {
         http.ClientError.Response { status, .. } => fail WebFail { why: "réponse illisible ($status)" }
