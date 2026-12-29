@@ -36,7 +36,8 @@ mcp.concerts = https://concerts.test/mcp x-api-key:concerts lister
             cmd = [s.bin, part] if part == "brain" else [sys.executable, HERE + "/hands.py", s.dir + "/files"]
             s.procs.append(subprocess.Popen(["systemd-socket-activate", "--accept", "--inetd", *(x for k in s.keep for x in ("-E", k)), "-l", f"{s.dir}/{part}.sock", *cmd], env=env, stderr=open(f"{s.dir}/{part}.log", "ab"), start_new_session=True))
         s.up()
-        await s.until(lambda: s.ws is not None, "connexion")
+        # The channels come after the connection. A bot stopped in between would never learn them: resuming does not replay them here.
+        await s.until(lambda: s.ws is not None and s.sql("select 1 from place where discord_id = 'c2'"), "connexion")
     def up(s): s.gw = subprocess.Popen([s.bin, "gateway"], env=s.env, stderr=open(s.dir + "/gateway.log", "ab"), start_new_session=True)
     def kill(s): s.gw.send_signal(signal.SIGKILL); s.gw.wait(); s.ws = None
     async def stop(s):
