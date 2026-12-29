@@ -85,7 +85,7 @@ priv fn note_quota(mut db: bsqlite.Database, info: std.json.Value) needs { std.s
 priv fn note_search(mut db: bsqlite.Database, turn: i64, place_id: i64, line: std.json.Value) needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
     for b in jitems(line, "message.content") {
         let t = jtext(b, "content")
-        if t.starts_with("Web search results") { servitor.store.log_call(mut db, turn, "WebSearch", "", true, "", wall(), 0)?; for u in servitor.domain.find_urls(t) { servitor.store.see_url(mut db, place_id, u.key, wall())? } }
+        if t.starts_with("Web search results") { servitor.store.log_call(mut db, turn, "WebSearch", "", true, "", wall(), 0)?; servitor.store.see_urls(mut db, place_id, servitor.domain.find_urls(t), wall())? }
     }
 }
 
