@@ -48,10 +48,10 @@ Il faut lire `Signature and comment signature verified`, puis `OK`. Le bloc s'ar
 
 ```sh
 read -r version _ < derniere
-mkdir -p servitor && tar --zstd -xf "servitor-$version-x86_64.tar.zst" -C servitor && sudo servitor/deploy/install.sh
+mkdir -p servitor && tar --zstd -xf "servitor-$version-x86_64.tar.zst" -C servitor && sudo servitor/deploy/install.sh < /dev/null
 ```
 
-Dans le même dossier. Compte quelques minutes, le temps de construire les images des conteneurs. La commande peut être relancée sans risque.
+Dans le même dossier. Compte quelques minutes, le temps de construire les images des conteneurs. La commande peut être relancée sans risque. Garde `< /dev/null` : la seule question de l'installation est pour la personne, à l'étape 8.
 
 ## 4. Créer le bot sur Discord
 
@@ -96,3 +96,25 @@ echo 'REPO=Thanaen/servitor' | sudo tee /etc/servitor/update.conf
 ```
 
 Chaque nuit, la machine vérifie la signature, sauvegarde, met à jour, teste, et revient en arrière si la nouvelle version ne marche pas.
+
+## 8. Rapport technique, si la personne le veut
+
+Montre-lui le texte ci-dessous en entier, demande-lui de choisir, et attends sa réponse. Ne réponds pas à sa place, et ne déduis pas son accord d'une demande comme « installe tout ».
+
+> **Aider à améliorer servitor ?**
+>
+> Une fois par semaine, cette machine peut envoyer un rapport technique au projet : la version du bot, la taille de sa base en trois classes et des mesures de performance arrondies (temps de réponse, part du cache, taux d'échec, taille des requêtes, mémoire, processeur, coupures). Il ne contient ni message, ni nom, ni identifiant.
+>
+> Vercel, qui le reçoit, voit ton adresse IP pendant l'envoi. Elle n'est ni dans le rapport, ni transmise à PostHog, qui garde le rapport.
+>
+> C'est facultatif et tu peux changer d'avis. Détails, dont la durée de conservation : https://servitor.thanaen.dev/telemetrie
+>
+> Envoyer ce rapport ?
+
+Si elle dit oui clairement :
+
+```sh
+sudo servitor-telemetry on
+```
+
+Sinon, ne fais rien : rien ne part.
