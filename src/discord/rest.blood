@@ -95,6 +95,19 @@ pub fn react(c: Config, token: str, channel: str, message: str, emoji: str, on: 
     try { ask(c, token, if on { .Put } else { .Delete }, "/channels/$channel/messages/$message/reactions/$enc/@me")?.ok() } catch { _ => false }
 }
 
+/// Shows everybody the command somebody typed. Returns the message Discord made of it, empty when it failed.
+pub fn show_command(c: Config, d: std.json.Value, body: str) -> str from {} needs { http.Client } {
+    let data = jobj([("content", js(servitor.domain.clip(body, 1900))), ("flags", jn(4)), ("allowed_mentions", jparse(r#"{"parse":[]}"#))])
+    jtext(try_ask(c, "", .Post, "/interactions/${jtext(d, "id")}/${jtext(d, "token")}/callback?with_response=true", jobj([("type", jn(4)), ("data", data)]).encode()), "resource.message.id")
+}
+
+/// Offers values for the option somebody is typing: each with the text shown for it. Discord takes 25 at most.
+pub fn offer(c: Config, d: std.json.Value, xs: Vec<(str, str)>) needs { http.Client } {
+    let all: Vec<std.json.Value> = []
+    for x in xs { if all.len() < 25 { all.push(jobj([("name", js(servitor.domain.clip(x.1, 100))), ("value", js(x.0))])) } }
+    let _ = try_ask(c, "", .Post, "/interactions/${jtext(d, "id")}/${jtext(d, "token")}/callback", jobj([("type", jn(8)), ("data", jobj([("choices", jlist(all))]))]).encode())
+}
+
 /// Answers a click or a command. Kind 4 posts a message, 7 replaces the one holding the button.
 pub fn respond(c: Config, d: std.json.Value, kind: i64, body: str, private_: bool) needs { http.Client } {
     let data = jobj([("content", js(servitor.domain.clip(body, 1900))), ("flags", jn(if private_ { 64 } else { 4 })), ("components", jlist([])), ("allowed_mentions", jparse(r#"{"parse":[]}"#))])

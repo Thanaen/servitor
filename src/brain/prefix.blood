@@ -1,0 +1,71 @@
+namespace servitor.app
+
+/// The part of a request that Claude can read again from its cache: the same bytes, from the first one, as the turn before.
+/// Tools and system prompt come first, then the blocks made here, then one mark. What changes at every turn comes after.
+///
+/// `claude` sets three of the four marks a request may carry, so there is one left. A longer mark after a shorter one is
+/// refused: this one goes only with `HOUR`, which makes `claude` set the same.
+priv const MARK: str = r#"{"type":"ephemeral","ttl":"1h"}"#
+
+/// A conversation comes back within the hour.
+priv const HOUR: str = "hour"
+/// An automation only reads itself again, from one tool call to the next.
+priv const TURN: str = "turn"
+/// A single question is never read again, and writing it in the cache costs more than sending it.
+priv const NEVER: str = "never"
+
+/// Messages in one block. A mark finds the text of an earlier turn only up to twenty blocks back: ninety-five messages can
+/// then pass between two turns.
+priv const PER_BLOCK: u64 = 5
+
+/// The summary normally shortens the history first, past ninety messages. When it cannot run, the history grows to this, then
+/// loses its older half at once. Losing one message per turn would move every byte.
+priv const MOST_LINES: u64 = 130
+priv const MOST_BYTES: u64 = 60_000
+
+/// How long the cache should keep a question. `stable` is the number of its blocks that will come back.
+priv fn cache_life(stable: u64, tools: bool) -> str { if stable > 0 { HOUR } else if tools { TURN } else { NEVER } }
+
+/// The setting of `claude` for that word, empty for a word this version does not know. The brain never runs what it receives.
+priv fn cache_setting(life: str) -> str {
+    if life == HOUR { "ENABLE_PROMPT_CACHING_1H=1" } else if life == TURN { "FORCE_PROMPT_CACHING_5M=1" } else if life == NEVER { "DISABLE_PROMPT_CACHING=1" } else { "" }
+}
+
+/// The first line to keep. As long as `lines` begins with the same line, the answer moves only when the history is full.
+priv fn first_kept(lines: Vec<str>) -> u64 {
+    let start: u64 = 0
+    let bytes: u64 = 0
+    for i in 0..lines.len() {
+        bytes += lines[i].len()
+        if i + 1 - start <= MOST_LINES && bytes <= MOST_BYTES { continue }
+        while start < i && (i + 1 - start > MOST_LINES / 2 || bytes > MOST_BYTES / 2) { bytes -= lines[start].len(); start += 1 }
+    }
+    start
+}
+
+/// The end of lines that stand after the mark, within the same limits.
+priv fn recent_lines(lines: Vec<str>) -> str {
+    let out: str = ""
+    for i in first_kept(lines)..lines.len() { out.push(lines[i]) }
+    out
+}
+
+/// The blocks that stay from one turn to the next, `head` first, and the lines too recent to fill a block.
+priv fn stable_blocks(head: str, lines: Vec<str>) -> (Vec<std.json.Value>, str) {
+    let out: Vec<std.json.Value> = [text_block(head)]
+    let block: str = ""
+    let held: u64 = 0
+    for i in first_kept(lines)..lines.len() {
+        block.push(lines[i])
+        held += 1
+        if held == PER_BLOCK { out.push(text_block(block)); block = ""; held = 0 }
+    }
+    (out, block)
+}
+
+/// The content with the mark on the last of its `stable` first blocks, which are texts.
+priv fn marked(content: Vec<std.json.Value>, stable: u64) -> Vec<std.json.Value> {
+    let out = content.clone()
+    if stable > 0 { out[stable - 1] = jobj([("type", js("text")), ("text", js(jtext(content[stable - 1], "text"))), ("cache_control", jparse(MARK))]) }
+    out
+}

@@ -1,0 +1,70 @@
+namespace servitor.app
+
+priv fn talk_of(n: u64, size: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..n { out.push("$i ${std.text.repeat("x", size)}\n") }
+    out
+}
+
+/// Whether the cache written for `before` is found again by the request `now`.
+priv fn found_again(before: Vec<std.json.Value>, now: Vec<std.json.Value>) -> bool {
+    if now.len() < before.len() || now.len() - before.len() >= 20 { return false }
+    for i in 0..before.len() { if jtext(before[i], "text") != jtext(now[i], "text") { return false } }
+    true
+}
+
+/// How many turns lose the cache when a talk grows to 400 messages, one at a time.
+priv fn losses(size: u64) -> u64 {
+    let lost: u64 = 0
+    let before = stable_blocks("tete\n", talk_of(0, size)).0
+    for n in 1..401 {
+        let now = stable_blocks("tete\n", talk_of(n, size)).0
+        if !found_again(before, now) { lost += 1 }
+        before = now
+    }
+    lost
+}
+
+test "a talk that grows keeps the bytes already in the cache" {
+    // Short messages: cut at 131, 197, 263, 329 and 395. Long ones fill the bytes first, then every 34.
+    assert losses(20) == 5 && losses(900) == 10
+}
+
+test "a mark finds the turn before after ninety-five messages" {
+    let first = stable_blocks("tete\n", talk_of(0, 10)).0
+    assert found_again(first, stable_blocks("tete\n", talk_of(95, 10)).0)
+    assert !found_again(first, stable_blocks("tete\n", talk_of(100, 10)).0)
+}
+
+test "no line is lost between the blocks and the rest" {
+    for n in [0u64, 1, 4, 5, 6, 23] {
+        let lines = talk_of(n, 10)
+        let (blocks, rest) = stable_blocks("<h>\n", lines)
+        let whole: str = ""
+        for b in blocks { assert !jtext(b, "text").is_empty(); whole.push(jtext(b, "text")) }
+        assert "$whole$rest" == "<h>\n${std.text.join(lines, "")}"
+    }
+}
+
+test "only the last stable block has the mark" {
+    let all: Vec<std.json.Value> = [text_block("a"), text_block("b"), text_block("c")]
+    let m = marked(all, 2)
+    assert !jhas(m[0], "cache_control") && jtext(m[1], "cache_control.ttl") == "1h" && jtext(m[1], "text") == "b" && !jhas(m[2], "cache_control")
+    for b in marked(all, 0) { assert !jhas(b, "cache_control") }
+}
+
+test "each kind of turn has its cache, and nothing else reaches the command line" {
+    assert cache_setting(cache_life(3, true)) == "ENABLE_PROMPT_CACHING_1H=1"
+    assert cache_setting(cache_life(0, true)) == "FORCE_PROMPT_CACHING_5M=1"
+    assert cache_setting(cache_life(0, false)) == "DISABLE_PROMPT_CACHING=1"
+    for x in ["", "-Sreboot", "ANTHROPIC_BASE_URL=http://x"] { assert cache_setting(x).is_empty() }
+}
+
+priv fn line_with(blocks: Vec<std.json.Value>) -> std.json.Value { jobj([("message", jobj([("content", jlist(blocks))]))]) }
+
+test "messages that Claude took together count one by one" {
+    let one = "$ADDED Si"
+    assert added_in(line_with([text_block("<historique>")])) == 0
+    // An image, and somebody who quotes the sentence, do not count.
+    assert added_in(line_with([text_block(one), jobj([("type", js("image"))]), text_block(one), text_block("a $ADDED")])) == 2
+}
