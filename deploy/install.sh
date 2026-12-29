@@ -38,11 +38,13 @@ printf 'd /run/servitor-egress 0755 root root -\nd /run/servitor-egress/paquets 
 systemd-tmpfiles --create /etc/tmpfiles.d/servitor.conf
 
 link_units
-for s in secret doctor backup restore update import; do ln -sfn $OPT/current/deploy/servitor-$s /usr/local/sbin/servitor-$s; done
+for s in secret doctor backup restore update import telemetry; do ln -sfn $OPT/current/deploy/servitor-$s /usr/local/sbin/servitor-$s; done
 systemctl reset-failed "servitor-*" 2>/dev/null || true
 systemctl enable -q --now servitor-front servitor-egress servitor-egress-paquets.socket servitor-egress-web.socket servitor-brain.socket servitor-hands.socket servitor-domains.path servitor-backup.timer servitor-update.timer servitor-images.timer
 systemctl restart servitor-front servitor-egress
 hands podman image exists localhost/servitor-nav:latest || { say "Construction des images, quelques minutes…"; $OPT/current/deploy/servitor-images; }
 systemctl enable -q servitor-gateway
-if [ -s $ETC/secrets/discord_token ] && grep -qE '^owner *= *[0-9]+' $ETC/servitor.conf; then systemctl restart servitor-gateway; say "Installé. Vérifie avec : sudo servitor-doctor"
+ready=; if [ -s $ETC/secrets/discord_token ] && grep -qE '^owner *= *[0-9]+' $ETC/servitor.conf; then ready=1; systemctl restart servitor-gateway; fi
+$OPT/current/deploy/servitor-telemetry ask
+if [ -n "$ready" ]; then say "Installé. Vérifie avec : sudo servitor-doctor"
 else say "Installé. Il reste à remplir $ETC/servitor.conf, puis : sudo servitor-secret discord_token ; sudo servitor-secret claude_token ; sudo systemctl start servitor-gateway"; fi
