@@ -15,13 +15,23 @@ doctor() { # doctor [court] : the doctor sees exactly what the gateway sees.
     -p LoadCredential=secrets:$ETC/secrets -p ProtectSystem=strict -p ReadWritePaths=/var/lib/servitor -p NoNewPrivileges=yes \
     "$OPT/current/servitor" doctor "$@"
 }
-save() { # save <name> : a consistent copy, even while the gateway writes.
-  [ -f "$DB" ] || return 0
-  install -d -m 700 "$SAVES"
-  sqlite3 "$DB" ".timeout 20000" ".backup '$SAVES/$1.tmp'"
-  [ "$(sqlite3 "$SAVES/$1.tmp" 'PRAGMA integrity_check')" = ok ] || die "La copie est abîmée : $SAVES/$1.tmp"
-  zstd -q -f --rm "$SAVES/$1.tmp" -o "$SAVES/$1.db.zst"; chmod 600 "$SAVES/$1.db.zst"
+en() { grep -qE '^lang *= *en *$' $ETC/servitor.conf; }
+tell() { # tell <text for SQL> : a private message to the owner. Fails when it could not be written, or when the owner never wrote to the bot.
+  local owner; owner=$(sed -nE 's/^owner *= *([0-9]+).*/\1/p' $ETC/servitor.conf)
+  [ "$(sqlite3 -cmd '.timeout 20000' "$DB" "INSERT INTO outbox(place_id, body, nonce, state, at) SELECT CAST(value AS INTEGER), '$1', 'maj-$(date +%s)', 'attente', strftime('%s','now') FROM meta WHERE key = 'dm:$owner'; SELECT changes()")" = 1 ]
 }
+save() ( # save <name> : a consistent copy, even while the gateway writes. A subshell, so its trap leaves the one of the caller alone.
+  # Callers may use it in a condition, where « set -e » does nothing: each step says its own failure.
+  [ -f "$DB" ] || exit 0
+  install -d -m 700 "$SAVES" && exec 9> "$SAVES/.lock" || die "Impossible d'écrire dans $SAVES."
+  flock -n 9 || { say "Une autre sauvegarde est en cours : j'attends sa fin."; flock -w 3600 9; } || die "Une autre sauvegarde est en cours depuis une heure."
+  clean() { rm -f "$SAVES"/*.tmp "$SAVES"/*.tmp-*; } # With the lock, whatever is left comes from a copy that was cut.
+  trap clean EXIT; clean
+  # The open read holds one version of the base. Without it, the copy starts again at each write of the gateway and may never end.
+  sqlite3 "$DB" ".timeout 20000" "BEGIN; SELECT count(*) FROM meta;" ".backup '$SAVES/$1.tmp'" >/dev/null || die "La copie de la base a échoué."
+  [ "$(sqlite3 "$SAVES/$1.tmp" 'PRAGMA integrity_check')" = ok ] || die "La copie est abîmée."
+  zstd -q -f "$SAVES/$1.tmp" -o "$SAVES/$1.zst.tmp" && chmod 600 "$SAVES/$1.zst.tmp" && mv "$SAVES/$1.zst.tmp" "$SAVES/$1.db.zst" || die "La compression de la copie a échoué."
+)
 idle() { # Waits up to 30 minutes for a moment without work.
   local n=0
   while [ "$(sqlite3 -cmd '.timeout 20000' "$DB" "SELECT count(*) FROM turn WHERE state = 'actif'")" != 0 ]; do n=$((n+1)); [ $n -lt 180 ] || return 1; sleep 10; done
