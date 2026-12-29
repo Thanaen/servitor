@@ -73,7 +73,7 @@ pub fn listen_discord(mut db: bsqlite.Database, c: Config, bot: Bot, bell: std.s
     // An event that waits for Discord was not tried again yet: it keeps its first cut, and a restart is not a second one.
     if cut && s.skip == 0 { servitor.store.set_meta(mut db, "ws_try", "")? }
     servitor.store.set_meta(mut db, "ws_cut", if cut { tried } else if (std.num.parse_i64(before) ?? 0) > s.seq { before } else { "" })?
-    // Stopped while it read what it missed: only a new session makes it read again. Three times at most, in case a message is the cause.
+    // Stopped while it read what it missed: a new session makes it read again at once. Three times at most, in case a message is the cause.
     // Edits, deletions and reactions that the old session still held are lost.
     let missed = std.num.parse_i64(servitor.store.get_meta(mut db, "ws_missed")?) ?? 0
     // Unless it holds events that still wait for Discord: they exist nowhere else, so it goes on, and the heartbeats read.
@@ -162,7 +162,8 @@ priv fn go_on(mut db: bsqlite.Database, c: Config, bot: Bot, bell: std.sync.Chan
                 .Ok(h) => {
                     servitor.store.set_meta(mut db, "ws_try", "${h.seq}")?
                     let work = on_event(mut db, c, bot, lines.calls, h, welcome)?
-                    if h.kind == "INTERACTION_CREATE" || h.kind == "MESSAGE_REACTION_ADD" && jtext(h.d, "user_id") != bot.id { leave_unread(mut db, mut s, h.place)? }
+                    // Not a command still being typed (4), nor a reaction that was not noted: one on the message of somebody else.
+                    if h.kind == "INTERACTION_CREATE" && jint(h.d, "type") != 4 || h.kind == "MESSAGE_REACTION_ADD" && !(servitor.store.message_by_discord(mut db, reaction_key(h.d))? is .None) { leave_unread(mut db, mut s, h.place)? }
                     finish(mut db, mut s, h.seq)?
                     if work { ring(bell) }
                 }

@@ -352,10 +352,12 @@ async def rattrapage_apres_un_ordre(w):  # what is unread in a place is left alo
     for ch in ("c1", "c2", "c3", "c4"): r = await w.ask(f"<@{ME}> dis avant", who="2", channel=ch, guild="g"); old = r["id"] if ch == "c3" else old if ch == "c4" else ""
     w.kill(); w.set("delete from meta where key like 'ws_%'")
     for ch in ("c1", "c2", "c3"): w.msg(ask, who="2", channel=ch, guild="g")
-    w.msg(f"<@{ME}> dis relu", who="2", channel="c4", guild="g"); w.refuse_reads = lambda p: web.Response(status=503) if p.endswith("/messages") else None
+    late = w.msg(f"<@{ME}> dis relu", who="2", channel="c4", guild="g"); w.refuse_reads = lambda p: web.Response(status=503) if p.endswith("/messages") else None
     w.up(); await w.until(lambda: "nouvel essai bientôt" in log(), "lieux refusés", 20); await w.command("chut", channel="c1", heures=24); until = muted(); assert until > time.time() + 80000, until
     await w.say("j'écris d'abord", who="2", channel="c2", guild="g"); await w.event("MESSAGE_REACTION_ADD", {"user_id": "2", "channel_id": "c3", "message_id": old, "guild_id": "g", "emoji": {"name": "👍"}})
-    await w.until(lambda: w.sql("select 1 from message where body like '[réagit%'"), "réaction vue"); w.refuse_reads = None
+    await w.event("MESSAGE_REACTION_ADD", {"user_id": "3", "channel_id": "c4", "message_id": late["id"], "guild_id": "g", "emoji": {"name": "👍"}})  # on the message of a person: it changes nothing, nor does a command being typed
+    await w.event("INTERACTION_CREATE", {"id": "i4", "token": "t4", "type": 4, "user": {"id": "3", "username": "3"}, "channel": {"id": "c4", "type": 0}, "guild_id": "g", "data": {"name": "savoir-faire", "options": [{"name": "nom", "value": "v"}]}})
+    await w.until(lambda: w.sql("select 1 from message where body like '[réagit%'"), "réaction vue"); await w.ask("dis vu"); assert "c4 ne sera pas relu" not in log(); w.refuse_reads = None
     await w.until(lambda: [x for x in w.sent if x["content"] == "relu"], "le lieu laissé tranquille est relu"); await w.until(lambda: w.sql("select value from meta where key = 'ws_missed'") == [("",)], "relecture finie"); await asyncio.sleep(1)
     assert muted() == until and not [x for x in w.sent if x["content"] == "trop tard"] and w.sql("select count(*) from message where body like '%trop tard%'") == [(0,)], (muted(), until, w.sent[-3:])
 

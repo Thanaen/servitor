@@ -72,6 +72,10 @@ test "a pause holds every sender, and nothing is lost or counted as a try" {
             assert next_outgoing(mut db, 105, part, 4)? is .None
             assert (next_outgoing(mut db, 106, part, 4)? ?? Outgoing { place_id: 9, body: "", nonce: "", tries: 9 }).tries == 0
         }
+        // Another sender was refused at the same time, for less long.
+        pause_outgoing(mut db, 100, 2)?
+        assert next_outgoing(mut db, 105, 0, 4)? is .None
+        assert !(next_outgoing(mut db, 106, 0, 4)? is .None)
         // Written by a clock that was ahead.
         pause_outgoing(mut db, 100_000, 5)?
         assert !(next_outgoing(mut db, 100, 0, 4)? is .None)
