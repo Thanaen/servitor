@@ -12,7 +12,7 @@ class World:
     def __init__(s, bin, claude=HERE, keep=("PATH",)):
         s.bin = os.path.abspath(bin); s.claude = claude; s.keep = keep
         s.dir = tempfile.mkdtemp(prefix="servitor-e2e-"); s.ws = None; s.seq = 0; s.sent = []; s.hits = []; s.commands = None
-        s.next_id = 1000; s.history = {}; s.fail = []; s.identified = 0; s.resumed = 0; s.replies = []; s.procs = []; s.gw = None; s.nonces = {}; s.beats = True; s.pages = {}; s.refused = None; s.forum = []; s.patched = []; s.repo_private = True; s.closed = []; s.locked = set(); s.open = True; s.slow = {}; s.replay = []; s.reports = []; s.mute = None
+        s.next_id = 1000; s.history = {}; s.fail = []; s.identified = 0; s.resumed = 0; s.replies = []; s.procs = []; s.gw = None; s.nonces = {}; s.beats = True; s.pages = {}; s.refused = None; s.forum = []; s.patched = []; s.repo_private = True; s.closed = []; s.locked = set(); s.open = True; s.stuck = None; s.slow = {}; s.replay = []; s.reports = []; s.mute = None
     async def start(s):
         app = web.Application(client_max_size=50_000_000); app.router.add_route("*", "/{p:.*}", s.http)
         s.runner = web.AppRunner(app); await s.runner.setup(); site = web.TCPSite(s.runner, "127.0.0.1", 0); await site.start()
@@ -92,6 +92,7 @@ mcp.concerts = https://concerts.test/mcp x-api-key:concerts lister
             after = q.query.get("after", "0"); msgs = [x for x in s.history.get(m[1], []) if int(x["id"]) > int(after or 0)]
             return web.json_response(list(reversed(msgs)))
         if m and q.method == "POST":
+            if m[1] == s.stuck: await asyncio.sleep(5); return web.json_response({"retry_after": 1}, status=429)
             await asyncio.sleep(s.slow.get(m[1], 0))
             if s.fail: return s.fail.pop(0)()
             files = None
@@ -251,6 +252,13 @@ async def discord_en_panne(w):
     w.fail = [lambda: web.Response(status=502), lambda: web.json_response({"retry_after": 1.2}, status=429)]
     await w.say("dis malgré tout"); await w.until(lambda: [x for x in w.sent if x["content"] == "malgré tout"], "envoi après pannes", 60)
     await w.ws.close(); await w.until(lambda: w.resumed == 1, "reprise de session")
+
+@scenario
+async def salon_bloque(w):  # un salon qui ne répond pas ne retient pas les autres
+    db = sqlite3.connect(w.dir + "/db", timeout=10); db.executemany("insert into place(id, kind, discord_id) values(?, 'channel', ?)", [(i, f"b{i}") for i in range(100, 109)])
+    db.executemany("insert into outbox(place_id, body, nonce, state, at) values(?, ?, ?, 'attente', 1)", [(i, f"pour {i}", f"b{i}") for i in range(100, 109)]); w.stuck = "b100"; db.commit(); db.close()
+    await w.until(lambda: len([x for x in w.sent if x["content"].startswith("pour")]) == 8, "les autres salons", 9)
+    w.stuck = None; await w.until(lambda: [x for x in w.sent if x["content"] == "pour 100"], "le salon débloqué", 20)
 
 @scenario
 async def silence_de_la_passerelle(w):
