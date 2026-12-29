@@ -82,7 +82,7 @@ Première ligne : OUI ou NON, rien d'autre. Deuxième ligne : la raison, en une 
 """
 
 /// Asks a model without tools whether the person really agreed. In doubt a memory stays private.
-priv fn agreed(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, a: Ask) -> bool needs { http.Client, std.sys.Fs, std.sys.Clock, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
+priv fn agreed(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, a: Ask) -> bool needs { std.tasks.Tasks, http.Client, std.sys.Fs, std.sys.Clock, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
     // Nobody is there to agree during an automation.
     if !servitor.store.payload_of_turn(mut db, t.turn)?.is_empty() { return false }
     let (_, around) = said_here(mut db, t)?
@@ -95,7 +95,7 @@ priv fn agreed(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, a: Ask) ->
 }
 
 /// Asks a model without tools whether a call is ordinary. Anything but a clear yes goes to a person.
-priv fn judge(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, a: Ask) -> (bool, str) needs { http.Client, std.sys.Fs, std.sys.Clock, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
+priv fn judge(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, a: Ask) -> (bool, str) needs { std.tasks.Tasks, http.Client, std.sys.Fs, std.sys.Clock, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
     // What cannot be read whole is not judged.
     if servitor.domain.char_count(a.args) > 60_000 { return (false, pick(c.english, "action trop longue pour être vérifiée", "action too long to be checked")) }
     let task = servitor.store.payload_of_turn(mut db, t.turn)?
@@ -145,7 +145,7 @@ priv fn kept_text(args: std.json.Value, english: bool) -> str {
 }
 
 /// Runs one tool for one turn. What needs an agreement goes to the judge, when the owner chose so, then to a person.
-pub fn use_tool(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str, args: std.json.Value) -> Out needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
+pub fn use_tool(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str, args: std.json.Value) -> Out needs { std.tasks.Tasks, http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
     // The one rule against a page that would like to be remembered.
     if !t.granted && keeps(name, args) && read_outside(mut db, t.turn)? {
         let check = Ask { action: name.clone(), args: args.encode(), by_owner: false, summary: "${pick(c.english, "Garder ce texte, après avoir lu un contenu extérieur (`$name`) :", "Keep this text, after reading outside content (`$name`):")}\n${exact(kept_text(args, c.english))}", may_judge: true, quiet: true }
@@ -168,7 +168,7 @@ priv fn run_accepted(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, a: A
 }
 
 /// Has a call read by the judge, then by a person. Nothing means it may run now.
-priv fn checked(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, a: Ask) -> Option<Out> needs { http.Client, std.sys.Fs, std.sys.Clock, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
+priv fn checked(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, a: Ask) -> Option<Out> needs { std.tasks.Tasks, http.Client, std.sys.Fs, std.sys.Clock, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
     let why: str = ""
     if c.auto_consent && a.may_judge {
         let (ok, reason) = judge(mut db, c, bot, t, a)?
