@@ -193,7 +193,7 @@ priv fn show_images(c: Config, m: servitor.store.Message, mut to: Shown, most: i
 /// A new message, with what it answers. Its images and those it answers join `to`.
 priv fn new_line(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, raw: servitor.store.Message, mut to: Shown) -> str needs { std.tasks.Tasks, std.sys.Fs, http.Client } fails { bsqlite.Error } {
     let tz = servitor.agenda.zone_or_utc(place_tz(c, t))
-    let m = written_voice(mut db, c, bot, t.place.discord_id, raw)?
+    let m = written_voice(mut db, c, bot, t.place.discord_id, raw, raw.called)?
     let quoted: str = ""
     let missing: str = ""
     if !m.reply_to.is_empty() {

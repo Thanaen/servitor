@@ -615,6 +615,7 @@ async def vocal_ecrit(w):  # who calls the bot sees « is typing » while a voic
     await voice(True); await voice(True, f"<@{ME}>", **chan); mine = w.sent[-1]
     await voice(True, who="2", referenced_message={"id": mine["id"], "author": {"id": ME}}, message_reference={"message_id": mine["id"]}, **chan)
     await w.command("mode-libre", channel="c1", actif=True); await voice(False, who="3", **chan)
+    await w.say("dors 5 ;; dis un", who="3", **chan); await asyncio.sleep(1); await voice(True, f"<@{ME}>", who="3", **chan)  # called during a turn that nobody called
 
 @scenario
 async def forums(w):
@@ -1283,19 +1284,72 @@ async def cache_selon_le_tour(w):
 @scenario
 async def correction_tardive(w):
     # Le deuxième message arrive quand la première réponse est déjà écrite : elle part aussi, donc le modèle doit le savoir.
-    n = len(w.sent); await w.say("dors 3 ;; dis un"); await asyncio.sleep(1.5); await w.say("contexte"); r = (await w.until(lambda: w.sent[n:], "les deux réponses"))[0]["content"]
-    assert r.startswith("un\n") and "elle part telle quelle" in r, r
+    n = len(w.sent); await w.say("dors 3 ;; dis un"); await asyncio.sleep(1.5); await w.say("contexte"); r = [x["content"] for x in await w.until(lambda: len(w.sent) == n + 2 and w.sent[n:], "les deux réponses")]
+    assert r[0] == "un" and "elle part telle quelle" in r[1], r
     # Rien à ajouter : la première réponse part quand même.
     n = len(w.sent); await w.say("dors 3 ;; dis deux"); await asyncio.sleep(1.5); await w.say('outil rien_a_dire {"raison":"x"} ;; dis ok'); r = (await w.until(lambda: w.sent[n:], "la première réponse"))[0]["content"]; assert r == "deux", r
     n = len(w.sent); await w.say('outil rien_a_dire {"raison":"x"} ;; dors 3 ;; dis ok'); await asyncio.sleep(1.5); await w.say("dis trois"); r = (await w.until(lambda: w.sent[n:], "la deuxième réponse"))[0]["content"]; assert r == "trois", r
     # La première réponse n'est lue qu'après l'appel d'outil de la suivante, déjà dans la base.
     n = len(w.sent); await w.say("retiens ;; dis quatre"); await asyncio.sleep(1.5); await w.say('outil rien_a_dire {"raison":"x"} ;; dis ok'); r = (await w.until(lambda: w.sent[n:], "la réponse retenue"))[0]["content"]; assert r == "quatre", r
+    await asyncio.sleep(1); assert len(w.sent) == n + 1, w.sent[n:]
+
+@scenario
+async def reponse_finie_part_seule(w):
+    # Écrire encore pendant une réponse ne la retient pas, et chacune part une fois, quoi qu'il arrive entre les deux.
+    states = lambda: [x[0] for x in w.sql("select state from message where person_id = 1 order by id desc limit 2")][::-1]; said = lambda n: [x["content"] for x in w.sent[n:]]
+    async def pair(a, b, **k):  # la seconde arrive pendant que la première s'écrit ; rend la main quand la première est partie
+        n = len(w.sent); m = await w.say(f"{k.get('at', '')}dors 2 ;; dis {a}", **{x: k[x] for x in k if x != "at"}); await asyncio.sleep(1); o = await w.say(b, **{x: k[x] for x in k if x != "at"}); t = time.time()
+        await w.until(lambda: w.sent[n:], "première réponse", 5); assert said(n) == [a] and time.time() - t < 3, w.sent[n:]
+        await w.until(lambda: states() == ["vu", "pris"], "le second message reste à répondre", 2); return n, m, o
+    n, _, _ = await pair("un", "dors 4 ;; dis deux"); await w.until(lambda: len(w.sent) > n + 1, "seconde réponse"); assert said(n) == ["un", "deux"]
+    # L'attente mesurée est celle de la première réponse.
+    await w.until(lambda: states() == ["vu", "vu"], "fini"); assert w.sql("select count(*), max(landed_ms - heard_ms) < 4000, max(said_ms <= sent_ms) from turn") == [(1, 1, 1)]
+    r = (await w.ask("contexte"))["content"]; assert [r.index(x) for x in ("dis un", "dis deux", "Moka (toi) : un", "Moka (toi) : deux")] == sorted(r.index(x) for x in ("dis un", "dis deux", "Moka (toi) : un", "Moka (toi) : deux")), r
+    # Coupé entre les deux : seule la seconde est refaite, et elle voit la première.
+    n, _, _ = await pair("trois", "dors 3 ;; contexte"); w.kill(); w.up(); await w.until(lambda: w.ws is not None, "retour"); await w.until(lambda: len(w.sent) > n + 1, "seconde réponse refaite")
+    r = said(n); assert "Moka (toi) : trois" in r[1] and "dis trois" not in r[1].split("<nouveaux_messages>")[-1], r
+    # « stop » n'arrête que la seconde.
+    n, _, _ = await pair("quatre", "dors 3 ;; dis non"); await w.say("stop"); await w.until(lambda: w.sql("select state from turn order by id desc limit 1") == [("arrete",)], "arrêt"); await asyncio.sleep(.5); assert said(n) == ["quatre"] and "pris" not in states()
+    # « stop » avant la fin de la première arrête les deux.
+    n = len(w.sent); await w.say("dors 2 ;; dis non"); await asyncio.sleep(1); await w.say("dors 1 ;; dis non plus"); await asyncio.sleep(.6); await w.say("stop"); await w.until(lambda: w.sql("select state from turn order by id desc limit 1") == [("arrete",)], "arrêt"); await asyncio.sleep(.5); assert said(n) == [] and "pris" not in states()
+    # La seconde échoue : la première n'est pas refaite.
+    n, _, _ = await pair("cinq", "dors 2 ;; panne"); await w.until(lambda: len(w.sent) > n + 1, "excuse"); await asyncio.sleep(1); r = said(n); assert len(r) == 2 and r[0] == "cinq" and "planté" in r[1], r
+    # Deux messages attendent ensemble : Claude en fait un seul tour, qui répond aux deux.
+    n = len(w.sent); await w.say("dors 3 ;; dis x"); await asyncio.sleep(.5); await w.say("dis y"); await asyncio.sleep(.8); await w.say("dis z"); await w.until(lambda: len(w.sent) > n + 1, "réponses"); assert said(n) == ["x", "y\nz"], said(n)
+    await w.until(lambda: states() == ["vu", "vu"] and w.sql("select state from turn order by id desc limit 1") == [("fini",)], "fini", 3)
+    # Un message effacé puis renvoyé reprend le même numéro dans la base : aucune des trois réponses ne se perd.
+    n = len(w.sent); await w.say("dors 3 ;; dis a"); await asyncio.sleep(.3); m = await w.say("dors 1 ;; dis b"); await w.until(lambda: states() == ["pris", "pris"], "ajouté"); k = w.sql("select max(id) from message")
+    await w.event("MESSAGE_DELETE", {"id": m["id"], "channel_id": "dm1"}); await w.until(lambda: w.sql("select max(id) from message") != k, "effacé"); await w.say("dors 1 ;; dis c"); await w.until(lambda: len(w.sent) > n + 1, "les réponses"); assert said(n) == ["a", "b\nc"], said(n)
+    # Dans un salon, chacune cite le message auquel elle répond.
+    n, m, o = await pair("six", f"<@{ME}> dors 2 ;; dis sept", at=f"<@{ME}> ", channel="c1", guild="g"); await w.until(lambda: len(w.sent) > n + 1, "seconde réponse")
+    assert [(x["content"], x["message_reference"]["message_id"]) for x in w.sent[n:]] == [("six", m["id"]), ("sept", o["id"])], w.sent[n:]
+
+@scenario
+async def entre_deux_reponses(w):
+    # Un accord, un fichier ou un historique effacé tombe entre la première réponse, déjà partie, et la seconde.
+    said = lambda n, ch="dm1": [x["content"] for x in w.sent[n:] if x["channel_id"] == ch]; idle = lambda: w.until(lambda: not w.sql("select 1 from turn where state = 'actif' union select 1 from message where state in ('attente', 'pris') union select 1 from outbox where state = 'attente'"), "plus rien en cours")
+    async def pair(a, b): n = len(w.sent); await w.say(f"{a} ;; dors 2 ;; dis un"); await asyncio.sleep(1); await w.say(b); await w.until(lambda: "un" in said(n), "première réponse"); return n
+    # La demande de la seconde part après la première réponse, et l'accord donné pendant la seconde agit une fois, après elle.
+    n = await pair("dis", 'outil envoyer_message {"destination":"salon","texte":"envoi"} ;; dors 3 ;; dis deux'); m = await w.asked(n); assert w.sent.index(m) > n and said(n)[0] == "un"
+    await w.click(m, 0); assert said(n) == ["un", m["content"]] and not said(n, "c1"), w.sent[n:]
+    await w.until(lambda: said(n, "c1"), "envoi"); await w.until(lambda: len(said(n)) > 3, "bilan"); await idle(); r = said(n); assert said(n, "c1") == ["envoi"] and r[2] == "deux" and len(r) == 4, r
+    # Le fichier de la seconde part après la première réponse. L'image reçue avec elle est vue.
+    await w.ask('outil ecrire_fichier {"chemin":"a.txt","contenu":"été"}'); w.pages["cdn.discordapp.com/a.png?ex=1"] = lambda: web.Response(body=b"\x89PNG" + b"0" * 50, content_type="image/png")
+    n = await pair("dis", 'outil envoyer_fichier {"chemin":"a.txt","texte":"voilà"} ;; dors 1 ;; dis deux'); await w.until(lambda: "deux" in said(n), "seconde réponse"); assert said(n) == ["un", "voilà", "deux"] and "été".encode() in w.sent[n + 1]["file"], said(n)
+    n = len(w.sent); await w.say("dors 2 ;; dis un"); await asyncio.sleep(1); await w.say("images", attachments=[{"filename": "a.png", "content_type": "image/png", "size": 54, "url": "https://cdn.discordapp.com/a.png?ex=1"}]); await w.until(lambda: len(said(n)) > 1, "image vue"); assert said(n)[0] == "un" and "[image iVBOR" in said(n)[1], said(n)
+    # L'historique effacé entre les deux ne revient pas, la seconde part, et rien n'est refait, même après une coupure.
+    for cut in (False, True):
+        await idle(); n = await pair("dis", "dors 3 ;; dis deux"); await w.until(lambda: w.sql("select 1 from message where body = 'un'"), "première réponse gardée"); await w.command("effacer-historique"); assert not w.sql("select 1 from message where state = 'pris'")
+        if cut: w.kill(); w.up(); await w.until(lambda: w.ws is not None, "retour"); await asyncio.sleep(1)
+        await idle(); assert said(n) == (["un"] if cut else ["un", "deux"]), said(n)
+        await w.until(lambda: not w.sql("select 1 from message where body = 'un' or body like 'dors%' union select 1 from meta where key like 'effacer:%'"), "effacé")
+        r = (await w.ask("contexte"))["content"]; assert "dis un" not in r and "(toi) : un" not in r and "dors 3" not in r, r
 
 @scenario
 async def deux_messages_tardifs(w):
     # Deux messages arrivent quand la réponse est déjà écrite : Claude y répond en une fois, et le tour finit là.
     n = len(w.sent); await w.say("dors 3 ;; dis un"); await asyncio.sleep(1); await w.say("dis deux"); await asyncio.sleep(1); await w.say("dis trois")
-    await w.until(lambda: w.sent[n:], "les réponses", 10); assert [x["content"] for x in w.sent[n:]] == ["un\n\ndeux\ntrois"], w.sent[n:]
+    await w.until(lambda: len(w.sent) > n + 1, "les réponses", 10); assert [x["content"] for x in w.sent[n:]] == ["un", "deux\ntrois"], w.sent[n:]
     await w.until(lambda: w.sql("select (select count(*) from message where state in ('attente', 'pris')), group_concat(state) from turn") == [(0, "fini")], "tour fini", 3)
     assert (await w.ask("dis quatre"))["content"] == "quatre"
 

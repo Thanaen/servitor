@@ -139,3 +139,37 @@ test "a failure of Discord is tried again at once, and later exactly when it alw
     assert next_wait(false, 2, 1, 7) == (4, true)
     assert tries_of(true, 30, 180_000).len() == tries_of(false, 30, 180_000).len() + 5
 }
+
+priv fn heard(mut db: bsqlite.Database, place_id: i64, person_id: i64, id: str) -> Option<i64> needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    servitor.store.add_message(mut db, servitor.store.Message { place_id, person_id, discord_id: id.clone(), author: "Ana", body: "x", state: servitor.store.WAITING, at: wall() })?
+}
+
+test "an early answer closes only what it answers, and nothing leaves after a stop" {
+    provide { std.sys.Host } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        servitor.store.prepare(mut db)?
+        let place = servitor.store.upsert_place(mut db, servitor.domain.Place { id: 0, kind: .Channel, discord_id: "c" })?
+        let who = servitor.store.upsert_person(mut db, "1", "Ana", false, wall())?
+        let _ = heard(mut db, place, who, "101")?
+        let turn = match servitor.store.take_work(mut db, servitor.store.Offer { token: "t", model: "m", job_model: "m", small_model: "m", now: wall() })? { .Some(w) => match w { .Talk { turn, .. } => turn, _ => 0 }, .None => 0 }
+        let next = heard(mut db, place, who, "102")? ?? 0
+        servitor.store.set_message_state(mut db, next, servitor.store.TAKEN)?
+        let _ = servitor.store.stop_turn(mut db, place)?
+        assert !say_early(mut db, turn, 0, "non", next, wall())?
+        assert state_of(mut db, "SELECT count(*) FROM outbox")? == "0" && state_of(mut db, "SELECT count(*) FROM message WHERE state = 'pris'")? == "2"
+        let _ = db.exec("UPDATE turn SET state = 'actif'")?
+        assert say_early(mut db, turn, 0, "un\n---\ndeux", next, wall())?
+        assert state_of(mut db, "SELECT group_concat(body || ':' || reply_to, ' ') FROM outbox")? == "un:101 deux:"
+        assert state_of(mut db, "SELECT group_concat(state, ' ') FROM message")? == "vu pris"
+        // The same number given again after a deletion, then a refused cache mark that starts the count again: nothing is lost.
+        assert say_early(mut db, turn, 1, "trois", next, wall())? && say_early(mut db, turn, 0, "quatre", next + 1, wall())?
+        assert state_of(mut db, "SELECT group_concat(body, ' ') FROM outbox")? == "un deux trois quatre"
+        assert state_of(mut db, "SELECT max(length(nonce)) <= 25 FROM outbox")? == "1"
+    }
+}
+
+test "what is left to answer starts at the smallest number, which a deletion or a wipe gives again" {
+    assert first_left([11, 12], 1) == 11 && first_left([11, 12], 2) == 12
+    assert first_left([11, 11], 2) == 11 && first_left([11, 5], 1) == 5
+}

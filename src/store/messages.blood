@@ -29,6 +29,8 @@ pub const TAKEN: str = "pris"
 /// A command that Discord does not show yet. Its place answers nobody until then.
 pub const SHOWING: str = "affichage"
 pub const SEEN: str = "vu"
+/// After every message.
+pub const NO_END: i64 = 9_223_372_036_854_775_807
 
 priv const MSG_COLS: str = "id, place_id, person_id, coalesce(discord_id, ''), author, body, files, reply_to, job_id, state, at, called"
 
@@ -364,8 +366,8 @@ pub fn newest_message(mut db: bsqlite.Database, place_id: i64) -> str from {} ne
 }
 
 /// Discord id of the last message of a person here, or of anyone for `person_id` 0.
-pub fn last_message_of(mut db: bsqlite.Database, place_id: i64, person_id: i64) -> str from {} needs { std.sys.Fs } fails { bsqlite.Error } {
-    text_at(db.query_params("SELECT discord_id FROM message WHERE place_id = ?1 AND id > ?3 AND discord_id NOT LIKE 'r:%' AND person_id <> 0 AND (?2 = 0 OR person_id = ?2) ORDER BY id DESC LIMIT 1", [num(place_id), num(person_id), num(wiped_upto(mut db, place_id)?)])?, 0, 0)
+pub fn last_message_of(mut db: bsqlite.Database, place_id: i64, person_id: i64, next: i64 = NO_END) -> str from {} needs { std.sys.Fs } fails { bsqlite.Error } {
+    text_at(db.query_params("SELECT discord_id FROM message WHERE place_id = ?1 AND id > ?3 AND +id < ?4 AND discord_id NOT LIKE 'r:%' AND person_id <> 0 AND (?2 = 0 OR person_id = ?2) ORDER BY id DESC LIMIT 1", [num(place_id), num(person_id), num(wiped_upto(mut db, place_id)?), num(next)])?, 0, 0)
 }
 
 pub fn oldest(mut db: bsqlite.Database, place_id: i64, after: i64, limit: i64) -> Vec<Message> needs { std.sys.Fs } fails { bsqlite.Error } {
@@ -417,7 +419,7 @@ pub fn mark_behind(mut db: bsqlite.Database, place_id: i64) needs { std.sys.Fs }
 }
 
 /// The turn of a place answered these messages.
-pub fn close_taken(mut db: bsqlite.Database, place_id: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
-    let _ = db.exec_params("UPDATE message SET state = '$SEEN' WHERE +place_id = ? AND state = '$TAKEN'", [num(place_id)])?
+pub fn close_taken(mut db: bsqlite.Database, place_id: i64, next: i64 = NO_END) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("UPDATE message SET state = '$SEEN' WHERE +place_id = ? AND state = '$TAKEN' AND +id < ?", [num(place_id), num(next)])?
     mark_behind(mut db, place_id)?
 }
