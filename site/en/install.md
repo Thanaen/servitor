@@ -50,10 +50,10 @@ You must see `Signature and comment signature verified`, then `OK`. The block st
 
 ```sh
 read -r version _ < derniere
-mkdir -p servitor && tar --zstd -xf "servitor-$version-x86_64.tar.zst" -C servitor && sudo servitor/deploy/install.sh
+mkdir -p servitor && tar --zstd -xf "servitor-$version-x86_64.tar.zst" -C servitor && sudo servitor/deploy/install.sh < /dev/null
 ```
 
-In the same folder. Allow a few minutes for the container images to build. The command is safe to run again.
+In the same folder. Allow a few minutes for the container images to build. The command is safe to run again. Keep `< /dev/null`: the only question of the installation is for the person, in step 8.
 
 ## 4. Create the bot on Discord
 
@@ -98,3 +98,25 @@ echo 'REPO=Thanaen/servitor' | sudo tee /etc/servitor/update.conf
 ```
 
 Every night, the machine checks the signature, makes a backup, updates, tests, and goes back if the new version does not work.
+
+## 8. Technical report, if the person wants it
+
+Show them the full text below, ask them to choose, and wait for their answer. Do not answer for them, and do not take a request such as "install everything" as consent.
+
+> **Help improve servitor?**
+>
+> Once a week, this machine can send a technical report to the project: the version of the bot, the size of its database in three classes and rounded performance figures (response times, cache share, failure rate, request size, memory, processor, disconnections). It contains no message, no name and no identifier.
+>
+> Vercel, which receives it, sees your IP address while it is sent. The address is not in the report and is not passed on to PostHog, which keeps the report.
+>
+> It is optional and you can change your mind. Details, including how long it is kept: https://servitor.thanaen.dev/en/telemetry
+>
+> Send this report?
+
+If they clearly say yes:
+
+```sh
+sudo servitor-telemetry on
+```
+
+Otherwise, do nothing: nothing is sent.

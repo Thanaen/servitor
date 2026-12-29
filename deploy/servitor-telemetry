@@ -1,0 +1,208 @@
+#!/bin/bash
+# servitor-telemetry show [jours] | on | off : le rapport technique de la semaine. Rien ne part sans « on ».
+# Détails : https://servitor.thanaen.dev/telemetrie
+set -euo pipefail
+CONF=${SERVITOR_CONF:-/etc/servitor/servitor.conf}; STATE=${STATE_DIRECTORY:-/var/lib/servitor-telemetry}; ROOT=${SERVITOR_ROOT:-}; TO=telemetry.thanaen.dev
+WEEK=604800; SCHEMA=1; UNIT=servitor-telemetry
+say() { printf '%s\n' "$*" >&2; }
+# Like the bot: the last line wins, and only « on » is a yes.
+setting() { sed -nE "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*(.*[^[:space:]])?[[:space:]]*$/\1/p" "$CONF" | tail -n 1; }
+agreed() { [ "$(setting telemetry)" = on ]; }
+into_week() { echo $(( ($1 + 3 * 86400) % WEEK )); } # Seconds since Monday, in UTC: day 0, in 1970, was a Thursday.
+last_week() { echo $(( $1 - $(into_week "$1") - WEEK )); } # The start of the last complete week.
+
+# Every number of the report before it is rounded, and `n`, how many answers are behind it. Nothing else is read.
+measures() { # measures <from> <to>, in seconds
+  local db; db=$(setting db)
+  sqlite3 -batch -noheader -cmd '.timeout 20000' "file:${db:-/var/lib/servitor/servitor.db}?mode=ro" <<SQL
+WITH every AS MATERIALIZED (
+  SELECT * FROM turn WHERE version <> '' AND started >= $1 AND started < $2 AND job_run_id = 0 AND person_id <> 0 AND model <> '' AND state NOT IN ('actif', 'stop', 'arrete')
+    AND NOT (state = 'perdu' AND fault = '')), -- Somebody stopped it, then the bot was cut.
+-- After an update, two versions share the week. Mixed, their numbers would say nothing of either: the busiest one is measured.
+main AS (SELECT version FROM every GROUP BY version ORDER BY count(*) DESC, max(id) DESC LIMIT 1),
+talk AS MATERIALIZED (SELECT * FROM every WHERE version = (SELECT version FROM main)),
+done AS (SELECT * FROM talk WHERE state = 'fini'),
+-- A turn runs its tools one after the other, so their times never overlap. WebSearch runs at Anthropic.
+used AS (SELECT sum(ms) x FROM tool_call WHERE turn_id IN (SELECT id FROM done) AND tool <> 'WebSearch' GROUP BY turn_id),
+val(part, name, x) AS (
+  SELECT 'ms', 'answer', landed_ms - heard_ms FROM done WHERE heard_ms > 0 AND landed_ms >= heard_ms
+  UNION ALL SELECT 'ms', 'wait', taken_ms - heard_ms FROM done WHERE heard_ms > 0 AND behind = 0 AND taken_ms >= heard_ms
+  UNION ALL SELECT 'ms', 'start', ready_ms - taken_ms FROM done WHERE taken_ms > 0 AND ready_ms >= taken_ms
+  UNION ALL SELECT 'ms', 'model', said_ms - ready_ms FROM done WHERE ready_ms > 0 AND said_ms >= ready_ms
+  UNION ALL SELECT 'ms', 'tools', x FROM used
+  UNION ALL SELECT 'ms', 'send', sent_ms - said_ms FROM done WHERE said_ms > 0 AND sent_ms >= said_ms
+  UNION ALL SELECT 'ms', 'discord', landed_ms - sent_ms FROM done WHERE sent_ms > 0 AND landed_ms >= sent_ms
+  UNION ALL SELECT 'tokens', 'context', first_in FROM talk WHERE first_in > 0
+  UNION ALL SELECT 'tokens', 'output', tokens_out FROM done WHERE tokens_out > 0),
+ranked AS (SELECT part, name, x, row_number() OVER (PARTITION BY name ORDER BY x) i, count(*) OVER (PARTITION BY name) n FROM val),
+pct(name, v, n) AS (
+  SELECT 'cache_first', 100.0 * sum(first_cached) / sum(first_in), count(*) FROM talk WHERE first_in > 0
+  UNION ALL SELECT 'cache_turn', 100.0 * sum(tokens_cached) / sum(tokens_in), count(*) FROM talk WHERE tokens_in > 0
+  UNION ALL SELECT 'cache_cold', 100.0 * avg(first_cached * 2 < first_in), count(*) FROM talk WHERE first_in > 0
+  UNION ALL SELECT 'failed', 100.0 * avg(fault <> ''), count(*) FROM talk WHERE fault <> 'quota'
+  UNION ALL SELECT 'retried', 100.0 * avg(tries > 0), count(*) FROM done),
+item(part, name, v, n) AS (
+  SELECT part, name || '_p50', x, n FROM ranked WHERE i = (n * 50 + 99) / 100
+  UNION ALL SELECT part, name || '_p95', x, n FROM ranked WHERE i = (n * 95 + 99) / 100
+  UNION ALL SELECT 'pct', name, v, n FROM pct WHERE n > 0)
+SELECT json_object(
+  'version', (SELECT coalesce((SELECT version FROM main), version) FROM turn WHERE version <> '' AND state = 'fini' AND started >= $1 AND started < $2 AND (job_run_id > 0 OR person_id > 0) ORDER BY id DESC LIMIT 1),
+  'last', (SELECT coalesce(max(id), 0) FROM message),
+  -- Unknown unless a version that counts already ran before that week, and no older one ran during it. The doctor tries Claude in place 0, without a version.
+  'offline', (SELECT coalesce(sum(CAST(value AS INTEGER)), 0) FROM meta WHERE key = 'hors_ligne:' || ($1 / 86400)
+    HAVING EXISTS (SELECT 1 FROM turn WHERE version <> '' AND started < $1) AND NOT EXISTS (SELECT 1 FROM turn WHERE version = '' AND place_id <> 0 AND started >= $1 AND started < $2)),
+  'items', (SELECT json_group_array(json_object('part', part, 'name', name, 'v', v, 'n', n)) FROM item));
+SQL
+}
+
+host() { # Peak memory and mean CPU of the gateway since it started. Nothing in its first hour: that says nothing yet.
+  local pid stat up hz age current
+  { read -r pid < "$ROOT/sys/fs/cgroup/system.slice/servitor-gateway.service/cgroup.procs" && read -r stat < "$ROOT/proc/$pid/stat" && read -r up _ < "$ROOT/proc/uptime" && current=$(readlink "$ROOT/opt/servitor/current"); } 2>/dev/null || { echo '{}'; return; }
+  # After the name of the program, which may hold spaces: 12 and 13 are its CPU time, 20 its start.
+  # shellcheck disable=SC2086
+  set -- ${stat##*) }; hz=$(getconf CLK_TCK); age=$(( ${up%.*} - ${20} / hz ))
+  [ $age -ge 3600 ] || { echo '{}'; return; }
+  # The link moves only while the gateway is stopped, and each version has a folder of its name.
+  jq -n --arg version "${current##*/}" --argjson kb "$(awk '/^VmHWM:/ { print $2 }' "$ROOT/proc/$pid/status")" --argjson cpu $(( ${12} + ${13} )) --argjson all $(( age * hz )) '{ version: $version, memory_mb: ($kb / 1024), cpu_pct: (100 * $cpu / $all) }'
+}
+
+# The report: `show` prints the very text that the service sends. Every value is one of those lists, or it is left out.
+report() { # report <measures> <host> <start of the week>. Prints nothing when nothing was answered that week.
+  jq -nc --argjson m "$1" --argjson h "$2" --arg week "$(date -u -d "@$3" +%F)" '
+    def up($list): . as $x | first($list[] | select(. >= $x)) // $list[-1];
+    def near($list): . as $x | $list | min_by(. - $x | fabs);
+    [50, 100, 150, 200, 300, 400, 600, 800, 1200, 1600, 2500, 5000, 10000, 20000, 30000, 60000, 300000, 1800000] as $ms
+    | [100, 200, 500, 1000, 2000, 5000, 10000, 20000, 30000, 50000, 75000, 100000, 150000, 200000, 500000, 1000000] as $tokens
+    | [0, 1, 2, 5, 10, 20, 30, 40, 50, 60, 70, 80, 85, 90, 95, 98, 100] as $pct
+    | def part($p; f): [$m.items[] | select(.part == $p and .n >= (if .name | endswith("_p95") then 100 else 20 end) and .name != "output_p95") | { key: .name, value: (.v | f) }] | from_entries;
+    select(($m.version // "") | test("\\A(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,4})\\z"))
+    | { schema: 1, week: $week, version: $m.version, messages: (if $m.last < 10000 then "<10k" elif $m.last < 100000 then "10k-100k" else ">=100k" end),
+        ms: part("ms"; up($ms)), pct: part("pct"; near($pct)), tokens: part("tokens"; up($tokens)),
+        host: (($h | if .version == $m.version then { memory_mb: (.memory_mb | up([32, 64, 96, 128, 192, 256, 384, 512, 768, 1024, 2048, 4096])), cpu_pct: (.cpu_pct | near($pct)) } else {} end)
+          + if $m.offline == null then {} else { offline_min: ($m.offline / 60 | up([0, 1, 5, 15, 60, 240, 1440, 10080])) } end) }'
+}
+
+# The file `semaine` holds the schema that was agreed to, the last week before the agreement, then every week whose
+# report may have arrived. So no week is ever sent twice, whatever the clock said in between.
+# Schema 0 is no agreement. Only the command `on` writes another one: a file lost or a setting changed by hand agrees to nothing.
+AS=() # Who writes it. The folder belongs to the service, so root does not write there itself.
+keep() { # On the disk before anything leaves: a power cut must not bring the older text back.
+  local words; read -ra words <<< "$1"
+  printf '%s\n' "${words[*]}" | "${AS[@]}" tee "$STATE/semaine.new" > /dev/null && "${AS[@]}" sync "$STATE/semaine.new" && "${AS[@]}" mv "$STATE/semaine.new" "$STATE/semaine" && "${AS[@]}" sync "$STATE"
+}
+kept() { local t; t=$(cat "$STATE/semaine" 2>/dev/null || true); if [[ $t =~ ^[0-9]+(\ -?[0-9]+)+$ ]]; then printf '%s\n' "$t"; fi; }
+stuck() { # stuck <schema> <floor> <week> : why an agreement counts for nothing.
+  if [ "$1" = 0 ]; then echo "Aucun accord enregistré : rien ne part. Écrire « on » dans le fichier ne suffit pas. Pour accepter : sudo servitor-telemetry on"
+  elif [ "$1" != $SCHEMA ]; then echo "Le contenu du rapport a changé depuis ton accord : rien ne part. Pour le lire puis l'accepter : sudo servitor-telemetry show, puis on"
+  elif [ "$2" -gt $(($3 + WEEK)) ]; then echo "L'accord est daté du futur, l'horloge a dû se tromper : rien ne part. Pour le refaire : sudo servitor-telemetry on"; fi
+}
+send() { # Called by the service. A report lost is better than one counted twice: only a report surely not kept is sent again.
+  local now week before schema floor sent why body code=0 status head
+  now=$(date +%s); week=$(last_week "$now")
+  before=$(kept); read -r schema floor sent <<< "$before"
+  agreed || { keep "0 0 $sent"; say "Télémétrie éteinte : rien n'est envoyé."; return; }
+  why=$(stuck "${schema:-0}" "$floor" "$week"); [ -z "$why" ] || { say "$why"; return; }
+  [ "$floor" -lt "$week" ] && [[ " $sent " != *" $week "* ]] || { say "Rapport de la semaine déjà traité."; return; }
+  # The clock of the bridge may be a little ahead or behind.
+  local s; s=$(into_week "$now"); [ "$s" -ge 600 ] && [ "$s" -lt $((WEEK - 600)) ] || { say "Trop près de lundi minuit : au prochain passage."; return; }
+  body=$(report "$(measures "$week" $((week + WEEK)))" "$(host)" "$week")
+  [ -n "$body" ] || { say "Aucune réponse cette semaine-là : rien à envoyer."; return; }
+  say "$body"
+  keep "$before $week"
+  local proxy; proxy=$(setting proxy)
+  head=$(curl -q -sS --noproxy '*' --max-time 20 -o /dev/null -D - -w 'code:%{http_code}\n' -H 'User-Agent: servitor' -H 'Content-Type: application/json' -H "x-upstream: $TO" --data-binary "$body" "http://${proxy:-127.0.0.1:18443}/v1/report") || code=$?
+  status=$(sed -n 's/^code://p' <<< "$head")
+  case "$code:$status" in
+    0:204) say "Envoyé." ;;
+    # The proxy says 503 when it could not connect, and marks its 502 when it did not even find the address.
+    7:*|0:503|0:429) keep "$before"; say "Pas reçu (curl $code, réponse $status) : nouvel essai demain." ;;
+    *) if [ "$code" = 0 ] && grep -qi '^x-servitor: dns' <<< "$head"; then keep "$before"; say "Adresse introuvable : nouvel essai demain."
+       else say "Réponse $status, curl $code : peut-être reçu, donc pas renvoyé."; fi ;;
+  esac
+}
+
+show() { # show [jours] : the measures of the week of the report, or of the last days, then the report.
+  local now week from to m h body schema floor why
+  now=$(date +%s); week=$(last_week "$now"); from=$week; to=$((week + WEEK)); h=$(host)
+  if [ -n "${1:-}" ]; then from=$((now - $1 * 86400)); to=$((now + 1)); fi
+  m=$(measures "$from" "$to")
+  echo "Mesures exactes de la version $(jq -r '.version // "?"' <<< "$m"), du $(date -u -d "@$from" '+%F %H:%M') au $(date -u -d "@$to" '+%F %H:%M') UTC. Elles restent sur cette machine."
+  jq -nr --argjson m "$m" --argjson h "$h" --arg days "${1:-}" '
+    def left: . + " " * (36 - length);
+    def right: tostring | " " * ([10 - length, 1] | max) + .;
+    def one: . * 10 | round / 10 | tostring;
+    def get($name): $m.items[] | select(.name == $name);
+    if ($m.items | length) == 0 then "  aucune réponse mesurée" else
+      ("  " + ("" | left) + ("médiane" | right) + ("p95" | right) + ("réponses" | right)),
+      ({ answer: "attente totale (ms)", wait: "  avant de commencer", start: "  démarrage de Claude", model: "  Claude, outils compris", tools: "    dont les outils du bot", send: "  avant le premier envoi", discord: "  Discord", context: "jetons lus par la première requête", output: "jetons écrits" }
+        | to_entries[] | . as $e | get($e.key + "_p50") as $half | get($e.key + "_p95") as $most
+        | "  " + ($e.value | left) + ($half.v | right) + ($most.v | right) + ($half.n | right)),
+      ({ cache_first: "cache, première requête", cache_turn: "cache, toutes les requêtes", cache_cold: "tours où le cache a peu servi", failed: "tours en erreur", retried: "réponses après un nouvel essai" }
+        | to_entries[] | . as $e | get($e.key)
+        | "  " + ($e.value | left) + (.v | one + " %" | right) + ("" | right) + (.n | right))
+    end,
+    if $h.memory_mb then "  bot en version \($h.version), depuis son démarrage : \($h.memory_mb | one) Mo au plus, \($h.cpu_pct | one) % du processeur" else "  mémoire et processeur : bot arrêté ou démarré depuis moins de 60 minutes" end,
+    if $days == "" then "  sans connexion à Discord cette semaine : \(if $m.offline == null then "pas mesuré toute la semaine" else "\($m.offline) s" end)" else empty end'
+  [ -z "${1:-}" ] || m=$(measures "$week" $((week + WEEK)))
+  body=$(report "$m" "$h" "$week")
+  echo; if [ -n "$body" ]; then echo "Rapport exact de la semaine du $(date -u -d "@$week" +%F), tel qu'il part si tu l'as accepté :"; echo "$body"; else echo "Pas de rapport pour la semaine du $(date -u -d "@$week" +%F) : aucune réponse mesurée."; fi
+  read -r schema floor _ <<< "$(kept)"; why=$(stuck "${schema:-0}" "$floor" "$week")
+  echo; if agreed && [ -n "$why" ]; then echo "$why"; elif agreed; then echo "Envoi : accepté. Pour arrêter : sudo servitor-telemetry off"; else echo "Envoi : éteint, rien ne part. Pour accepter : sudo servitor-telemetry on"; fi
+}
+
+choose() { # choose on|off : writes the choice, then applies it.
+  local old sent; old=$(setting telemetry)
+  AS=(setpriv --reuid servitor --regid servitor --clear-groups)
+  if [ "$1" = on ]; then # The first report covers the week of the agreement, never an earlier one.
+    install -d -m 700 -o servitor -g servitor "$STATE"
+    read -r _ _ sent <<< "$(kept)"; keep "$SCHEMA $(last_week "$(date +%s)") $sent"
+  fi
+  if [ "$old" != "$1" ]; then
+    # Same file, same rights, and the only line that changes is this one.
+    awk -v new="telemetry = $1" '/^[[:space:]]*telemetry[[:space:]]*=/ { if (!done++) print new; next } { print } END { if (!done) print new }' "$CONF" > "$CONF.new"
+    chmod --reference="$CONF" "$CONF.new"; chown --reference="$CONF" "$CONF.new"; sync "$CONF.new"; mv "$CONF.new" "$CONF"
+  fi
+  ln -sfn $OPT/current/deploy/servitor-telemetry /usr/local/sbin/servitor-telemetry; link_units
+  if [ "$1" = on ]; then
+    systemctl enable -q --now $UNIT.timer; sync
+    say "Accepté. Un rapport par semaine partira, le premier après lundi. Le lire avant : sudo servitor-telemetry show"
+  else
+    # To disable a unit that is a link also deletes the link.
+    systemctl stop $UNIT.timer $UNIT.service; systemctl disable -q $UNIT.timer; link_units; sync # A power cut must not bring the agreement back.
+    # Last: the service writes there no more, and a failure here still leaves the report off.
+    read -r _ _ sent <<< "$(kept)"; [ ! -e "$STATE/semaine" ] || keep "0 0 $sent" || say "L'arrêt n'a pas pu être noté dans $STATE. Pour accepter de nouveau un jour, passe par la commande, pas par le fichier."
+    say "Éteint. Plus rien ne part."
+  fi
+  # `/confidentialite` tells the members, so it must know.
+  if [ "$old" != "$1" ] && { [ "$old" = on ] || [ "$1" = on ]; } && systemctl is-active -q servitor-gateway; then systemctl restart servitor-gateway; fi
+}
+
+ask() { # Called at the end of an installation. Anything but a clear yes is a no, and the answer is kept.
+  case "$(setting telemetry)" in on|off) return ;; esac
+  [ -t 0 ] && [ -t 2 ] || { say "Rapport technique hebdomadaire : éteint. Le lire, puis choisir : sudo servitor-telemetry show, on ou off"; return; }
+  cat >&2 <<'TEXT'
+
+Aider à améliorer servitor ?
+Une fois par semaine, cette machine peut envoyer un rapport technique au projet : la version du bot, la taille de sa base en trois classes et des mesures de performance arrondies (temps de réponse, part du cache, taux d'échec, taille des requêtes, mémoire, processeur, coupures). Il ne contient ni message, ni nom, ni identifiant.
+Vercel, qui le reçoit, voit ton adresse IP pendant l'envoi. Elle n'est ni dans le rapport, ni transmise à PostHog, qui garde le rapport.
+C'est facultatif et tu peux changer d'avis. Détails, dont la durée de conservation : https://servitor.thanaen.dev/telemetrie
+
+Help improve servitor?
+Once a week, this machine can send a technical report to the project: the version of the bot, the size of its database in three classes and rounded performance figures (response times, cache share, failure rate, request size, memory, processor, disconnections). It contains no message, no name and no identifier.
+Vercel, which receives it, sees your IP address while it is sent. The address is not in the report and is not passed on to PostHog, which keeps the report.
+It is optional and you can change your mind. Details, including how long it is kept: https://servitor.thanaen.dev/en/telemetry
+
+TEXT
+  # What was typed during the installation answers nothing.
+  local answer=; while read -rs -t 0.1 -n 1000 _; do :; done
+  read -r -t 120 -p "Envoyer ce rapport ? [o/N]   Send this report? [y/N] " answer || { answer=; say; }
+  case "${answer,,}" in o|oui|y|yes) choose on ;; *) choose off ;; esac
+}
+
+case "${1:-}" in
+  send) [ -n "${STATE_DIRECTORY:-}" ] || { say "« send » est réservé au service $UNIT."; exit 2; }; send ;;
+  show) [[ ${2:-} =~ ^([1-9][0-9]?)?$ ]] || { say "Usage : sudo servitor-telemetry show [1 à 99 jours]"; exit 2; }; show "${2:-}" ;;
+  on|off|ask) # shellcheck source=deploy/lib.sh
+    . "$ROOT/opt/servitor/current/deploy/lib.sh"; if [ "$1" = ask ]; then ask; else choose "$1"; fi ;;
+  *) say "Usage : sudo servitor-telemetry show [jours] | on | off"; exit 2 ;;
+esac

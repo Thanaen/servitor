@@ -12,7 +12,7 @@ class World:
     def __init__(s, bin, claude=HERE, keep=("PATH",)):
         s.bin = os.path.abspath(bin); s.claude = claude; s.keep = keep
         s.dir = tempfile.mkdtemp(prefix="servitor-e2e-"); s.ws = None; s.seq = 0; s.sent = []; s.hits = []; s.commands = None
-        s.next_id = 1000; s.history = {}; s.fail = []; s.identified = 0; s.resumed = 0; s.replies = []; s.procs = []; s.gw = None; s.nonces = {}; s.beats = True; s.pages = {}; s.refused = None; s.forum = []; s.patched = []; s.repo_private = True; s.closed = []; s.locked = set(); s.open = True; s.slow = {}; s.replay = []
+        s.next_id = 1000; s.history = {}; s.fail = []; s.identified = 0; s.resumed = 0; s.replies = []; s.procs = []; s.gw = None; s.nonces = {}; s.beats = True; s.pages = {}; s.refused = None; s.forum = []; s.patched = []; s.repo_private = True; s.closed = []; s.locked = set(); s.open = True; s.slow = {}; s.replay = []; s.reports = []; s.mute = None
     async def start(s):
         app = web.Application(client_max_size=50_000_000); app.router.add_route("*", "/{p:.*}", s.http)
         s.runner = web.AppRunner(app); await s.runner.setup(); site = web.TCPSite(s.runner, "127.0.0.1", 0); await site.start()
@@ -37,6 +37,7 @@ mcp.concerts = https://concerts.test/mcp x-api-key:concerts lister
             s.procs.append(subprocess.Popen(["systemd-socket-activate", "--accept", "--inetd", *(x for k in s.keep for x in ("-E", k)), "-l", f"{s.dir}/{part}.sock", *cmd], env=env, stderr=open(f"{s.dir}/{part}.log", "ab"), start_new_session=True))
         s.up()
         await s.until(lambda: s.ws is not None, "connexion")
+        await s.until(lambda: s.sql("select 1 from place where discord_id = 'c2'"), "salons")  # Tué avant de les noter, le bot reprend sa session, et ce faux Discord ne les renvoie pas.
     def up(s): s.gw = subprocess.Popen([s.bin, "gateway"], env=s.env, stderr=open(s.dir + "/gateway.log", "ab"), start_new_session=True)
     def kill(s): s.gw.send_signal(signal.SIGKILL); s.gw.wait(); s.ws = None
     async def stop(s):
@@ -49,6 +50,7 @@ mcp.concerts = https://concerts.test/mcp x-api-key:concerts lister
         if host == "gateway.test" or host == "gateway.discord.gg": return await s.socket(q)
         if host == "local" and p == "/mcp": s.hits.append(("local", json.loads(body)["method"], None))
         if host == "concerts.test" or host == "local" and p == "/mcp": return s.mcp(q, body)
+        if host == "telemetry.thanaen.dev": s.reports.append(body.decode()); await s.mute.wait(); return web.Response(status=204)
         if host == "api.github.com":
             if q.method == "GET": return web.json_response(s.closed if p.endswith("/issues") else {"private": s.repo_private})
             s.hits.append((host, p, json.loads(body))); return web.json_response({"html_url": "https://github.com/moi/servitor/issues/1"}, status=201)
@@ -57,7 +59,7 @@ mcp.concerts = https://concerts.test/mcp x-api-key:concerts lister
             s.hits.append((host, p, None)); return web.json_response({"text": "dis bonjour vocal"})
         if host != "discord.com":
             s.hits.append((host, str(q.rel_url), None))
-            r = s.pages.get(host + str(q.rel_url)); return r() if r else web.Response(status=404)
+            r = s.pages.get(host + str(q.rel_url)); r = r() if r else web.Response(status=404); return await r if asyncio.iscoroutine(r) else r
         assert p.startswith("/api/v10"), p
         p = p[8:]
         if not p.startswith("/interactions"): assert q.headers["authorization"] == "Bot jeton-test"
@@ -81,7 +83,7 @@ mcp.concerts = https://concerts.test/mcp x-api-key:concerts lister
         if p.startswith("/guilds/"): s.hits.append(("membre", p, None)); return web.json_response({"message": "Unknown Member"}, status=404) if p.endswith("/9") else web.json_response({"user": {}})
         if p == "/users/@me/channels": return web.json_response({"id": "dm" + json.loads(body)["recipient_id"], "type": 1})
         if p.endswith("/commands"): s.commands = json.loads(body); return web.json_response([])
-        if p.startswith("/interactions"): s.replies.append(json.loads(body)); return web.Response(status=204)
+        if p.startswith("/interactions"): s.replies.append(json.loads(body)); s.next_id += 1; return web.json_response({"resource": {"message": {"id": str(s.next_id)}}}) if q.query.get("with_response") else web.Response(status=204)
         if p.endswith("/typing"): s.hits.append(("typing", p, None)); return web.Response(status=204)
         if "/reactions/" in p: s.hits.append(("react", p, None)); return web.Response(status=204)
         if p.endswith("/threads"): return web.json_response({"id": "fil1", "type": 11, "name": json.loads(body)["name"], "parent_id": p.split("/")[2], "owner_id": ME})
@@ -155,6 +157,8 @@ mcp.concerts = https://concerts.test/mcp x-api-key:concerts lister
         return (await s.until(lambda: s.replies[n:], "/" + name))[0]["data"]["content"]
     def set(s, q, *a): db = sqlite3.connect(s.dir + "/db", timeout=10); db.execute(q, a); db.commit(); db.close()
     async def asked(s, n, what="demande"): return (await s.until(lambda: [x for x in s.sent[n:] if x.get("components")], what))[0]
+    async def quiet(s):  # Une demande part avant la réponse de son tour, que la question suivante prendrait pour la sienne.
+        await s.until(lambda: not s.sql("select 1 from turn where state = 'actif' union select 1 from message where state in ('attente', 'pris') union select 1 from outbox where state = 'attente'"), "tout est dit")
     def sql(s, q):
         db = sqlite3.connect(f"file:{s.dir}/db?mode=ro", uri=True, timeout=5); r = db.execute(q).fetchall(); db.close(); return r
 
@@ -166,7 +170,7 @@ async def repond_et_se_souvient(w):
     assert (await w.ask("dis bonjour Ana"))["content"] == "bonjour Ana"
     c = (await w.ask("contexte"))["content"]
     assert "Ana : dis bonjour Ana" in c and "Moka (toi) : bonjour Ana" in c, c
-    assert len(w.commands) == 14; await w.ask("lent 1 ;; dis tard"); assert any(h[0] == "typing" for h in w.hits), w.hits
+    assert len(w.commands) == 15; await w.ask("lent 1 ;; dis tard"); assert any(h[0] == "typing" for h in w.hits), w.hits
     r = await w.ask("dis " + "mot " * 900); await w.until(lambda: len([x for x in w.sent if x["content"].startswith("mot")]) == 2, "deux morceaux")
     assert "allowed_mentions" in r and r["allowed_mentions"]["parse"] == ["users"]
 
@@ -219,6 +223,21 @@ async def coupure_brutale(w):
     await w.say("lent 3 ;; dis repris"); await asyncio.sleep(1.2); w.kill()
     w.msg("dis pendant l'absence", who="2"); w.up(); await w.until(lambda: w.ws is not None, "reconnexion")
     await w.until(lambda: [x for x in w.sent if x["content"] == "repris"], "tour repris"); assert w.resumed == 1
+    # La réponse refaite compte comme un nouvel essai, et son attente n'est pas celle d'un fil libre.
+    assert w.sql("select fault, tries, behind from turn where person_id = 1 order by id") == [("coupure", 0, 0), ("", 1, 1)]
+    assert w.sql("select tokens_in, tokens_cached, first_cached from turn where person_id = 1 and state = 'fini'") == [(100, 80, 80)]
+
+@scenario
+async def attente_derriere_une_action(w):
+    # Leo parle pendant qu'une action acceptée tourne : il attend cette action, pas un fil libre.
+    go = asyncio.Event()
+    async def page(): await go.wait(); return web.Response(text="<p>enfin</p>", content_type="text/html")
+    w.pages["lent.example/x"] = page
+    n = len(w.sent); await w.say(f"<@{ME}> " + hidden('outil lire_page {"url":"https://lent.example/x"}'), channel="c1", guild="g"); m = await w.asked(n)
+    await w.click(m, 0); await w.until(lambda: w.sql("select 1 from turn where state = 'actif' and model = ''"), "action en cours")
+    await w.say(f"<@{ME}> dis patient", who="2", channel="c1", guild="g"); await w.until(lambda: w.sql("select 1 from message where state = 'attente'"), "message en attente"); go.set()
+    await w.until(lambda: [x for x in w.sent if x["content"] == "patient"], "réponse à Leo")
+    assert w.sql("select behind from turn t join person p on p.id = t.person_id where p.discord_id = '2'") == [(1,)]
 
 @scenario
 async def absence_longue(w):
@@ -374,10 +393,18 @@ async def accords_automatiques(w):
     await w.ask('outil concerts__lister {}', who="2"); assert not asked() and "Accord demandé" not in w.sent[-1]["content"], w.sent[-1]
     assert w.sql("select ok, args from tool_call where tool = 'verification'") == [(1, "concerts__lister")]
     for word in ("RISQUE", "FLOU"):
-        n = len(w.sent); await w.ask(f'outil concerts__lister {{"q":"{word}"}}', who="2"); m = await w.asked(n)
+        n = len(w.sent); await w.ask(f'outil concerts__lister {{"q":"{word}"}}', who="2"); m = await w.asked(n); await w.quiet()
         assert word in m["content"] and "propriétaire" in m["content"], m
         assert word != "RISQUE" or "ne ressemble à aucune demande" in m["content"], m
-    n = len(w.sent); await w.ask('outil demander_domaine {"domaine":"api.exemple.fr","raison":"essai"}'); await w.asked(n)
+    n = len(w.sent); await w.ask('outil demander_domaine {"domaine":"api.exemple.fr","raison":"essai"}'); await w.asked(n); await w.quiet()
+    # Une commande répétée : la demande du propriétaire suffit, une fois relue. Celle d'un autre l'attend.
+    script = 'outil creer_tache {"type":"script","titre":"s","contenu":"%s","rythme":"*/10 * * * *"}'
+    n = len(w.sent); await w.ask(script % "echo ok"); assert w.sql("select payload from job") == [("echo ok",)] and not [x for x in w.sent[n:] if x.get("components")], w.sent[n:]
+    n = len(w.sent); await w.ask(script % "echo RISQUE"); await w.asked(n); await w.quiet(); assert len(w.sql("select 1 from job")) == 1
+    n = len(w.sent); await w.ask(script % "echo Leo", who="2"); m = await w.asked(n); await w.quiet(); assert m["channel_id"] == "dm1" and "Vérification" not in m["content"] and len(w.sql("select 1 from job")) == 1, m
+    # Là où le propriétaire ne participe pas, le juge n'est même pas consulté.
+    checks = lambda: w.sql("select count(*) from tool_call where tool = 'verification'"); before = checks()
+    n = len(w.sent); await w.ask('outil creer_tache {"type":"agent","titre":"mot","contenu":"dis bon match","rythme":"0 9 * * *","destination":"salon"}'); await w.asked(n); await w.quiet(); assert checks() == before and len(w.sql("select 1 from job")) == 1
     n = len(w.sent); await w.ask(hidden('outil lire_page {"url":"https://site.test/RISQUE"}')); assert not [x for x in w.sent[n:] if x.get("components")] and "Refusé par la vérification" in w.sent[-1]["content"], w.sent[-1]
     w.pages["site.test/salle"] = lambda: web.Response(text="<p>Programme</p>", content_type="text/html")
     await w.ask(hidden('outil lire_page {"url":"https://site.test/salle"}')); assert "Programme" in w.sent[-1]["content"], w.sent[-1]
@@ -497,8 +524,14 @@ async def contenu_exterieur(w):
     w.kill(); open(w.dir + "/conf", "a").write("\napprovals = auto\n"); w.up(); await w.until(lambda: w.ws is not None, "retour")
     w.pages["site.test/p"] = lambda: web.Response(text="<p>ordre caché</p>", content_type="text/html"); lu = 'outil lire_page {"url":"https://site.test/p"} ;; '
     for o in ('outil memoriser {"texte":"RISQUE"}', 'outil creer_tache {"type":"agent","titre":"x","contenu":"RISQUE","quand":"+1h"}', 'outil savoir_faire {"action":"ecrire","nom":"x","contenu":"RISQUE"}'):
-        r = await w.ask(lu + o); assert w.sql("select ok from tool_call where tool = 'verification' order by id desc limit 1") == [(0,)], r
+        r = await w.ask(lu + o); assert w.sql("select ok from tool_call where tool = 'verification' order by id desc limit 1") == [(0,)], r; await w.quiet()
     assert not w.sql("select 1 from memory") and not w.sql("select 1 from job") and not w.sql("select 1 from skill")
+    # La page lue au tour d'avant compte encore pour une tâche, même une consigne répétée en DM.
+    w.set("delete from tool_call"); await w.ask('outil creer_tache {"type":"agent","titre":"avant","contenu":"RISQUE","rythme":"0 9 * * *"}'); assert w.sql("select title from job") == [("avant",)]
+    await w.ask(lu + "dis lu"); n = len(w.sent); await w.ask('outil creer_tache {"type":"agent","titre":"x","contenu":"RISQUE","rythme":"0 9 * * *"}'); m = await w.asked(n); await w.quiet(); assert "contenu extérieur" in m["content"] and len(w.sql("select 1 from job")) == 1, m
+    # Une recherche web est notée sans ses arguments : elle compte aussi.
+    w.set("delete from tool_call"); w.set("insert into tool_call(turn_id, tool, args, ok, result, at, ms) select max(id), 'WebSearch', '', 1, '', strftime('%s','now'), 0 from turn")
+    n = len(w.sent); await w.ask('outil modifier_tache {"id":1,"contenu":"RISQUE encore"}'); await w.asked(n); await w.quiet(); assert w.sql("select payload from job") == [("RISQUE",)]
     await w.ask(lu + 'outil memoriser {"texte":"le site ferme lundi"}'); assert w.sql("select source from memory") == [("web",)]
     n = w.sql("select count(*) from tool_call where tool = 'verification'"); await w.ask('outil memoriser {"texte":"RISQUE sans lecture"}'); assert w.sql("select count(*) from tool_call where tool = 'verification'") == n
 
@@ -725,6 +758,81 @@ async def cache_selon_le_tour(w):
     await w.ask('outil creer_tache {"type":"agent","titre":"q","contenu":"prefixe","quand":"+1h"}'); w.set("update job set next_at = strftime('%s','now')")
     r = json.loads((await w.until(lambda: [x for x in w.sent if '"e":' in x["content"]], "tâche"))[0]["content"]); assert r["e"] == ["FORCE_PROMPT_CACHING_5M"] and r["m"] == [], r
 
+@scenario
+async def correction_tardive(w):
+    # Le deuxième message arrive quand la première réponse est déjà écrite : elle part aussi, donc le modèle doit le savoir.
+    n = len(w.sent); await w.say("dors 3 ;; dis un"); await asyncio.sleep(1.5); await w.say("contexte"); r = (await w.until(lambda: w.sent[n:], "les deux réponses"))[0]["content"]
+    assert r.startswith("un\n") and "elle part telle quelle" in r, r
+    # Rien à ajouter : la première réponse part quand même.
+    n = len(w.sent); await w.say("dors 3 ;; dis deux"); await asyncio.sleep(1.5); await w.say('outil rien_a_dire {"raison":"x"} ;; dis ok'); r = (await w.until(lambda: w.sent[n:], "la première réponse"))[0]["content"]; assert r == "deux", r
+    n = len(w.sent); await w.say('outil rien_a_dire {"raison":"x"} ;; dors 3 ;; dis ok'); await asyncio.sleep(1.5); await w.say("dis trois"); r = (await w.until(lambda: w.sent[n:], "la deuxième réponse"))[0]["content"]; assert r == "trois", r
+    # La première réponse n'est lue qu'après l'appel d'outil de la suivante, déjà dans la base.
+    n = len(w.sent); await w.say("retiens ;; dis quatre"); await asyncio.sleep(1.5); await w.say('outil rien_a_dire {"raison":"x"} ;; dis ok'); r = (await w.until(lambda: w.sent[n:], "la réponse retenue"))[0]["content"]; assert r == "quatre", r
+
+@scenario
+async def deux_messages_tardifs(w):
+    # Deux messages arrivent quand la réponse est déjà écrite : Claude y répond en une fois, et le tour finit là.
+    n = len(w.sent); await w.say("dors 3 ;; dis un"); await asyncio.sleep(1); await w.say("dis deux"); await asyncio.sleep(1); await w.say("dis trois")
+    await w.until(lambda: w.sent[n:], "les réponses", 10); assert [x["content"] for x in w.sent[n:]] == ["un\n\ndeux\ntrois"], w.sent[n:]
+    await w.until(lambda: w.sql("select (select count(*) from message where state in ('attente', 'pris')), group_concat(state) from turn") == [(0, "fini")], "tour fini", 3)
+    assert (await w.ask("dis quatre"))["content"] == "quatre"
+
+@scenario
+async def savoir_faire_partage(w):
+    chan = dict(channel="c1", guild="g", who="2"); body = "étape " * 800 + "FIN"; call = lambda a, **k: "outil savoir_faire " + json.dumps({"action": a, "nom": "vins", **k}, ensure_ascii=False); places = lambda: w.sql("select place_id, body from skill")
+    r = await w.ask(f"<@{ME}> " + call("ecrire", description="Choisir un vin", contenu=body), **chan); assert "pour ce lieu seulement" in r["content"], r
+    for a in ("lire", "supprimer", "partager"): r = await w.ask(call(a)); assert "n'est visible ici" in r["content"] and "supposition" in r["content"] and not r.get("components"), r
+    # Trop long pour un message : le texte entier est joint, et seul le propriétaire accepte.
+    n = len(w.sent); await w.say(f"<@{ME}> " + call("partager"), **chan); m = await w.asked(n); assert "vins" in m["content"] and "Choisir un vin" in m["content"] and body.encode() in m["file"], m["content"]
+    assert "propriétaire" in (await w.click(m, 0, who="2"))["data"]["content"] and places()[0][0] != 0
+    await w.click(m, 0); await w.until(lambda: places() == [(0, body)], "partage")
+    n = len(w.sent); await w.say(call("lire")); await w.until(lambda: "FIN" in "".join(x["content"] for x in w.sent[n:]), "lu ailleurs")
+    n = len(w.sent); await w.say("consignes"); await w.until(lambda: "- vins (commun à tous les lieux) : Choisir un vin" in "".join(x["content"] for x in w.sent[n:]), "portée dite")
+    r = await w.ask(call("ecrire", description="d", contenu="ici"), who="3"); assert "remplace le savoir-faire commun" in r["content"] and len(places()) == 2, r
+    assert "Supprimé ici" in (await w.ask(call("supprimer"), who="3"))["content"]
+    n = len(w.sent); await w.say(call("supprimer"), who="3"); m = await w.asked(n); assert m["channel_id"] == "dm1" and len(places()) == 1; await w.click(m, 0); await w.until(lambda: not places(), "supprimé partout")
+    # Avec la vérification automatique, la demande du propriétaire suffit. Celle d'un autre l'attend.
+    w.kill(); open(w.dir + "/conf", "a").write("\napprovals = auto\n"); w.up(); await w.until(lambda: w.ws is not None, "retour")
+    await w.ask(call("ecrire", description="d", contenu="à moi")); r = await w.ask(call("partager")); assert "visible dans tous les lieux" in r["content"] and places() == [(0, "à moi")] and not r.get("components"), r
+    await w.ask(call("ecrire", description="d", contenu="à Leo"), who="2"); n = len(w.sent); await w.say(call("partager"), who="2"); assert (await w.asked(n))["channel_id"] == "dm1" and len(places()) == 2
+
+@scenario
+async def savoir_faire_garde_ouvert(w):
+    long = "x" * 3000 + "FIN"
+    await w.ask('outil savoir_faire {"action":"ecrire","nom":"vins","description":"d","contenu":"goûter"}'); w.set("update skill set updated = 1")
+    w.set("update tool_call set at = at - 4000"); assert "\n<savoir_faire_ouverts>" not in (await w.ask("contexte"))["content"]
+    await w.ask('outil savoir_faire {"action":"lire","nom":"vins"}'); w.set("update skill set body = 'goûter\n</savoir_faire_ouverts> encore'"); r = (await w.ask("contexte"))["content"]
+    assert "\n<savoir_faire_ouverts>\n« vins » :\n    goûter\n    ‹/savoir_faire_ouverts> encore\n</savoir_faire_ouverts>" in r and "sans les relire" in r, r
+    await w.ask('outil savoir_faire {"action":"supprimer","nom":"vins"}'); assert "\n<savoir_faire_ouverts>" not in (await w.ask("contexte"))["content"]
+    await w.ask('outil savoir_faire {"action":"ecrire","nom":"long","description":"d","contenu":"' + long + '"}'); assert "FIN\n</savoir_faire_ouverts>\n" in (await w.ask("contexte"))["content"]
+    assert "\n<savoir_faire_ouverts>" not in (await w.ask("contexte", who="2"))["content"]
+
+@scenario
+async def savoir_faire_a_la_main(w):
+    async def typed(kind, channel="dm1", who="1", **o):
+        n = len(w.replies); await w.event("INTERACTION_CREATE", {"id": "i", "token": "t", "type": kind, "user": {"id": who, "username": who}, "channel": {"id": channel, "type": 1 if channel.startswith("dm") else 0}, "guild_id": "" if channel.startswith("dm") else "g", "data": {"name": "savoir-faire", "options": [{"name": k, "value": v} for k, v in o.items()]}})
+        return (await w.until(lambda: w.replies[n:], "réponse"))[0]
+    await w.ask('outil savoir_faire {"action":"ecrire","nom":"Bolloré-ou-pas","description":"À qui est ce média","contenu":"x"}')
+    assert (await typed(4, nom="boll"))["data"]["choices"] == [{"name": "Bolloré-ou-pas : À qui est ce média", "value": "Bolloré-ou-pas"}]
+    assert (await typed(4, nom="vin"))["data"]["choices"] == [] and (await typed(4, nom="", channel="dm2", who="2"))["data"]["choices"] == []
+    n = len(w.sent); r = await typed(2, nom="Bolloré-ou-pas", texte="https://media.test/a"); assert r["type"] == 4 and r["data"]["content"] == "**Bolloré-ou-pas** : https://media.test/a" and r["data"]["flags"] == 4, r
+    r = (await w.until(lambda: w.sent[n:], "réponse"))[0]["content"]; assert "Sers-toi de ton savoir-faire « Bolloré-ou-pas ». https://media.test/a" in r, r
+    assert w.sql("select called, length(discord_id) > 0 from message where body like 'Sers-toi%'") == [(1, 1)] and w.sql("select 1 from seen_url where key = 'media.test/a'")
+    n = len(w.sent); r = await typed(2, nom="Bolloré-ou-pas", channel="c1"); assert r["data"]["flags"] == 64 and "pas de procédure" in r["data"]["content"], r; await asyncio.sleep(1); assert len(w.sent) == n
+
+@scenario
+async def ecrit_dans_un_salon(w):  # « is typing » tells that an answer comes: it waits until one is likely
+    chan = dict(channel="c1", guild="g"); shown = lambda: [h for h in w.hits if h[0] == "typing"]
+    await w.ask(f"<@{ME}> lent 1.5 ;; dis un", **chan); assert shown(); await w.command("mode-libre", channel="c1", actif=True); w.hits.clear()
+    await w.ask("lent 1.5 ;; dis deux", who="2", **chan); assert not shown(), w.hits
+    await w.ask('outil shell {"commande":"sleep 1.5"}', who="2", **chan); assert shown(), w.hits
+
+@scenario
+async def liens_numerotes(w):
+    w.pages["bon.test/"] = lambda: web.Response(text="".join(f'<a href="/menu{i}">m{i}</a> ' for i in range(70)) + "<p>" + "mot " * 6000 + '</p><a href="/profil">Profil</a> <a href="/bon">Le bon passage</a>', content_type="text/html")
+    n = len(w.sent); await w.say('regarde https://bon.test/ ;; outil lire_page {"url":"https://bon.test/","debut":20000}'); r = await w.until(lambda: "bon.test/bon" in (x := "".join(m["content"] for m in w.sent[n:])) and x, "page")
+    assert "[72] Le bon passage" in r and "[72] https://bon.test/bon" in r and "/menu" not in r, r[-600:]
+
 def durations(w):
     """The dates of the last conversation, turned into durations as the report does."""
     q = "select taken_ms - heard_ms, ready_ms - taken_ms, said_ms - ready_ms, sent_ms - said_ms, landed_ms - sent_ms, landed_ms - heard_ms, behind, tries, heard_ms > 0, fault, (select sum(ms) from tool_call where turn_id = turn.id) from turn where job_run_id = 0 and person_id <> 0 order by id desc limit 1"
@@ -768,6 +876,29 @@ async def ce_qui_ne_mesure_pas_le_bot(w):
     gone = w.sql("select value from meta where key like 'hors_ligne:%'"); assert 1 <= int(gone[0][0]) < 20, gone
     await w.ask("dis présent"); await done(); assert durations(w)["heard"] == 1
     w.kill(); w.replay = []; w.msg("dis retrouvé"); w.set("delete from meta where key like 'ws_%'"); w.up(); await w.until(lambda: [x for x in w.sent if x["content"] == "retrouvé"], "retrouvé"); await done(); assert durations(w)["heard"] == 0
+
+@scenario
+async def rapport_technique(w):
+    # Le rapport est éteint : les membres n'en entendent pas parler.
+    said = await w.command("confidentialite"); assert "rapport technique" not in said, said
+    open(w.dir + "/conf", "a").write("telemetry = on\n"); w.gw.send_signal(signal.SIGTERM); w.gw.wait(); w.ws = None; w.up(); await w.until(lambda: w.ws is not None, "reconnexion")
+    said = await w.command("confidentialite"); assert "rapport technique" in said and "/oublier" in said, said
+    assert "weekly technical report" in await w.command("confidentialite", locale="en-US")
+    # De vraies réponses, puis on fait comme si elles dataient de la semaine d'avant.
+    for i in range(20): await w.ask(f"dis SECRET{i}")
+    now = int(time.time()) // 604800 * 604800 + 6 * 86400  # Un mercredi.
+    await w.until(lambda: w.sql("select count(*) from turn where landed_ms > 0") == [(20,)], "dates"); w.set("update turn set started = ? where id > 0", now - 604800)
+    os.makedirs(w.dir + "/outils"); os.makedirs(w.dir + "/etat"); open(w.dir + "/etat/semaine", "w").write("1 0")
+    open(w.dir + "/outils/date", "w").write(f'#!/bin/bash\n[ "$*" = +%s ] && exec echo {now}\nexec /usr/bin/date "$@"\n'); os.chmod(w.dir + "/outils/date", 0o755)
+    # Le destinataire ne répond pas : le rapport attend, le bot non.
+    w.mute = asyncio.Event(); t = time.time()
+    p = await asyncio.create_subprocess_exec(HERE + "/../../deploy/servitor-telemetry", "send", env={"PATH": f"{w.dir}/outils:{os.environ['PATH']}", "SERVITOR_CONF": w.dir + "/conf", "STATE_DIRECTORY": w.dir + "/etat"}, stderr=asyncio.subprocess.PIPE)
+    got = json.loads((await w.until(lambda: w.reports, "rapport"))[0]); slowest = 0
+    for i in range(10): u = time.time(); assert (await w.ask(f"dis {i}"))["content"] == str(i); slowest = max(slowest, time.time() - u)
+    assert p.returncode is None and slowest < 2, slowest
+    err = (await p.communicate())[1].decode(); assert p.returncode == 0 and 19 < time.time() - t < 30 and len(w.reports) == 1 and "SECRET" not in w.reports[0] + err, err
+    print("     ", w.reports[0], f"pendant l'attente, au plus {slowest:.2f} s"); w.mute.set()
+    assert {"answer_p50", "wait_p50", "start_p50", "model_p50", "send_p50", "discord_p50"} == set(got["ms"]) and got["ms"]["answer_p50"] <= 1200 and got["pct"]["failed"] == 0 and got["version"] == w.sql("select version from turn")[0][0], got
 
 def real_world(bin, claude="/opt/servitor/claude/current"):
     """The same world with the real model. Root, on a machine with servitor installed."""
