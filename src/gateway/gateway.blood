@@ -1,7 +1,7 @@
 namespace servitor.app
 
 /// The service that talks to Discord, keeps the database and decides every right.
-/// Each thread has its own connection to the database, and they share nothing else.
+/// Each thread has its own connection to the database, and they share nothing else but the bells.
 pub fn gateway(c: Config) needs { std.tasks.Tasks, http.Client, http.HostLookup, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { bsqlite.Error, std.sys.IoError } {
     let db = servitor.store.open(c.db)?
     defer bsqlite.Database.close(move db)
@@ -25,13 +25,15 @@ pub fn gateway(c: Config) needs { std.tasks.Tasks, http.Client, http.HostLookup,
     // kept for conversations, so automations never make people wait.
     let workers = c.workers + 1
     let first_worker = 3 + SENDERS
+    let bells = Bells.new(workers)
+    defer Bells.release(move bells)
     let all = first_worker + workers * 2
     std.tasks.for_n_unordered(all, all, { i =>
-        if i == 0 { thread(c, bot, "discord", 0) }
-        else if i == 1 { thread(c, bot, "horloge", 0) }
-        else if i == 2 { thread(c, bot, "services", 0) }
-        else if i < first_worker { thread(c, bot, "envoi", i - 3) }
-        else if i < first_worker + workers { thread(c, bot, "travail", i - first_worker) }
+        if i == 0 { thread(c, bot, bells, "discord", 0) }
+        else if i == 1 { thread(c, bot, bells, "horloge", 0) }
+        else if i == 2 { thread(c, bot, bells, "services", 0) }
+        else if i < first_worker { thread(c, bot, bells, "envoi", i - 3) }
+        else if i < first_worker + workers { thread(c, bot, bells, "travail", i - first_worker) }
         else { tools_thread(c, bot, door) }
     })
 }

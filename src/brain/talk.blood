@@ -143,7 +143,7 @@ priv fn follow(mut db: bsqlite.Database, c: Config, bot: Bot, q: Question, searc
     let sent: i64 = 1
     let hush = Hush {}
     let taken: i64 = 0
-    let last_typing: i64 = 0
+    let last_typing: i64 = if q.channel.is_empty() || q.unsure { 0 } else { typing(c, bot.token, q.channel); began }
     let unsure = q.unsure
     let stopping: i64 = 0
     let last_error: str = ""

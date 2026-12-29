@@ -41,6 +41,7 @@ mcp.concerts = https://concerts.test/mcp x-api-key:concerts lister
     def up(s): s.gw = subprocess.Popen([s.bin, "gateway"], env=s.env, stderr=open(s.dir + "/gateway.log", "ab"), start_new_session=True)
     def kill(s): s.gw.send_signal(signal.SIGKILL); s.gw.wait(); s.ws = None
     async def stop(s):
+        s.mute = False
         for p in [s.gw, *s.procs]:
             try: os.killpg(p.pid, signal.SIGKILL)
             except ProcessLookupError: pass
@@ -85,7 +86,10 @@ mcp.concerts = https://concerts.test/mcp x-api-key:concerts lister
         if p == "/users/@me/channels": return web.json_response({"id": "dm" + json.loads(body)["recipient_id"], "type": 1})
         if p.endswith("/commands"): s.commands = json.loads(body); return web.json_response([])
         if p.startswith("/interactions"): s.replies.append(json.loads(body)); s.next_id += 1; return web.json_response({"resource": {"message": {"id": str(s.next_id)}}}) if q.query.get("with_response") else web.Response(status=204)
-        if p.endswith("/typing"): s.hits.append(("typing", p, None)); return web.Response(status=204)
+        if p.endswith("/typing"):
+            s.hits.append(("typing", p, None))
+            while s.mute: await asyncio.sleep(0.1)
+            return web.Response(status=204)
         if "/reactions/" in p: s.hits.append(("react", p, None)); return web.Response(status=204)
         if p.endswith("/threads"): return web.json_response({"id": "fil1", "type": 11, "name": json.loads(body)["name"], "parent_id": p.split("/")[2], "owner_id": ME})
         m = re.match(r"/channels/([^/]+)/messages$", p)
@@ -742,6 +746,19 @@ async def conversation_pendant_une_tache(w):
     await w.ask('outil creer_tache {"type":"agent","titre":"q","contenu":"lent 5","quand":"+1h"}'); w.set("update job set next_at = strftime('%s','now')")
     await w.until(lambda: w.sql("select 1 from turn where job_run_id <> 0 and state = 'actif'"), "tâche lancée"); t = time.time(); assert (await w.ask("dis je suis là"))["content"] == "je suis là" and time.time() - t < 4
     await w.until(lambda: w.sql("select 1 from turn where job_run_id <> 0 and state <> 'actif'"), "tâche finie")
+
+@scenario
+async def questions_pendant_des_taches(w):  # automations fill every worker they may have, and more wait: each question still finds the first worker free
+    await w.ask("dis x", who="2"); await w.ask('outil creer_tache {"type":"agent","titre":"q","contenu":"lent 40","quand":"+1h"}')
+    w.set("insert into job(id, place_id, person_id, kind, title, payload, tz, next_at, state, created) select j.id + p.id, p.id, j.person_id, j.kind, j.title, j.payload, j.tz, j.next_at, j.state, j.created from job j, place p where p.id <> j.place_id")
+    w.set("update job set next_at = strftime('%s','now')"); busy = lambda: (w.sql("select count(*) from turn where job_run_id <> 0 and state = 'actif'")[0][0], w.sql("select count(*) from job_run where state = 'attente'")[0][0])
+    await w.until(lambda: busy() == (3, 1), "trois tâches en cours, une en attente")
+    for i in range(5): t = time.time(); assert (await w.ask(f"dis {i}", who="3"))["content"] == str(i) and time.time() - t < 5 and busy() == (3, 1), (time.time() - t, busy())
+
+@scenario
+async def discord_muet(w):  # « écrit… » never gets its answer: neither the reply nor « stop » waits for it
+    w.mute = True; t = time.time(); assert (await w.ask("lent 3 ;; dis ok"))["content"] == "ok" and time.time() - t < 5, time.time() - t
+    await w.say("lent 20 ;; dis fini"); await asyncio.sleep(1.5); await w.say("stop"); await w.until(lambda: w.sql("select state from turn order by id desc limit 1")[0][0] == "arrete", "arrêt", 3)
 
 @scenario
 async def relecture_du_jour(w):
