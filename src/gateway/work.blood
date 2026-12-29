@@ -113,6 +113,21 @@ pub fn say_early(mut db: bsqlite.Database, turn_id: i64, n: i64, text: str, next
     }?
 }
 
+/// Tells who called the bot that the service of the model is why they wait. Once for a message, also after a crash or a second
+/// try: the nonce names it. False when nobody called, or when somebody said stop.
+pub fn say_stuck(mut db: bsqlite.Database, c: Config, turn_id: i64, began: i64) -> bool needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    db.transaction_immediate { mut d =>
+        let turn = match servitor.store.turn(mut d, turn_id)? { .Some(x) => x, .None => return false }
+        if turn.state != "actif" { return false }
+        let t = match context_of(mut d, turn)? { .Some(x) => x, .None => return false }
+        let first = servitor.store.first_called(mut d, t.place.id)?
+        if first.is_empty() { return false }
+        let body = pick(c.english, "Le service qui me sert de cerveau est surchargé ou ne répond pas. Je continue d'essayer.", "The service I use as a brain is overloaded or not answering. I keep trying.")
+        servitor.store.enqueue(mut d, servitor.store.Outgoing { place_id: t.place.id, body, reply_to: quoted_by(mut d, t, began)?, nonce: "w$first", remember: false }, wall())?
+        true
+    }?
+}
+
 /// Asks for the answer of a conversation. The cache mark is a gain, never a condition: refused, it is left out for six hours.
 priv fn answer(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.store.Turn, t: Ctx) -> Told needs { std.tasks.Tasks, http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
     let (content, stable) = talk_content(mut db, c, bot, t, wall())?
@@ -127,7 +142,7 @@ priv fn answer(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.sto
 }
 
 /// Why a turn failed, as the database names it.
-priv fn fault_name(o: Outcome) -> str { match o { .Failed(f) => match f.kind { .LoggedOut => "deconnecte", .NoQuota => "quota", .Broken => "panne" }, _ => "" } }
+priv fn fault_name(o: Outcome) -> str { match o { .Failed(f) => match f.kind { .LoggedOut => "deconnecte", .NoQuota => "quota", .Busy | .Broken => "panne" }, _ => "" } }
 
 priv fn talk(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.store.Turn, t: Ctx, taken_ms: i64) needs { std.tasks.Tasks, http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
     let began = wall()
@@ -135,13 +150,18 @@ priv fn talk(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.store
     let silent = told.silent
     let last = quoted_by(mut db, t, began)?
     let (state, error) = settle_brain(mut db, c, bot, told.outcome)?
+    // Said already, unless claude gave up at once. A second try is the last one: what follows says so.
+    let busy = match told.outcome { .Failed(f) => f.kind == .Busy, _ => false }
+    if busy && !servitor.store.already_tried(mut db, t.place.id)? { let _ = say_stuck(mut db, c, turn.id, began)? }
     db.transaction_immediate { mut d =>
+        // A stop that came with the refusal: nothing is tried again.
+        let stopped = busy && (match servitor.store.turn(mut d, turn.id)? { .Some(x) => x.state == "stop", .None => true })
         match told.outcome {
             .Said(text) => say_answer(mut d, t.place.id, turn.id, if silent { "" } else { text }, last, "t${turn.id}")?,
             .Stopped => {}
             // Nobody waits for an answer that nobody asked.
-            .Failed(f) => if !servitor.store.is_called(mut d, t.place.id)? {
-                if f.kind == .Broken && !servitor.store.already_tried(mut d, t.place.id)? { servitor.store.answer_later(mut d, t.place.id, wall(), wall(), .Failed)? }
+            .Failed(f) => if stopped { () } else if !servitor.store.is_called(mut d, t.place.id)? {
+                if (f.kind == .Broken || f.kind == .Busy) && !servitor.store.already_tried(mut d, t.place.id)? { servitor.store.answer_later(mut d, t.place.id, wall(), wall(), .Failed)? }
             } else { let why = put_off(mut d, c, t.place.id, f, wall() - began)?; if !why.is_empty() { servitor.store.enqueue(mut d, servitor.store.Outgoing { place_id: t.place.id, body: why, reply_to: last, nonce: "t${turn.id}-e", remember: false }, wall())? } }
         }
         servitor.store.close_taken(mut d, t.place.id)?
@@ -149,12 +169,22 @@ priv fn talk(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.store
     }?
 }
 
+/// How long what a busy service refused waits for its next try: from one to three minutes, longer with its age. The
+/// last one starts after half an hour. Then it is a failure like another.
+pub fn pause_of(f: Fault, age: i64) -> Option<i64> {
+    if f.kind == .Busy && age < 1800 { .Some(std.num.min(std.num.clamp(age / 3, 60, 180), 1800 - age)) } else { .None }
+}
+
 /// Decides when an answer that failed is tried again. Returns what the person must know, or nothing when they need not
 /// notice. `spent` is how long the failed try took, in seconds.
 priv fn put_off(mut db: bsqlite.Database, c: Config, place_id: i64, f: Fault, spent: i64) -> str from {} needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
     let now = wall()
-    if f.kind == .Broken {
-        if spent < 600 && !servitor.store.already_tried(mut db, place_id)? { servitor.store.answer_later(mut db, place_id, now, now, .Failed)?; return "" }
+    // A try that broke or was cut may have done something. Half an hour later nobody expects it again: at once, or not at all.
+    let tried = servitor.store.already_tried(mut db, place_id)?
+    let pause = if tried { Option<i64>.None } else { pause_of(f, now - servitor.store.called_at(mut db, place_id)?) }
+    match pause { .Some(s) => { servitor.store.answer_later(mut db, place_id, now + s, now, .Busy)?; return "" }, .None => {} }
+    if f.kind == .Broken || f.kind == .Busy {
+        if spent < 600 && !tried { servitor.store.answer_later(mut db, place_id, now, now, .Failed)?; return "" }
         return pick(c.english, "J'ai planté en te répondant, désolé. Je l'ai signalé pour que ce soit corrigé. Dis-moi « continue » et je reprends où j'en étais.", "I crashed while answering you, sorry. I reported it so it gets fixed. Say “continue” and I will pick up where I left off.")
     }
     let until = if f.kind == .NoQuota { std.num.max(meta_time(mut db, "quota_until")?, now + 300) } else { now + 300 }
@@ -192,6 +222,8 @@ priv fn settle_brain(mut db: bsqlite.Database, c: Config, bot: Bot, o: Outcome) 
                 for q in servitor.store.quotas(mut db, now)? { if q.1 >= 95 { until = std.num.max(until, std.num.min(q.2 + 60, now + 6 * 3600)) } }
                 servitor.store.set_meta(mut db, "quota_until", "$until")?
             }
+            // One title for a whole outage: the error may hold the number of a request.
+            if f.kind == .Busy { report(mut db, c, bot, pick(c.english, "Le service du modèle refuse les demandes", "The service of the model refuses requests"), f.why, false)? }
             if f.kind == .Broken { report(mut db, c, bot, pick(c.english, "Un tour a échoué : ${f.why}", "A turn failed: ${f.why}"), pick(c.english, "Erreur du cerveau pendant une réponse.", "Brain error during an answer."), false)? }
             ("echec", f.why.clone())
         }
@@ -234,8 +266,11 @@ priv fn run_task(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.s
         }
         .Stopped => end_task(mut db, c, turn, run_id, j, "arretee", pick(c.english, "arrêtée par quelqu'un", "stopped by someone"), told)?,
         .Failed(f) => {
+            // A stop that came with the refusal.
+            if (match servitor.store.turn(mut db, turn.id)? { .Some(x) => x.state == "stop", .None => true }) { end_task(mut db, c, turn, run_id, j, "arretee", pick(c.english, "arrêtée par quelqu'un", "stopped by someone"), told)?; return }
             // Claude is away: the run waits instead of failing.
-            if f.kind != .Broken { servitor.store.wait_again(mut db, run_id, if f.kind == .NoQuota { meta_time(mut db, "quota_until")? } else { wall() + 60 })?; servitor.store.end_turn(mut db, turn.id, "echec", error, wall(), told.used)?; return }
+            let pause = match servitor.store.first_due(mut db, run_id)? { .Some(due) => pause_of(f, wall() - due), .None => Option<i64>.None }
+            if pause is .Some(_) || f.kind == .LoggedOut || f.kind == .NoQuota { servitor.store.wait_again(mut db, run_id, if f.kind == .NoQuota { meta_time(mut db, "quota_until")? } else { wall() + (pause ?? 60) })?; servitor.store.end_turn(mut db, turn.id, "echec", error, wall(), told.used)?; return }
             // One more chance ten minutes later. The trace of what was done is in the context of the next try.
             // A frequent job simply waits for its next date, and its failures count.
             if (j.cron.is_empty() || j.next_at > wall() + 1200) && servitor.store.retry_run(mut db, run_id, wall() + 600)? { servitor.store.end_turn(mut db, turn.id, "echec", error, wall(), told.used)?; return }

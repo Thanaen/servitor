@@ -206,7 +206,7 @@ priv fn new_line(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, raw: ser
             }
         }
         if first.author.is_empty() { quoted = " (répond à un message que tu ne peux pas lire)" } else {
-            let o = written_voice(mut db, c, bot, t.place.discord_id, first)?
+            let o = written_voice(mut db, c, bot, t.place.discord_id, first, raw.called)?
             quoted = " (répond à ${flat(o.author)}${if o.job_id == 0 { "" } else { ", livraison de la tâche ${o.job_id}" }} : « ${quoted_text(servitor.domain.clip(o.body, 1500))} »)"
             if o.state != servitor.store.TAKEN { missing = show_images(c, o, mut to, 8) }
         }

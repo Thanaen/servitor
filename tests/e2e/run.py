@@ -671,6 +671,11 @@ async def vocal_ecrit(w):  # who calls the bot sees « is typing » while a voic
     await voice(True, who="2", referenced_message={"id": mine["id"], "author": {"id": ME}}, message_reference={"message_id": mine["id"]}, **chan)
     await w.command("mode-libre", channel="c1", actif=True); await voice(False, who="3", **chan)
     await w.say("dors 5 ;; dis un", who="3", **chan); await asyncio.sleep(1); await voice(True, f"<@{ME}>", who="3", **chan)  # called during a turn that nobody called
+    # The same in text, about a voice that nobody wrote down yet. Then « writes… » comes back while the answer is awaited.
+    w.set("insert into message(place_id, person_id, discord_id, author, body, files, state, at, called) select id, 1, 'v1', 'Ana', '', ?, 'vu', strftime('%s','now'), 0 from place where discord_id = 'c1'", json.dumps([{"name": "v.ogg", "type": "audio/ogg", "size": 7, "url": "https://cdn.test/v.ogg"}]))
+    await w.quiet(); n = len(w.sent); await w.say("dors 14 ;; dis deux", who="3", **chan); await asyncio.sleep(1); w.hits.clear(); await w.say(f"<@{ME}> dis trois", who="3", referenced_message={"id": "v1", "author": {"id": "1"}}, message_reference={"message_id": "v1"}, **chan)
+    await w.until(lambda: [h for h in w.hits if h[0] == "muet"], "envoi à la transcription"); await asyncio.sleep(1); assert not written() and len(shown()) == 1, w.hits
+    await w.until(lambda: len(shown()) > 1, "« écrit… » revient", 11); assert len(w.sent) == n; await w.until(lambda: len(w.sent) > n + 1, "réponses")
 
 @scenario
 async def forums(w):
@@ -919,6 +924,18 @@ async def jeton_refuse(w):
     assert w.gw.poll() is None and w.refused == 1, w.refused
 
 @scenario
+async def cerveau_sature(w):  # the service of the model refuses for a while: told once to who called, also after a crash, and the answer still comes
+    chan = dict(channel="c1", guild="g"); said = lambda ch: [x["content"] for x in w.sent if x["channel_id"] == ch]; told = "Le service qui me sert de cerveau est surchargé ou ne répond pas. Je continue d'essayer."
+    t = time.time(); await w.say("sature 26 ;; dis un"); await w.until(lambda: said("dm1"), "prévenu", 40); assert 24 < time.time() - t < 29 and said("dm1") == [told], w.sent
+    w.kill(); w.up(); await w.until(lambda: w.ws is not None, "retour")
+    await w.command("mode-libre", channel="c1", actif=True)
+    # Two refusals then a long thought are not a failure. Nobody called in the room. The last request got no answer, and neither does the next one.
+    await w.say("sature 2 ;; dors 28 ;; dis deux", who="2"); await w.say("sature 26 ;; dis trois", who="2", **chan); await w.say("sans_reponse ;; dors 28 ;; dis quatre", who="3")
+    await w.until(lambda: "un" in said("dm1") and "deux" in said("dm2") and "trois" in said("c1") and "quatre" in said("dm3"), "réponses", 60); assert w.sql("select called from message where body like 'sature%trois'") == [(0,)]
+    assert (said("dm1"), said("dm2"), said("c1"), said("dm3")) == ([told, "un"], ["deux"], ["trois"], [told, "quatre"]), w.sent
+    n = len(w.sent); assert told not in (await w.ask("contexte"))["content"]; await w.ask("sans_reponse ;; dors 2 ;; dis cinq"); assert len(w.sent) == n + 2, w.sent[n:]
+
+@scenario
 async def quota_epuise(w):
     await w.ask('outil creer_tache {"type":"agent","titre":"q","contenu":"epuise","quand":"+1h"}'); w.set("update job set next_at = strftime('%s','now')")
     await w.until(lambda: w.sql("select state from job_run where not_before > strftime('%s','now') + 600") == [("attente",)], "attente"); n = w.sql("select count(*) from turn")[0][0]
@@ -1002,6 +1019,46 @@ async def pannes_sans_perte(w):
     await w.ask('outil creer_tache {"type":"agent","titre":"q","contenu":"panne","quand":"+1h"}'); w.set("update job set next_at = strftime('%s','now')")
     await w.until(lambda: w.sql("select state, tries from job_run") == [("attente", 1)], "deuxième chance"); w.set("update job_run set not_before = 0")
     await w.until(lambda: [x for x in w.sent if "a échoué" in x["content"]], "échec annoncé")
+
+@scenario
+async def frein_passager(w):  # the service is busy: each place and each automation waits for its own next try, and the others do not wait
+    k = os.path.basename(w.dir) + "-busy"; f = "/tmp/" + k; open(f, "w").close(); said = lambda t: [x for x in w.sent if t in x["content"]]; now = "strftime('%s','now')"
+    held = lambda: w.sql("select place_id, not_before - " + now + " from message where state = 'attente'"); tries = lambda: w.sql("select count(*) from turn where fault = 'panne'")[0][0]
+    await w.ask('outil creer_tache {"type":"agent","titre":"t","contenu":"tant_que ' + k + ' tâche faite","quand":"+1h"}'); n = len(w.sent)
+    await w.say(f"tant_que {k} un"); await w.say(f"tant_que {k} pour dm3", channel="dm3", who="3"); w.set("update job set next_at = " + now)
+    await w.until(lambda: len(held()) == 2 and w.sql("select state, tries from job_run") == [("attente", 0)], "attente"); assert all(50 < s <= 60 for _, s in held()), held()
+    t = time.time(); await w.say("dis ailleurs", channel="dm2", who="2"); await w.until(lambda: said("ailleurs"), "une autre conversation"); assert time.time() - t < 3 and tries() == 2, w.sent[n:]; word = "Je continue d'essayer"; await w.until(lambda: len(said(word)) == 2, "prévenus")
+    w.set("update message set not_before = 1 where state = 'attente'"); await w.until(lambda: tries() == 4 and len(held()) == 2, "deuxième essai"); assert all(50 < s <= 60 for _, s in held()), held()
+    await w.say("stop", channel="dm3", who="3"); await w.until(lambda: len(held()) == 1, "abandon"); assert not said("planté") and w.sql("select fails from job") == [(0,)] and not w.sql("select 1 from meta where key = 'quota_until'")
+    os.remove(f); w.set("update message set not_before = 1 where state = 'attente'"); w.set("update job_run set not_before = 0"); await w.until(lambda: said("un") and said("tâche faite"), "réponses"); await asyncio.sleep(1); assert len(w.sent) == n + 5 and len(said(word)) == 2 and not said("pour dm3"), w.sent[n:]
+    open(f, "w").close(); await w.say(f"tant_que {k} deux"); await w.until(lambda: any(s > 0 for _, s in held()), "attente"); w.set("update message set not_before = 1, at = at - 1800 where state = 'attente'"); await w.until(lambda: said("planté"), "abandon après une demi-heure"); assert not held()
+    n = tries(); await w.say("outil taches {} ;; tant_que " + k + " trois"); await w.until(lambda: len(said("planté")) == 2, "refusée en plein travail"); assert tries() == n + 2 and not held(), "work already done is not done again for half an hour"
+    m = await w.say(f"tant_que {k} quatre"); await w.until(lambda: any(s > 5 for _, s in held()), "attente"); await w.event("MESSAGE_DELETE", {"id": m["id"], "channel_id": "dm1"}); await w.until(lambda: not held(), "effacé")
+    os.remove(f); await asyncio.sleep(2); assert not said("quatre") and tries() == n + 3, w.sent[-3:]
+
+@scenario
+async def suite_d_un_message_refuse(w):  # who writes again while a refused message waits gets one try for both, then one answer to both, in order
+    k = os.path.basename(w.dir) + "-busy"; f = "/tmp/" + k; open(f, "w").close(); turns = lambda: w.sql("select count(*) from turn where person_id > 0")[0][0]; notices = lambda: [x for x in w.sent if "Je continue d'essayer" in x["content"]]
+    rows = lambda: w.sql("select state, not_before - strftime('%s','now') from message where person_id > 0"); held = lambda n: len(rows()) == n and all(st == "attente" and s > 5 for st, s in rows())
+    await w.say(f"tant_que {k} premier"); await w.until(lambda: held(1), "attente"); assert turns() == 1
+    for i in (2, 3): await w.say(f"tant_que {k} encore{i}"); await w.until(lambda: held(i) and turns() == i, "les deux attendent")
+    assert len(notices()) == 1; w.set("update message set at = at - 600"); await w.say(f"tant_que {k} encore4"); await w.until(lambda: held(4), "attente"); assert all(s > 150 for _, s in rows()), rows()  # since the first one
+    said = lambda: [x["content"] for x in w.sent if x not in notices()]  # the date is in the nonce of the notice, so moving it gives another one
+    os.remove(f); await w.say("contexte"); await w.until(said, "réponse"); await w.quiet(); r = said()[0]
+    assert len(said()) == 1 and turns() == 5 and r.index("premier") < r.index("encore2") < r.index("encore4") < r.rindex("contexte"), (turns(), w.sent[n:])
+
+@scenario
+async def frein_entre_deux_reponses(w):  # the service gets busy after a first answer left: the rest waits like any other, and holds up nobody
+    k = os.path.basename(w.dir) + "-busy"; f = "/tmp/" + k; open(f, "w").close(); said = lambda t: [x for x in w.sent if x["content"] == t]
+    held = lambda: w.sql("select body, not_before - strftime('%s','now') from message where state = 'attente'"); turns = lambda who: w.sql(f"select count(*) from turn t join person p on p.id = t.person_id where p.discord_id = '{who}'")[0][0]
+    chan = dict(channel="c1", guild="g"); await w.say(f"<@{ME}> dors 3 ;; dis un", who="2", **chan); await asyncio.sleep(1); await w.say(f"<@{ME}> tant_que {k} deux", who="2", **chan)
+    await w.until(lambda: said("un"), "première réponse", 10); await w.until(held, "la suite attend"); assert turns(2) == 1 and all(50 < s <= 60 for _, s in held()) and len(held()) == 1, (turns(2), held())
+    await w.say(f"<@{ME}> dors 3 ;; dis trois", who="3", **chan); await asyncio.sleep(1); await w.say(f"<@{ME}> dis quatre", who="3", **chan)
+    await w.until(lambda: said("quatre"), "la suite de l'autre personne", 10); assert said("trois") and turns(3) == 1 and len(held()) == 1, (turns(3), held(), w.sent)
+    os.remove(f); w.set("update message set not_before = 1 where state = 'attente'"); await w.until(lambda: said("deux"), "réponse après l'attente"); crash = lambda: [x for x in w.sent if "planté" in x["content"]]; assert len(said("un")) == 1 and not crash()
+    # The rest had begun to work when it was refused. Its second try is refused at once: it does not wait to do that work again.
+    n = turns(2); await w.say(f"<@{ME}> dors 3 ;; dis cinq", who="2", **chan); await asyncio.sleep(1); await w.say(f"<@{ME}> tant_que {k} ;; outil taches {{}} ;; dors 4 ;; tant_que {k} six", who="2", **chan)
+    await w.until(lambda: said("cinq"), "première réponse", 10); await asyncio.sleep(2); open(f, "w").close(); await w.until(lambda: crash() or [1 for _, s in held() if s > 5], "refus"); assert crash() and not held() and turns(2) == n + 2, (turns(2) - n, held(), w.sent); os.remove(f)
 
 @scenario
 async def refus_et_delais(w):

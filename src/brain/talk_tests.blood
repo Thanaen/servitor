@@ -1,0 +1,20 @@
+namespace servitor.app
+
+test "each failure of Claude is sorted by what must be done about it" {
+    // As Claude Code 2.1.358 writes them.
+    for s in [
+        "You've hit your 5-hour limit · resets 7:47am (UTC)", "You've hit your weekly limit · resets Mon 12:00am", "You've hit your Opus limit · resets 7:47am (UTC)",
+        "You've hit your usage limit · resets 7:47am (UTC)", "You're out of usage credits · resets 7:47am (UTC)", "You've hit your limit · resets 5pm",
+        "API Error: 400 You have reached your specified API usage limits. You will regain access on 2027-01-01 at 00:00 UTC.",
+    ] { assert fault_of(s).kind == .NoQuota }
+    for s in ["Not logged in · Please run /login", "Failed to authenticate. API Error: 401 Invalid authentication credentials", "Failed to authenticate: OAuth token revoked."] { assert fault_of(s).kind == .LoggedOut }
+    let busy = "API Error: Server is temporarily limiting requests (not your usage limit)"
+    for s in [
+        busy.clone(), "$busy · This request would exceed your account's rate limit. Please try again later.", "$busy · {\"type\":\"error\",\"request_id\":\"req_401\"}",
+        "API Error: 529 Overloaded. This is a server-side issue, usually temporary — try again in a moment.", "API Error: No response from API (waited 3m, then 10m on the retry).",
+    ] { assert fault_of(s).kind == .Busy }
+    let waits: Vec<i64> = []
+    for age in [0i64, 180, 420, 1620, 1700, 1799, 1800] { waits.push(pause_of(fault_of(busy), age) ?? 0) }
+    assert waits == [60, 60, 140, 180, 100, 1, 0]
+    for s in ["Credit balance is too low", "API Error: 402 There is an issue with your billing.", ""] { assert fault_of(s).kind == .Broken && pause_of(fault_of(s), 0) is .None }
+}
