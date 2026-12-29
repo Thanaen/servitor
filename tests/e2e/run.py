@@ -767,6 +767,14 @@ async def correction_tardive(w):
     n = len(w.sent); await w.say("retiens ;; dis quatre"); await asyncio.sleep(1.5); await w.say('outil rien_a_dire {"raison":"x"} ;; dis ok'); r = (await w.until(lambda: w.sent[n:], "la réponse retenue"))[0]["content"]; assert r == "quatre", r
 
 @scenario
+async def deux_messages_tardifs(w):
+    # Deux messages arrivent quand la réponse est déjà écrite : Claude y répond en une fois, et le tour finit là.
+    n = len(w.sent); await w.say("dors 3 ;; dis un"); await asyncio.sleep(1); await w.say("dis deux"); await asyncio.sleep(1); await w.say("dis trois")
+    await w.until(lambda: w.sent[n:], "les réponses", 10); assert [x["content"] for x in w.sent[n:]] == ["un\n\ndeux\ntrois"], w.sent[n:]
+    await w.until(lambda: w.sql("select (select count(*) from message where state in ('attente', 'pris')), group_concat(state) from turn") == [(0, "fini")], "tour fini", 3)
+    assert (await w.ask("dis quatre"))["content"] == "quatre"
+
+@scenario
 async def savoir_faire_partage(w):
     chan = dict(channel="c1", guild="g", who="2"); body = "étape " * 800 + "FIN"; call = lambda a, **k: "outil savoir_faire " + json.dumps({"action": a, "nom": "vins", **k}, ensure_ascii=False); places = lambda: w.sql("select place_id, body from skill")
     r = await w.ask(f"<@{ME}> " + call("ecrire", description="Choisir un vin", contenu=body), **chan); assert "pour ce lieu seulement" in r["content"], r

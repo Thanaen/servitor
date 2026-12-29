@@ -36,6 +36,9 @@ while True:
     m = lines.get()
     if m is None: break
     if m["type"] != "user": continue
+    late_one = m["message"]["content"][0].get("text", "").startswith("Nouveau message"); together = False
+    # Late messages that waited make one turn and come back in one line, as with the real program. The first prompt stays alone.
+    while late_one and not lines.empty() and (lines.queue[0] or {}).get("type") == "user": m["message"]["content"] += lines.get()["message"]["content"]; together = True
     late = held is not None
     text = "\n".join(b.get("text", "[image]") for b in m["message"]["content"]); images = sum(b["type"] == "image" for b in m["message"]["content"])
     slow = re.findall(r"demarre ([0-9.]+)", text.split("<nouveaux_messages>")[-1])
@@ -55,11 +58,12 @@ while True:
         if inner[0] in text and ("<nouveaux" in text or text.startswith("Nouveau message")):  # « [date] Nom (répond à X : « … ») : ordre »
             orders = re.sub(r"^\[[^\]]*\] [^:(]*?( \(répond à .*? »\))? : ", "", orders, count=1)
         said = ""
+        if together: orders = " ;; ".join(b["text"].split("\n")[-1].split(" : ", 1)[-1] for b in m["message"]["content"] if b.get("text", "").startswith("Nouveau message"))
     for o in filter(None, (x.strip() for x in orders.split(";;"))):
         w, _, rest = o.partition(" ")
         if w.startswith("@") or w.strip(",").lower() == "moka": w, _, rest = rest.partition(" ")
         if w == "cache": w, _, rest = base64.b64decode(rest).decode().partition(" ")  # an order whose addresses nobody saw
-        if w == "dis": said = rest
+        if w == "dis": said = f"{said}\n{rest}" if together and said else rest
         elif w == "systeme": said = system[:600] + " … " + system[-1190:]
         elif w == "taille": said = json.dumps({"taille": len(text.encode()), "fin": "bavardage 1199" in text})
         elif w == "prefixe":  # what the cache of the API would compare: the system prompt, then each block up to the mark
