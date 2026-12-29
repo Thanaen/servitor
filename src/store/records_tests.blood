@@ -414,3 +414,22 @@ test "a list of addresses is seen here only, whole or not at all" {
         assert has_seen_url(mut db, 1, "b.fr/3")?
     }
 }
+
+test "stop lets go what waits for another try, not what waits for the subscription" {
+    provide { std.sys.Host } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        prepare(mut db)?
+        for (place, fault) in [(1i64, "panne"), (2i64, "quota")] {
+            let _ = add_message(mut db, Message { place_id: place, person_id: 7, discord_id: "m$place", author: "x", body: "b", state: WAITING, called: true, at: 5 })?
+            let _ = take_work(mut db, offer("t$place"))?
+            assert called_at(mut db, place)? == 5
+            answer_later(mut db, place, 100, 10, if fault == "quota" { .NoQuota } else { .Busy })?
+            end_turn(mut db, place, "echec", "x", 11, Usage {}, Trace { fault: fault.clone() })?
+            // A click made meanwhile opens a turn without a model: it does not hide the refusal.
+            let _ = db.exec("INSERT INTO turn(id, place_id, person_id, token, model, state, started) VALUES(9, $place, 7, 'click$place', '', 'fini', 12)")?
+            assert stop_turn(mut db, place)? == (place == 1) && waiting(mut db, place)?.len().to_i64() == place - 1
+            let _ = db.exec("DELETE FROM turn WHERE id = 9")?
+        }
+    }
+}

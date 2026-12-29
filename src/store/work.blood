@@ -223,6 +223,12 @@ pub fn run_due_at(mut db: bsqlite.Database, run_id: i64) -> i64 needs { std.sys.
     int_at(db.query_params("SELECT due FROM job_run WHERE id = ?", [num(run_id)])?, 0, 0)
 }
 
+/// When a run was planned, `.None` once it had its second chance.
+pub fn first_due(mut db: bsqlite.Database, run_id: i64) -> Option<i64> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let r = db.query_params("SELECT due FROM job_run WHERE id = ? AND tries = 0", [num(run_id)])?
+    if r.is_empty() { .None } else { .Some(int_at(r, 0, 0)) }
+}
+
 pub fn outbox_left(mut db: bsqlite.Database) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
     int_at(db.query("SELECT count(*) FROM outbox WHERE state = 'attente'")?, 0, 0)
 }

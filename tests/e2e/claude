@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Fake `claude`: same stream-json protocol, no model. It obeys orders written in the last message:
-  dis X | outil NOM {json} | deux_a_la_fois NOM {json} | demarre N | lent N | dors N | retiens | panne X | deconnecte | outils
+  dis X | outil NOM {json} | deux_a_la_fois NOM {json} | demarre N | sature N | sans_reponse | lent N | dors N | retiens | panne X | deconnecte | outils
 « ensemble NOM {json} && NOM {json} » calls several tools in one message, grouped as the real program does.
 Several orders are separated by « ;; ». The relay to the tools is the real one."""
 import base64, hashlib, json, os, re, subprocess, sys, threading, time, queue
@@ -109,16 +109,23 @@ while True:
             for i in (1, 2): mcp.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 1000 + i, "method": "tools/call", "params": {"name": name, "arguments": json.loads(js)}}) + "\n")
             mcp.stdin.flush(); mcp.stdout.readline(); mcp.stdout.readline(); said = "les deux"
         elif w == "demarre": pass
+        elif w == "sature":  # the API refuses the request for that long, and the program says so before each new try
+            end = time.time() + float(rest); i = 1
+            while time.time() < end: d = min(2 ** i / 4, 12); out({"type": "system", "subtype": "api_retry", "attempt": i, "max_retries": 10, "retry_delay_ms": int(d * 1000), "error_status": 529, "error": "overloaded"}); time.sleep(d); i += 1
+        elif w == "sans_reponse": out({"type": "system", "subtype": "api_retry", "attempt": 1, "max_retries": 1, "retry_delay_ms": 600, "error_status": None, "error": "unknown", "no_response": {"waited_ms": 181000, "retry_wait_ms": 599000}})  # said once, after three minutes
         elif w == "retiens": held = []  # the lines from here reach the gateway only after the next message is done
         elif w == "dors": time.sleep(float(rest))  # deaf: a message sent meanwhile gets its own answer
         elif w == "bulles": said = "un\n---\ndeux"
-        elif w in ("panne_une_fois", "epuise_une_fois"):
+        elif w in ("panne_une_fois", "epuise_une_fois", "freine_une_fois"):
             key, _, after = rest.partition(" "); f = "/tmp/" + key
             if os.path.exists(f): said = after
             else:
                 open(f, "w").close()
                 if w == "panne_une_fois": sys.exit(3)
-                out({"type": "result", "subtype": "success", "is_error": True, "result": "You've hit your limit · resets 5pm"}); sys.exit(1)
+                out({"type": "result", "subtype": "success", "is_error": True, "result": "You've hit your limit · resets 5pm" if w == "epuise_une_fois" else "API Error: Server is temporarily limiting requests (not your usage limit) · This request would exceed your account's rate limit. Please try again later."}); sys.exit(1)
+        elif w == "tant_que":  # the service is busy as long as this file exists
+            key, _, after = rest.partition(" "); said = after
+            if os.path.exists("/tmp/" + key): out({"type": "result", "subtype": "success", "is_error": True, "result": "API Error: 529 Overloaded. This is a server-side issue, usually temporary — try again in a moment."}); sys.exit(1)
         elif w == "panne": sys.exit(3)
         elif w == "deconnecte":
             out({"type": "result", "subtype": "success", "is_error": True, "result": "Not logged in · Please run /login"}); sys.exit(1)

@@ -6,7 +6,7 @@ priv const MAX_AUDIO: i64 = 20_000_000
 /// The same message with its voice written down. The text is kept, so a recording is sent out once.
 /// Without the secret `openai_key`, a recording stays a plain attachment. « writes… » is shown as this starts, to who called
 /// the bot, here with `calls` when nobody took the message yet: the others may get no answer.
-pub fn written_voice(mut db: bsqlite.Database, c: Config, bot: Bot, channel: str, m: servitor.store.Message, calls: bool = false) -> servitor.store.Message needs { std.tasks.Tasks, std.sys.Fs, http.Client } fails { bsqlite.Error } {
+pub fn written_voice(mut db: bsqlite.Database, c: Config, bot: Bot, channel: str, m: servitor.store.Message, calls: bool) -> servitor.store.Message needs { std.tasks.Tasks, std.sys.Fs, http.Client } fails { bsqlite.Error } {
     let out = m.clone()
     if m.body.contains(HEARD) { return out }
     let key = secret(c, "openai_key")

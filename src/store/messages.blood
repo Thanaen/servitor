@@ -32,14 +32,14 @@ pub const SEEN: str = "vu"
 /// After every message.
 pub const NO_END: i64 = 9_223_372_036_854_775_807
 
-priv const MSG_COLS: str = "id, place_id, person_id, coalesce(discord_id, ''), author, body, files, reply_to, job_id, state, at, called"
+priv const MSG_COLS: str = "id, place_id, person_id, coalesce(discord_id, ''), author, body, files, reply_to, job_id, state, at, called, not_before"
 
 priv fn messages_of(r: bsqlite.RowSet) -> Vec<Message> {
     let out: Vec<Message> = []
     for i in 0..r.len() {
         out.push(Message {
             id: int_at(r, i, 0), place_id: int_at(r, i, 1), person_id: int_at(r, i, 2), discord_id: text_at(r, i, 3), author: text_at(r, i, 4),
-            body: text_at(r, i, 5), files: text_at(r, i, 6), reply_to: text_at(r, i, 7), job_id: int_at(r, i, 8), state: text_at(r, i, 9), at: int_at(r, i, 10), called: int_at(r, i, 11) == 1,
+            body: text_at(r, i, 5), files: text_at(r, i, 6), reply_to: text_at(r, i, 7), job_id: int_at(r, i, 8), state: text_at(r, i, 9), at: int_at(r, i, 10), called: int_at(r, i, 11) == 1, not_before: int_at(r, i, 12),
         })
     }
     out
@@ -379,6 +379,11 @@ pub fn is_called(mut db: bsqlite.Database, place_id: i64) -> bool needs { std.sy
     !db.query_params("SELECT 1 FROM message WHERE +place_id = ? AND state = '$TAKEN' AND called = 1 LIMIT 1", [num(place_id)])?.is_empty()
 }
 
+/// The first message being answered here that speaks to the bot, by its number and its date: a number alone may be given again.
+pub fn first_called(mut db: bsqlite.Database, place_id: i64) -> str from {} needs { std.sys.Fs } fails { bsqlite.Error } {
+    text_at(db.query_params("SELECT id || '-' || at FROM message WHERE +place_id = ? AND state = '$TAKEN' AND called = 1 ORDER BY id LIMIT 1", [num(place_id)])?, 0, 0)
+}
+
 /// Whether the bot answered this person a moment ago, so that what they say next may be for it.
 pub fn in_talk(mut db: bsqlite.Database, place_id: i64, discord_id: str, now: i64) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
     // The engine follows an index to a date given as a number, not to one computed in the query.
@@ -402,9 +407,14 @@ pub fn already_tried(mut db: bsqlite.Database, place_id: i64) -> bool needs { st
     int_at(db.query_params("SELECT max(tries) FROM message WHERE +place_id = ? AND state = '$TAKEN'", [num(place_id)])?, 0, 0) > 0
 }
 
+/// Since when the oldest message being answered here that speaks to the bot waits.
+pub fn called_at(mut db: bsqlite.Database, place_id: i64) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    int_at(db.query_params("SELECT min(at) FROM message WHERE +place_id = ? AND state = '$TAKEN' AND called = 1", [num(place_id)])?, 0, 0)
+}
+
 /// Why an answer waits.
 @derive(Copy, Eq, Show)
-pub enum Later { Failed, LoggedOut, NoQuota }
+pub enum Later { Failed, LoggedOut, NoQuota, Busy }
 
 /// Puts the messages being answered back in the queue, until `not_before`. Those older than the
 /// longest window of the subscription are let go. The wait for the subscription is left out of the measures.

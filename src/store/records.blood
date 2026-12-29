@@ -79,9 +79,16 @@ pub fn cache_share(mut db: bsqlite.Database, since: i64) -> Option<i64> needs { 
     if r.is_empty() { .None } else { .Some(int_at(r, 0, 0)) }
 }
 
-/// Asks the running turn of a place to stop. Returns whether there was one.
+/// Asks the running turn of a place to stop, and lets go what waits there for another try after a failure, but not what
+/// waits for the subscription. Returns whether there was something.
 pub fn stop_turn(mut db: bsqlite.Database, place_id: i64) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
-    db.exec_params("UPDATE turn SET state = 'stop' WHERE place_id = ? AND state = 'actif'", [num(place_id)])? > 0
+    // The turn first: a refusal that comes in between then finds the stop.
+    let some = db.exec_params("UPDATE turn SET state = 'stop' WHERE place_id = ? AND state = 'actif'", [num(place_id)])? > 0
+    let r = db.query_params("SELECT id, person_id FROM message WHERE +place_id = ? AND state = '$WAITING' AND not_before > 0", [num(place_id)])?
+    for i in 0..r.len() {
+        if text_at(db.query_params("SELECT fault FROM turn WHERE place_id = ? AND person_id = ? AND $CONVERSATION AND model <> '' ORDER BY id DESC LIMIT 1", [num(place_id), num(int_at(r, i, 1))])?, 0, 0) == "panne" { set_message_state(mut db, int_at(r, i, 0), SEEN)?; some = true }
+    }
+    some
 }
 
 pub fn active_turns(mut db: bsqlite.Database) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {

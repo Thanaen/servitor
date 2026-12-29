@@ -173,3 +173,27 @@ test "what is left to answer starts at the smallest number, which a deletion or 
     assert first_left([11, 12], 1) == 11 && first_left([11, 12], 2) == 12
     assert first_left([11, 11], 2) == 11 && first_left([11, 5], 1) == 5
 }
+
+test "who called learns once that the service does not answer, whatever starts again" {
+    provide { std.sys.Host } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        servitor.store.prepare(mut db)?
+        let c = Config {}
+        let place = servitor.store.upsert_place(mut db, servitor.domain.Place { id: 0, kind: .Channel, discord_id: "c" })?
+        let who = servitor.store.upsert_person(mut db, "1", "Ana", false, wall())?
+        let _ = heard(mut db, place, who, "101")?
+        let turn = match servitor.store.take_work(mut db, servitor.store.Offer { token: "t", model: "m", job_model: "m", small_model: "m", now: wall() })? { .Some(w) => match w { .Talk { turn, .. } => turn, _ => 0 }, .None => 0 }
+        let _ = db.exec("UPDATE message SET called = 0")?
+        assert !say_stuck(mut db, c, turn, wall())? && state_of(mut db, "SELECT count(*) FROM outbox")? == "0"
+        let _ = db.exec("UPDATE message SET called = 1")?
+        for _ in 0..3 { assert say_stuck(mut db, c, turn, wall())? }
+        assert state_of(mut db, "SELECT count(*) || ':' || max(remember) || ':' || (max(length(nonce)) <= 25) FROM outbox")? == "1:0:1"
+        // A message that takes the number of an erased one is another message.
+        let _ = db.exec("UPDATE message SET at = at + 60")?
+        assert say_stuck(mut db, c, turn, wall())? && state_of(mut db, "SELECT count(*) FROM outbox")? == "2"
+        // After a stop, nothing more leaves.
+        let _ = db.exec("UPDATE message SET at = at + 60; UPDATE turn SET state = 'stop'")?
+        assert !say_stuck(mut db, c, turn, wall())? && state_of(mut db, "SELECT count(*) FROM outbox")? == "2"
+    }
+}
