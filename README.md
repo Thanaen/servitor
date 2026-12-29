@@ -62,11 +62,11 @@ Chacun voit les commandes dans la langue de son Discord, en français ou en angl
 
 **Mises à jour.** Écris `REPO=Thanaen/servitor` dans `/etc/servitor/update.conf`. Pour une copie dans un dépôt privé, mets un jeton GitHub en lecture seule dans `/etc/servitor/update_token` (droits 600). Chaque nuit, la machine vérifie la signature, attend que le bot soit libre, sauvegarde, bascule, puis teste Discord, Claude et les conteneurs. Une version qui échoue est annulée et n'est plus retentée. Il ne dit rien quand tout s'est bien passé. Il te prévient d'un retour en arrière, ou après deux nuits sans pouvoir se mettre à jour.
 
-**Moins de demandes d'accord.** Avec `approvals = auto` dans `/etc/servitor/servitor.conf`, un modèle relit chaque action sensible et accepte celles qui suivent une demande normale. Les autres passent par les boutons, avec la raison. Un modèle peut se tromper : garde `demander` si une erreur coûterait cher.
+**Accords.** Par défaut (`approvals = auto` dans `/etc/servitor/servitor.conf`), un modèle relit chaque action sensible et accepte celles qui sont ordinaires : le bot tient seul ses souvenirs, ses données et ses routines. Les autres passent par les boutons, avec la raison. Un modèle peut se tromper : écris `demander` si une erreur coûterait cher. Une installation faite avant ce choix garde son réglage.
 
 **Alerte externe.** Range l'adresse d'un contrôle de type healthchecks.io avec `sudo servitor-secret alert_url`. Le bot la contacte chaque minute tant que tout va bien ; le silence déclenche l'alerte.
 
-**Services MCP.** Une ligne par service dans `servitor.conf`, avec la liste des outils permis. Chaque lieu demande ton accord au premier usage. Le mot `proprietaire` avant les outils te réserve le service.
+**Services MCP.** Une ligne par service dans `servitor.conf`, avec la liste des outils permis. Avec `approvals = demander`, chaque lieu demande ton accord au premier usage. Le mot `proprietaire` avant les outils te réserve le service.
 
 **Rapport technique.** Une fois par semaine, la machine peut envoyer au projet la version du bot, la taille de sa base en trois classes et des mesures de performance arrondies. Il n'y a ni message, ni nom, ni identifiant. Rien ne part tant que tu n'as pas dit oui : l'installation pose la question une seule fois, une mise à jour jamais. Sur une machine déjà installée, la première fois : `sudo /opt/servitor/current/deploy/servitor-telemetry on`. [Ce qui part, qui le reçoit et pour combien de temps](https://servitor.thanaen.dev/telemetrie).
 
@@ -83,7 +83,7 @@ Chacun voit les commandes dans la langue de son Discord, en français ou en angl
 | `hands` | `servitor-hands` | Rien | Lire un secret, la base, ou parler au cerveau |
 | conteneurs | root dans le conteneur seulement | Les fichiers du lieu | Joindre la machine, le réseau local, un autre lieu ou un site que tu n'as pas ouvert |
 
-Une adresse que personne n'a écrite ni affichée demande un accord avant d'être ouverte. L'accord porte sur l'action exacte, montrée en entier : une demande trop longue pour tenir dans un message est refusée. Réécrire, relancer ou répéter une automatisation demande le même accord que la créer. Un domaine ouvert l'est pour les conteneurs de tous les lieux.
+Une adresse que personne n'a écrite ni affichée est relue par un modèle avant d'être ouverte, ou demande un accord avec `approvals = demander`. L'accord porte sur l'action exacte, montrée en entier : une demande trop longue pour tenir dans un message est refusée. Réécrire, relancer ou répéter une automatisation demande le même accord que la créer. Un domaine ouvert l'est pour les conteneurs de tous les lieux.
 
 **Limite connue.** Le navigateur ouvre toute adresse publique, et un clic peut envoyer des données à la page déjà ouverte.
 
