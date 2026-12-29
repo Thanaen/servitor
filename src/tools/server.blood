@@ -2,7 +2,7 @@ namespace servitor.app
 
 /// Serves the tools to the turns that run, over a Unix socket. The first line is the token of the turn, then MCP.
 /// Several threads call this on the same listener.
-pub fn serve_tools(mut db: bsqlite.Database, c: Config, bot: Bot, door: std.os.Fd) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
+pub fn serve_tools(mut db: bsqlite.Database, c: Config, bot: Bot, door: std.os.Fd) needs { std.tasks.Tasks, http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { bsqlite.Error } {
     while true {
         let got = try { let fd = Door.welcome(door)?; Link.of(move fd)? }
         match move got {
@@ -17,7 +17,7 @@ pub fn serve_tools(mut db: bsqlite.Database, c: Config, bot: Bot, door: std.os.F
     }
 }
 
-priv fn serve_one(mut db: bsqlite.Database, c: Config, bot: Bot, mut link: Link) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
+priv fn serve_one(mut db: bsqlite.Database, c: Config, bot: Bot, mut link: Link) needs { std.tasks.Tasks, http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { bsqlite.Error } {
     let token = match try { link.next(5000)? } catch { _ => .End } { .Line(s) => s, _ => return }
     loop {
         let line = match try { link.next(2_100_000)? } catch { _ => .End } { .Line(s) => s, _ => return }
@@ -30,7 +30,7 @@ priv fn serve_one(mut db: bsqlite.Database, c: Config, bot: Bot, mut link: Link)
     }
 }
 
-priv fn reply_rpc(mut db: bsqlite.Database, c: Config, bot: Bot, t: servitor.store.Turn, q: std.json.Value) -> str needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
+priv fn reply_rpc(mut db: bsqlite.Database, c: Config, bot: Bot, t: servitor.store.Turn, q: std.json.Value) -> str needs { std.tasks.Tasks, http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { bsqlite.Error } {
     let method = jtext(q, "method")
     let id = match jat(q, "id") { .Some(x) => x.to_owned(), .None => std.json.Value.Null }
     let result: std.json.Value = if method == "initialize" {
@@ -38,6 +38,7 @@ priv fn reply_rpc(mut db: bsqlite.Database, c: Config, bot: Bot, t: servitor.sto
     } else if method == "tools/list" {
         let all: Vec<std.json.Value> = []
         for x in own_tools() { all.push(x.spec.clone()) }
+        refresh_external(mut db, c, false)?
         for x in external_tools(mut db, c)? { all.push(x.clone()) }
         jobj([("tools", jlist(all))])
     } else if method == "tools/call" {
