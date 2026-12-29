@@ -85,7 +85,7 @@ priv fn note_quota(mut db: bsqlite.Database, info: std.json.Value) needs { std.s
 priv fn note_search(mut db: bsqlite.Database, turn: i64, place_id: i64, line: std.json.Value) needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
     for b in jitems(line, "message.content") {
         let t = jtext(b, "content")
-        if t.starts_with("Web search results") { servitor.store.log_call(mut db, turn, "WebSearch", "", true, "", wall(), 0)?; for u in servitor.domain.find_urls(t) { servitor.store.see_url(mut db, place_id, u.key, wall())? } }
+        if t.starts_with("Web search results") { servitor.store.log_call(mut db, turn, "WebSearch", "", true, "", wall(), 0)?; servitor.store.see_urls(mut db, place_id, servitor.domain.find_urls(t), wall())? }
     }
 }
 
@@ -93,7 +93,7 @@ priv fn note_search(mut db: bsqlite.Database, turn: i64, place_id: i64, line: st
 priv fn read_in(v: std.json.Value, at: str) -> i64 { jint(v, "$at.input_tokens") + jint(v, "$at.cache_creation_input_tokens") + jint(v, "$at.cache_read_input_tokens") }
 
 /// Asks the model and follows the turn to its end: corrections, stop request, quota and searches included.
-pub fn ask_model(mut db: bsqlite.Database, c: Config, bot: Bot, q: Question, search_place: i64) -> Told needs { Door, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, http.Client } fails { bsqlite.Error } {
+pub fn ask_model(mut db: bsqlite.Database, c: Config, bot: Bot, q: Question, search_place: i64) -> Told needs { std.tasks.Tasks, Door, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, http.Client } fails { bsqlite.Error } {
     let dial = try Link.connect(c.brain)
     match move dial {
         .Ok(l) => {
@@ -134,7 +134,7 @@ pub fn Hush.read(mut h: Hush, line: std.json.Value) {
 
 priv fn broken(why: str) -> Told { Told { outcome: .Failed(Fault { kind: .Broken, why: why.clone() }) } }
 
-priv fn follow(mut db: bsqlite.Database, c: Config, bot: Bot, q: Question, search_place: i64, mut link: Link) -> Told needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, http.Client } fails { bsqlite.Error } {
+priv fn follow(mut db: bsqlite.Database, c: Config, bot: Bot, q: Question, search_place: i64, mut link: Link) -> Told needs { std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, http.Client } fails { bsqlite.Error } {
     let start = jobj([("model", js(q.model)), ("system", js(q.system)), ("tools", jb(q.tools)), ("cache", js(cache_life(q.stable, q.tools))), ("token", js(q.token)), ("socket", js(c.tools))]).encode()
     let first = try { link.send(start)?; link.next(20_000)? } catch { _ => return broken(pick(c.english, "le service du cerveau a coupé", "the brain service hung up")) }
     match first { .Line(s) => { if jtext(jparse(s), "type") != "ready" { return broken(pick(c.english, "le cerveau n'a pas démarré", "the brain did not start")) } }, _ => return broken(pick(c.english, "le cerveau n'a pas démarré", "the brain did not start")) }
@@ -143,7 +143,7 @@ priv fn follow(mut db: bsqlite.Database, c: Config, bot: Bot, q: Question, searc
     let sent: i64 = 1
     let hush = Hush {}
     let taken: i64 = 0
-    let last_typing: i64 = 0
+    let last_typing: i64 = if q.channel.is_empty() || q.unsure { 0 } else { typing(c, bot.token, q.channel); began }
     let unsure = q.unsure
     let stopping: i64 = 0
     let last_error: str = ""
@@ -166,6 +166,7 @@ priv fn follow(mut db: bsqlite.Database, c: Config, bot: Bot, q: Question, searc
                     }
                     if q.place_id != 0 {
                         for m in servitor.store.waiting(mut db, q.place_id)? {
+                            if m.state == servitor.store.SHOWING { break }
                             // Someone else who calls gets the next turn. What nobody addressed to the bot can wait.
                             if m.person_id != q.person_id { if m.called { break } else { continue } }
                             let t: Option<Ctx> = match servitor.store.turn(mut db, q.turn)? { .Some(x) => context_of(mut db, x)?, .None => .None }

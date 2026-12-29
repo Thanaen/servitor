@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Fake `claude`: same stream-json protocol, no model. It obeys orders written in the last message:
-  dis X | outil NOM {json} | deux_a_la_fois NOM {json} | demarre N | lent N | dors N | retiens | panne X | deconnecte
+  dis X | outil NOM {json} | deux_a_la_fois NOM {json} | demarre N | lent N | dors N | retiens | panne X | deconnecte | outils
+« ensemble NOM {json} && NOM {json} » calls several tools in one message, grouped as the real program does.
 Several orders are separated by « ;; ». The relay to the tools is the real one."""
 import base64, hashlib, json, os, re, subprocess, sys, threading, time, queue
 a = sys.argv[1:]
@@ -14,21 +15,27 @@ lines = queue.Queue()
 def reader():
     for l in sys.stdin: lines.put(json.loads(l))
     lines.put(None)
-threading.Thread(target=reader, daemon=True).start()
+    if mcp: mcp.stdin.close()  # nobody waits for this turn any more
 mcp = None; tools = []
+threading.Thread(target=reader, daemon=True).start()
 if arg("--mcp-config"):
     s = json.load(open(arg("--mcp-config")))["mcpServers"]["servitor"]
     mcp = subprocess.Popen([s["command"], *s["args"]], env={**__import__("os").environ, **s["env"]}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     n = 0
-def rpc(m, p):
-    global n; n += 1
-    mcp.stdin.write(json.dumps({"jsonrpc": "2.0", "id": n, "method": m, "params": p}) + "\n"); mcp.stdin.flush()
-    l = mcp.stdout.readline()
-    return json.loads(l)["result"] if l else None
+def rpcs(m, ps):
+    global n; ids = [n + 1 + i for i in range(len(ps))]; n += len(ps); got = {}
+    mcp.stdin.write("".join(json.dumps({"jsonrpc": "2.0", "id": i, "method": m, "params": p}) + "\n" for i, p in zip(ids, ps))); mcp.stdin.flush()
+    for _ in ps:
+        l = mcp.stdout.readline()
+        if l: l = json.loads(l); got[l["id"]] = l["result"]
+    return [got.get(i) for i in ids]
+def rpc(m, p): return rpcs(m, [p])[0]
+def shown(name, r): return f"[{name}] " + ("".join(c.get("text", "<image>") for c in r["content"]) if r else "coupé")
 if mcp:
     rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}})
     mcp.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n'); mcp.stdin.flush()
-    tools = ["WebSearch"] + ["mcp__servitor__" + t["name"] for t in rpc("tools/list", {})["tools"]]
+    listed = rpc("tools/list", {})["tools"]; tools = ["WebSearch"] + ["mcp__servitor__" + t["name"] for t in listed]
+    reads = {t["name"] for t in listed if t.get("annotations", {}).get("readOnlyHint")}
 def known(text): return "\n".join(re.findall(r"<souvenirs(?:_du_jour)?>\n.*?</souvenirs(?:_du_jour)?>", text, re.S))
 USAGE = {"input_tokens": 10, "cache_read_input_tokens": 80, "cache_creation_input_tokens": 10, "output_tokens": 5}
 stopped = False
@@ -40,7 +47,7 @@ while True:
     # Late messages that waited make one turn and come back in one line, as with the real program. The first prompt stays alone.
     while late_one and not lines.empty() and (lines.queue[0] or {}).get("type") == "user": m["message"]["content"] += lines.get()["message"]["content"]; together = True
     late = held is not None
-    text = "\n".join(b.get("text", "[image]") for b in m["message"]["content"]); images = sum(b["type"] == "image" for b in m["message"]["content"])
+    text = "\n".join(b.get("text") or f"[image {b['source']['data']}]" for b in m["message"]["content"]); images = sum(b["type"] == "image" for b in m["message"]["content"])
     slow = re.findall(r"demarre ([0-9.]+)", text.split("<nouveaux_messages>")[-1])
     if slow: time.sleep(float(slow[-1]))  # before `init`, like a service whose tools take long to list
     out({"type": "system", "subtype": "init", "tools": tools, "mcp_servers": [{"name": "servitor", "status": "connected"}]})
@@ -72,6 +79,7 @@ while True:
         elif w == "refuse_marque" and any("cache_control" in b for b in m["message"]["content"]):
             out({"type": "result", "subtype": "success", "is_error": True, "result": "API Error: 400 A maximum of 4 blocks with cache_control may be provided. Found 5."}); sys.exit(1)
         elif w == "contexte": said = text[-1800:]
+        elif w == "outils": said = " ".join(tools)
         elif w == "images": said = f"{images} image(s)"
         elif w == "consignes": said = system
         elif w == "souvenirs": said = known(text) or "aucun souvenir"
@@ -88,7 +96,14 @@ while True:
             name, _, js = rest.partition(" "); out({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": f"t{calls}", "name": "mcp__servitor__" + name, "input": json.loads(js or "{}")}], "usage": USAGE}})
             r = rpc("tools/call", {"name": name, "arguments": json.loads(js or "{}")})
             out({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": f"t{calls}", "is_error": not r or r.get("isError", False)}]}}); calls += 1
-            said = (said + "\n" if said else "") + f"[{name}] " + ("".join(c.get("text", "<image>") for c in r["content"]) if r else "coupé")
+            said = (said + "\n" if said else "") + shown(name, r)
+        elif w == "ensemble":
+            groups = []  # neighbours that only read leave together, any other call leaves alone
+            for c in rest.split(" && "):
+                name, _, js = c.partition(" "); c = {"name": name, "arguments": json.loads(js or "{}")}
+                if groups and name in reads and groups[-1][-1]["name"] in reads: groups[-1].append(c)
+                else: groups.append([c])
+            said = "\n".join(shown(c["name"], r) for g in groups for c, r in zip(g, rpcs("tools/call", g)))
         elif w == "deux_a_la_fois":  # Claude asks for several tools without waiting for the first
             name, _, js = rest.partition(" ")
             for i in (1, 2): mcp.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 1000 + i, "method": "tools/call", "params": {"name": name, "arguments": json.loads(js)}}) + "\n")

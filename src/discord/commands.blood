@@ -72,33 +72,38 @@ priv fn option_of(d: std.json.Value, name: str) -> std.json.Value {
 @derive(Copy)
 priv struct Actor { pub id: i64, pub is_owner: bool }
 
-pub fn on_interaction(mut db: bsqlite.Database, c: Config, bot: Bot, d: std.json.Value) needs { http.Client, std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+/// `welcome` tells whether the person may use the bot in direct messages. `late` is for `respond`.
+pub fn on_interaction(mut db: bsqlite.Database, c: Config, bot: Bot, calls: std.sync.Channel<Call>, d: std.json.Value, welcome: bool, late: str = "") needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bsqlite.Error } {
     // Only the person who clicked or typed sees these answers.
     let reader = reads_english(jtext(d, "locale"), c.english)
     let u = if jhas(d, "member.user.id") { "member.user" } else { "user" }
     let discord_id = jtext(d, "$u.id")
     let guild = jtext(d, "guild_id")
     if !guild.is_empty() && !c.guilds.is_empty() && !c.guilds.contains(guild) { return }
-    if guild.is_empty() && !admits(mut db, c, bot, discord_id)? { respond(c, d, 4, pick(reader, "Je ne parle en privé qu'avec les membres des serveurs où je suis.", "I only talk in private with members of the servers I am in."), true); return }
+    // Discord takes only choices for what is still being typed.
+    if guild.is_empty() && !welcome { if jint(d, "type") == 4 { return }; respond(calls, d, 4, pick(reader, "Je ne parle en privé qu'avec les membres des serveurs où je suis.", "I only talk in private with members of the servers I am in."), true, late); return }
     let person_id = servitor.store.upsert_person(mut db, discord_id, if jhas(d, "$u.global_name") { jtext(d, "$u.global_name") } else { jtext(d, "$u.username") }, false, wall())?
     let who = Actor { id: person_id, is_owner: discord_id == c.owner }
     let place_id = if jhas(d, "channel.id") { learn_channel(mut db, match jat(d, "channel") { .Some(x) => x.to_owned(), .None => .Null }, guild, bot.id)? } else { 0 }
     match servitor.store.place(mut db, place_id)? {
-        .None => respond(c, d, 4, pick(reader, "Je ne connais pas ce lieu.", "I do not know this place."), true),
+        .None => respond(calls, d, 4, pick(reader, "Je ne connais pas ce lieu.", "I do not know this place."), true, late),
         .Some(p) => {
-            if jint(d, "type") == 3 { on_click(mut db, c, d, who, reader)? }
-            let runs = called(jtext(d, "data.name"), "fr") == "savoir-faire"
-            if jint(d, "type") == 4 && runs { offer(c, d, skill_choices(servitor.store.skills(mut db, p.id)?, option_of(d, "nom").as_str() ?? "")) }
+            if jint(d, "type") == 3 { on_click(mut db, c, calls, d, who, reader, late)? }
+            let runs = runs_skill(d)
+            if jint(d, "type") == 4 && runs { offer(calls, d, skill_choices(servitor.store.skills(mut db, p.id)?, option_of(d, "nom").as_str() ?? "")) }
             if jint(d, "type") == 2 && runs {
-                let why = run_skill(mut db, c, d, p, who, reader)?
-                if !why.is_empty() { respond(c, d, 4, why, true) }
+                let why = run_skill(mut db, calls, d, p, who, reader, late)?
+                if !why.is_empty() { respond(calls, d, 4, why, true, late) }
             } else if jint(d, "type") == 2 {
                 let answer = run_command(mut db, Config { english: reader, ..c.clone() }, d, p, who)?
-                respond(c, d, 4, answer, true)
+                respond(calls, d, 4, answer, true, late)
             }
         }
     }
 }
+
+/// Whether this is `/savoir-faire`, typed or being typed.
+pub fn runs_skill(d: std.json.Value) -> bool { called(jtext(d, "data.name"), "fr") == "savoir-faire" }
 
 /// The procedures whose name holds what somebody typed so far. Discord refuses a value of more than 100 characters.
 pub fn skill_choices(all: Vec<servitor.store.Skill>, typed: str) -> Vec<(str, str)> {
@@ -108,31 +113,33 @@ pub fn skill_choices(all: Vec<servitor.store.Skill>, typed: str) -> Vec<(str, st
 }
 
 /// Asks for a procedure in the name of who typed the command, as if they had written it. Returns why it cannot.
-priv fn run_skill(mut db: bsqlite.Database, c: Config, d: std.json.Value, p: servitor.domain.Place, who: Actor, reader: bool) -> str needs { http.Client, std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+priv fn run_skill(mut db: bsqlite.Database, calls: std.sync.Channel<Call>, d: std.json.Value, p: servitor.domain.Place, who: Actor, reader: bool, late: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bsqlite.Error } {
     let what = std.text.trim(option_of(d, "nom").as_str() ?? "")
     let more = std.text.trim(option_of(d, "texte").as_str() ?? "")
     if skill_here(mut db, p.id, what)? is .None { return pick(reader, "Je n'ai pas de procédure de ce nom ici. Choisis dans la liste proposée.", "I have no procedure with this name here. Choose from the list.") }
-    let heard_ms = wall_ms()
-    // The others see what was asked, and the answer can point to it.
-    let shown = show_command(c, d, "**${flat(what)}**${if more.is_empty() { "" } else { " : $more" }}")
-    if shown.is_empty() { return pick(reader, "Discord n'a pas pris la commande. Réessaie.", "Discord did not take the command. Try again.") }
     let now = wall()
     if p.muted_until > now { servitor.store.set_muted(mut db, p.id, 0)? }
     servitor.store.touch_member(mut db, p.id, who.id, now)?
-    for u in servitor.domain.find_urls(more) { servitor.store.see_url(mut db, p.id, u.key, now)? }
+    servitor.store.see_urls(mut db, p.id, servitor.domain.find_urls(more), now)?
     let name = match servitor.store.person(mut db, who.id)? { .Some(x) => x.name, .None => "" }
-    let _ = servitor.store.add_message(mut db, servitor.store.Message { place_id: p.id, person_id: who.id, discord_id: shown, author: name, body: "Sers-toi de ton savoir-faire « $what ».${if more.is_empty() { "" } else { " $more" }}", state: servitor.store.WAITING, called: true, at: now, heard_ms })?
+    // It keeps its place here, and nobody is answered before it, until Discord gives the number of the message it shows.
+    let key = "r:${jtext(d, "id")}"
+    let added = servitor.store.add_message(mut db, servitor.store.Message { place_id: p.id, person_id: who.id, discord_id: key.clone(), author: name, body: "Sers-toi de ton savoir-faire « $what ».${if more.is_empty() { "" } else { " $more" }}", state: servitor.store.SHOWING, called: true, at: now, heard_ms: wall_ms() })?
+    if added is .None { return "" }
+    // The others see what was asked, and the answer can point to it.
+    let sorry = pick(reader, "Discord n'a pas pris la commande. Réessaie.", "Discord did not take the command. Try again.")
+    if !show_command(calls, d, "**${flat(what)}**${if more.is_empty() { "" } else { " : $more" }}", ShownCommand { key: key.clone(), d: d.clone(), sorry, late: late.clone() }) { servitor.store.shown(mut db, key, "")? }
     ""
 }
 
-priv fn on_click(mut db: bsqlite.Database, c: Config, d: std.json.Value, who: Actor, reader: bool) needs { http.Client, std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+priv fn on_click(mut db: bsqlite.Database, c: Config, calls: std.sync.Channel<Call>, d: std.json.Value, who: Actor, reader: bool, late: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bsqlite.Error } {
     // `a:<approval>:<0 no, 1 yes, 2 always here>`
     let parts = std.text.split(jtext(d, "data.custom_id"), ":")
-    if parts.len() != 3 || parts[0] != "a" { respond(c, d, 4, pick(reader, "Ce bouton ne sert plus.", "This button no longer works."), true); return }
+    if parts.len() != 3 || parts[0] != "a" { respond(calls, d, 4, pick(reader, "Ce bouton ne sert plus.", "This button no longer works."), true, late); return }
     let id = std.num.parse_i64(parts[1]) ?? 0
     let yes = parts[2] != "0"
     let no_way = servitor.store.decide_approval(mut db, id, who.id, who.is_owner, yes, wall(), reader)?
-    if !no_way.is_empty() { respond(c, d, 4, no_way, true); return }
+    if !no_way.is_empty() { respond(calls, d, 4, no_way, true, late); return }
     if parts[2] == "2" {
         match servitor.store.approval(mut db, id)? {
             .Some(a) => { let what = lasting(a); if !what.is_empty() { servitor.store.allow(mut db, a.place_id, what, who.id, wall())? } }
@@ -141,7 +148,7 @@ priv fn on_click(mut db: bsqlite.Database, c: Config, d: std.json.Value, who: Ac
     }
     if !yes { match servitor.store.approval(mut db, id)? { .Some(a) => note_refusal(mut db, a, "Refusé", a.person_id != who.id, wall())?, .None => {} } }
     let by = match servitor.store.person(mut db, who.id)? { .Some(x) => x.name, .None => "" }
-    respond(c, d, 7, "${jtext(d, "message.content")}\n${if yes { pick(c.english, "✅ Accepté par", "✅ Accepted by") } else { pick(c.english, "❌ Refusé par", "❌ Refused by") }} $by.", false)
+    respond(calls, d, 7, "${jtext(d, "message.content")}\n${if yes { pick(c.english, "✅ Accepté par", "✅ Accepted by") } else { pick(c.english, "❌ Refusé par", "❌ Refused by") }} $by.", false, late)
 }
 
 pub const PRIVACY: str = "**Ce que je garde**\n- Les messages des lieux où je suis, sur la machine de mon propriétaire. Lui seul peut techniquement les lire, DM compris.\n- Les souvenirs que je note. Ils sont privés : ils restent dans la conversation où ils sont nés. Je te demande avant d'en rendre un partageable avec les autres.\n- Mes conversations, résumés compris, passent par Claude, d'Anthropic. Les messages vocaux sont transcrits par OpenAI.\n- Je relis mes journées pour m'améliorer. Quand quelque chose marche mal, j'envoie une description technique, sans nom ni citation, à mon propriétaire, sur un dépôt GitHub privé.\n\n**Ce que tu peux faire**\n- `/memoire` pour voir, `/oublier` pour effacer.\n- `/effacer-historique` pour vider ma copie de la conversation et son résumé.\n- Supprimer un message sur Discord l'efface aussi de ma copie. Il peut rester dans mon résumé, mes journaux (90 jours) et mes sauvegardes."

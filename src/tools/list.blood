@@ -22,7 +22,10 @@ pub struct Tool { pub name: str, pub power: Power, pub spec: std.json.Value }
 priv fn tool(name: str, power: Power, about: str, fields: Vec<(str, std.json.Value)>, needed: u64) -> Tool {
     let req: Vec<std.json.Value> = []
     for i in 0..std.num.min(needed, fields.len()) { req.push(js(fields[i].0)) }
-    Tool { name: name.clone(), power, spec: jobj([("name", js(name)), ("description", js(about)), ("inputSchema", jobj([("type", js("object")), ("properties", jobj(fields)), ("required", jlist(req))]))]) }
+    let spec: Vec<(str, std.json.Value)> = [("name", js(name)), ("description", js(about)), ("inputSchema", jobj([("type", js("object")), ("properties", jobj(fields)), ("required", jlist(req))]))]
+    // The other tools that read stay in series: they ask Discord, the container or the database, which gain nothing from it.
+    if name == "lire_page" { spec.push(read_mark()) }
+    Tool { name: name.clone(), power, spec: jobj(spec) }
 }
 
 /// Every tool of the agent, defined here and nowhere else. The rights are checked in `use_tool`.

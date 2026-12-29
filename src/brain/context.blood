@@ -132,20 +132,46 @@ pub fn image_url(f: std.json.Value) -> str from {} {
     "${std.text.replace(url, "https://cdn.discordapp.com/", "https://media.discordapp.net/")}${if url.contains("?") { "&" } else { "?" }}width=${w * small / longest}&height=${h * small / longest}"
 }
 
+/// Bytes of images fetched at the same time for one turn: no more than a single large one needs.
+priv const TOGETHER: i64 = 4_000_000
+
+priv fn can_show(kind: str) -> bool { kind == "image/png" || kind == "image/jpeg" || kind == "image/gif" || kind == "image/webp" }
+
+priv fn file_kind(f: std.json.Value) -> str { std.text.split(jtext(f, "type"), ";")[0].clone() }
+
+/// The next images among these files, fetched together: at most `most` of them, and at least one whatever it weighs.
+priv fn fetch_images(c: Config, files: Vec<std.json.Value>, from: u64, most: i64) -> Vec<Result<Reply, WebFail>> needs { std.tasks.Tasks, http.Client } {
+    let urls: Vec<str> = []
+    let total: i64 = 0
+    for i in from..files.len() {
+        let url = image_url(files[i])
+        if !can_show(file_kind(files[i])) || url.is_empty() { continue }
+        let size = jint(files[i], "size")
+        total += if size > 0 { std.num.min(size, MAX_IMAGE) } else { MAX_IMAGE }
+        if urls.len().to_i64() >= most || (total > TOGETHER && urls.len() > 0) { break }
+        urls.push(url)
+    }
+    std.tasks.for_n_bounded(urls.len(), urls.len(), { i => try call(c, .Get, urls[i], [], [], 4_000_000, 20) })
+}
+
 /// Adds the images of a message, up to `most` in all. Says which ones the model does not see.
-priv fn show_images(c: Config, m: servitor.store.Message, mut to: Shown, most: i64) -> str needs { http.Client } {
+priv fn show_images(c: Config, m: servitor.store.Message, mut to: Shown, most: i64) -> str needs { std.tasks.Tasks, http.Client } {
     let missing: str = ""
-    for f in jelems(jparse(m.files)) {
-        let kind = std.text.split(jtext(f, "type"), ";")[0].clone()
+    let files = jelems(jparse(m.files))
+    let ready: Vec<Result<Reply, WebFail>> = []
+    for i in 0..files.len() {
+        let f = files[i].clone()
+        let kind = file_kind(f)
         if !kind.starts_with("image/") { continue }
         let why: str = "le format $kind ne se montre pas"
-        if kind == "image/png" || kind == "image/jpeg" || kind == "image/gif" || kind == "image/webp" {
+        if can_show(kind) {
             let url = image_url(f)
             why = if to.count >= most { "il y a trop d'images à la fois" } else if url.is_empty() { "elle est trop lourde" } else { "elle n'a pas pu être lue" }
             if to.count < most && !url.is_empty() {
-                let got = try call(c, .Get, url, [], [], 4_000_000, 20)
-                match got {
-                    .Ok(r) => {
+                // Turned round, so the next one is at the end.
+                if ready.is_empty() { ready = fetch_images(c, files, i, most - to.count); ready.reverse() }
+                match try ready.pop() {
+                    .Ok(.Ok(r)) => {
                         let size = r.body.len().to_i64()
                         if r.ok() && size > 0 && size <= MAX_IMAGE && size <= to.room {
                             to.blocks.push(text_block("Image de ${flat(m.author)}, ${flat(jtext(f, "name"))} :"))
@@ -155,7 +181,7 @@ priv fn show_images(c: Config, m: servitor.store.Message, mut to: Shown, most: i
                             why = ""
                         }
                     }
-                    .Err(_) => {}
+                    _ => {}
                 }
             }
         }
@@ -165,7 +191,7 @@ priv fn show_images(c: Config, m: servitor.store.Message, mut to: Shown, most: i
 }
 
 /// A new message, with what it answers. Its images and those it answers join `to`.
-priv fn new_line(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, raw: servitor.store.Message, mut to: Shown) -> str needs { std.sys.Fs, http.Client } fails { bsqlite.Error } {
+priv fn new_line(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, raw: servitor.store.Message, mut to: Shown) -> str needs { std.tasks.Tasks, std.sys.Fs, http.Client } fails { bsqlite.Error } {
     let tz = servitor.agenda.zone_or_utc(place_tz(c, t))
     let m = written_voice(mut db, c, raw)?
     let quoted: str = ""
@@ -200,7 +226,7 @@ pub fn added_in(line: std.json.Value) -> i64 {
 }
 
 /// A message that arrives while the model works, exactly as complete as the first ones.
-pub fn added_content(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, m: servitor.store.Message) -> Vec<std.json.Value> needs { std.sys.Fs, http.Client } fails { bsqlite.Error } {
+pub fn added_content(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, m: servitor.store.Message) -> Vec<std.json.Value> needs { std.tasks.Tasks, std.sys.Fs, http.Client } fails { bsqlite.Error } {
     let shown = Shown {}
     let line = new_line(mut db, c, bot, t, m, mut shown)?
     let out: Vec<std.json.Value> = [text_block("$ADDED Si ta réponse n'est pas encore écrite, tiens-en compte sans repartir de zéro. Si elle est déjà écrite, elle part telle quelle, juste avant la prochaine : écris seulement ce qui s'y ajoute, sans rien en redire, ou appelle rien_a_dire s'il n'y a rien à ajouter.\n${std.text.trim(line)}")]
@@ -239,7 +265,7 @@ priv fn open_skills(mut db: bsqlite.Database, place_id: i64, now: i64) -> str ne
 
 /// The conversation so far, then the messages to answer. What stays from one turn to the next comes first, and the
 /// number of these blocks is returned with them.
-pub fn talk_content(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, now: i64) -> (Vec<std.json.Value>, u64) needs { std.sys.Fs, http.Client } fails { bsqlite.Error } {
+pub fn talk_content(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, now: i64) -> (Vec<std.json.Value>, u64) needs { std.tasks.Tasks, std.sys.Fs, http.Client } fails { bsqlite.Error } {
     let tz = servitor.agenda.zone_or_utc(place_tz(c, t))
     let (short, upto) = servitor.store.summary(mut db, t.place.id)?
     let past: Vec<str> = []
@@ -261,7 +287,7 @@ pub fn talk_content(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, now: 
             continue
         }
         let line = line_of(tz, m, c.name, "")
-        if m.state == servitor.store.WAITING && m.called { later.push(line) } else if fresh.is_empty() && later.is_empty() { past.push(line) } else { beside.push(line) }
+        if (m.state == servitor.store.WAITING || m.state == servitor.store.SHOWING) && m.called { later.push(line) } else if fresh.is_empty() && later.is_empty() { past.push(line) } else { beside.push(line) }
     }
     // « Regarde », then a call to the bot in the next message: the last images of the talk count too.
     let most = std.num.min(shown.count + 2, 8)

@@ -2,7 +2,7 @@ namespace servitor.app
 
 /// Checks each part for real and says what is broken. Returns 0 when everything works. `short` leaves out what depends on
 /// the sites of others: an update must not wait for them.
-pub fn doctor(c: Config, short: bool) -> u8 needs { http.Client, std.sys.Fs, std.sys.Clock, Door, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { bsqlite.Error } {
+pub fn doctor(c: Config, short: bool) -> u8 needs { std.tasks.Tasks, http.Client, std.sys.Fs, std.sys.Clock, Door, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { bsqlite.Error } {
     let bad: u8 = 0
     let db = servitor.store.open(c.db)?
     defer bsqlite.Database.close(move db)
