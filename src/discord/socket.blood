@@ -180,7 +180,11 @@ priv fn on_event(mut db: bsqlite.Database, c: Config, bot: Bot, kind: str, d: st
     if kind == "MESSAGE_CREATE" { on_message(mut db, c, bot, d, heard_ms)? }
     if kind == "MESSAGE_UPDATE" && jhas(d, "content") { servitor.store.edit_message(mut db, jtext(d, "id"), std.text.trim("${readable(jtext(d, "content"), d, bot.id, c.name)}${forwarded(d)}"))? }
     if kind == "MESSAGE_DELETE" { servitor.store.delete_message(mut db, jtext(d, "id"), wall())? }
-    if kind == "MESSAGE_DELETE_BULK" { for id in jitems(d, "ids") { match id.as_str() { .Some(x) => servitor.store.delete_message(mut db, x, wall())?, .None => {} } } }
+    if kind == "MESSAGE_DELETE_BULK" {
+        let ids: Vec<str> = []
+        for id in jitems(d, "ids") { match id.as_str() { .Some(x) => ids.push("$x"), .None => {} } }
+        servitor.store.delete_messages(mut db, ids, wall())?
+    }
     if kind == "MESSAGE_REACTION_ADD" && (!jtext(d, "guild_id").is_empty() || admits(mut db, c, bot, jtext(d, "user_id"))?) { reacted(mut db, bot.id, d, wall())? }
     if kind == "MESSAGE_REACTION_REMOVE" { servitor.store.delete_reaction(mut db, reaction_key(d))? }
     if kind == "INTERACTION_CREATE" { on_interaction(mut db, c, bot, d)? }
