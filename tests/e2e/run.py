@@ -257,6 +257,13 @@ async def arret(w):
     await w.until(lambda: w.sql("select state from turn")[0][0] == "arrete", "arrêt", 6); assert len(w.sent) == n and time.time() - t < 5
 
 @scenario
+async def arret_au_demarrage(w):
+    # Claude n'a encore rien dit, il attend peut-être des outils qui ne s'ouvrent plus : on ne l'attend pas.
+    n = len(w.sent); await w.say("demarre 12 ;; dis fini"); await asyncio.sleep(1); await w.say("stop")
+    await w.until(lambda: w.sql("select state from turn")[0][0] == "arrete", "arrêt", 4); assert (await w.ask("dis libre"))["content"] == "libre"
+    await asyncio.sleep(12); assert [x["content"] for x in w.sent[n:]] == ["libre"], w.sent[n:]
+
+@scenario
 async def rappel_puis_decale(w):  # Moka g
     await w.ask('outil creer_tache {"type":"rappel","titre":"eau","contenu":"arroser","quand":"+1m"}')
     # On n'attend pas une minute : la date est avancée dans la base.
