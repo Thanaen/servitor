@@ -115,6 +115,15 @@ test "a review gives at most three problems, and none when all is well" {
     assert problems("a | b\nc | d\ne | f\ng | h").len() == 3
 }
 
+test "a filing is read line by line, and what makes no sense is left out" {
+    let said = filings("Voici :\n12 | Concerts | ordinaire\n- 13 | Santé | **Toujours** |\n14 | publier une photo | procédé\n15 | Ana | répété | 12\n16 | Ana | répété\nx | y | z\n17 | seul")
+    assert said.len() == 5
+    assert said[0].topic == "Concerts" && said[0].shelf is .Ordinary
+    assert said[1].id == 13 && said[1].shelf is .Always
+    assert said[2].shelf is .Procedure
+    assert said[3].shelf == .Repeats(12) && said[4].shelf is .Ordinary
+}
+
 /// The dates of the tries of a message while Discord fails at once, counted from the first.
 priv fn tries_of(failed: bool, secs: i64, during: i64) -> Vec<i64> {
     let out: Vec<i64> = []

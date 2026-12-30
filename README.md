@@ -72,6 +72,8 @@ Chacun voit les commandes dans la langue de son Discord, en français ou en angl
 
 **S'il ne peut pas répondre.** Une panne passagère est réessayée sans bruit. Quand l'abonnement est épuisé, il le dit une fois, garde les messages et y répond à son retour. Les automatisations attendent.
 
+**Souvenirs.** Une heure après la fin d'une conversation, le petit modèle range ce que le bot vient de noter. Il a toujours sous les yeux les quelques souvenirs qui changent ses réponses sans qu'on en parle, comme une allergie ou un surnom. Des autres, il voit la liste des sujets, et les cinq au plus que le message rappelle. Il ouvre le reste au besoin. Une façon de faire devient un savoir-faire. Quand deux souvenirs disent la même chose, le plus récent remplace l'autre, qui reste visible avec `/memoire`. Effacer le premier efface les deux.
+
 **Signalements.** Le bot signale lui-même ce qui le gêne et relit chaque jour ses conversations pour trouver ce qu'il a raté. Avec `repo` et `reports = auto`, chaque problème devient une issue sur un dépôt privé, sans nom ni citation. Quand tu fermes l'issue, il apprend que c'est corrigé.
 
 ## Ce que l'agent ne peut pas faire
@@ -97,6 +99,7 @@ tools/pack.sh                             # l'archive d'une version, dans dist/
 python3 tests/e2e/run.py dist/servitor    # scénarios avec un faux Discord et un faux Claude
 python3 tests/telemetrie.py dist/servitor # le rapport technique : ce qui part, et quand rien ne part
 sudo python3 tests/cache.py               # sur une machine installée : ce que le cache de Claude relit à chaque tour
+sudo python3 tests/souvenirs.py           # de même : les souvenirs utiles et inutiles que chaque message met sous ses yeux
 tests/juge.py <hôte ssh>                  # le vrai juge face à des cas étiquetés, sur une machine installée
 sudo tests/securite.sh                    # isolation, sur une machine installée
 sudo python3 tests/accord.py              # la question sur le rapport technique, sur une machine installée

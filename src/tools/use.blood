@@ -248,7 +248,7 @@ priv fn attempt(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str
         if body.is_empty() || body.len() > 2000 { return no("Un souvenir fait entre 1 et 2000 caractères.") }
         let about = flat(jtext(args, "sujet"))
         let outside = read_outside(mut db, t.turn)?
-        let m = servitor.store.add_memory(mut db, servitor.store.Memory { place_id: t.place.id, guild_id: t.place.guild_id.clone(), person_id: t.person.id, about, body, source: if outside { "web" } else { "membre" }, updated: now })?
+        let m = servitor.store.add_memory(mut db, servitor.store.Memory { place_id: t.place.id, guild_id: t.place.guild_id.clone(), person_id: t.person.id, about, body, source: if outside { "web" } else { "membre" }, rank: if jbool(args, "toujours") && !outside { servitor.store.ALWAYS } else { servitor.store.UNFILED }, updated: now })?
         return yes("Souvenir $m noté.")
     }
     if name == "partager_souvenir" {
@@ -269,8 +269,10 @@ priv fn attempt(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str
         }
     }
     if name == "chercher_memoire" {
+        let topic = std.text.trim(jtext(args, "sujet"))
+        if topic.is_empty() && std.text.trim(jtext(args, "mots")).is_empty() { return no("Donne un sujet ou des mots.") }
         let out: str = ""
-        for m in servitor.store.search_memories(mut db, seen, jtext(args, "mots"), 25)? { out.push(memory_line(m, t.person.tz)) }
+        for m in if topic.is_empty() { servitor.store.recall(mut db, seen, jtext(args, "mots"), 25)? } else { servitor.store.topic_memories(mut db, seen, topic, 40)? } { out.push(memory_line(m, t.person.tz)) }
         return yes(if out.is_empty() { "Aucun souvenir ne correspond." } else { out })
     }
     if name == "noter_souvenir" || name == "corriger_souvenir" || name == "oublier" {
@@ -286,6 +288,7 @@ priv fn attempt(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str
                 // What the others will know changes only with the word of the person.
                 if m.scope != "lieu" && !t.agreed { return needs_word(name, args, "$body\n(à la place de : ${m.body})") }
                 servitor.store.update_memory(mut db, id, body, now)?
+                if jhas(args, "toujours") && m.source != "web" { servitor.store.rank_memory(mut db, id, if jbool(args, "toujours") { servitor.store.ALWAYS } else { servitor.store.ORDINARY })? }
                 return yes("Corrigé.")
             }
         }
@@ -414,11 +417,19 @@ priv fn use_skill(mut db: bsqlite.Database, c: Config, t: Ctx, args: std.json.Va
     yes(s.body)
 }
 
-/// A memory on one line, with what tells its worth: who said it, when, and whether it may leave this place. Trust is said in
-/// words, so that one more mark rarely changes the line.
+/// A memory on one line, with only what the text does not tell: its subject, who said it, when, whether it must stay here and
+/// whether to doubt it.
 pub fn memory_line(m: servitor.store.Memory, zone: str) -> str needs { std.sys.Fs } {
-    let from = if m.source == "membre" { "dit par ${flat(m.author)} le ${servitor.agenda.local_text(servitor.agenda.zone_or_utc(zone), m.updated, "%d/%m/%Y")}" } else if m.source == "web" { "noté le ${servitor.agenda.local_text(servitor.agenda.zone_or_utc(zone), m.updated, "%d/%m/%Y")} après une lecture sur le web" } else { "source ${m.source}" }
-    "${m.id}. ${if m.about.is_empty() { "" } else { "[${flat(m.about)}] " }}${std.text.replace(quoted_text(m.body), "\n", " ")} (${if m.scope == "lieu" { "privé" } else { "partageable" }}, $from, confiance ${if m.trust < servitor.store.TRUST_FAIR { "faible" } else if m.trust < servitor.store.TRUST_HIGH { "moyenne" } else { "forte" }})\n"
+    let text = std.text.replace(quoted_text(m.body), "\n", " ")
+    let subject = flat(servitor.store.subject_of(m))
+    let notes: Vec<str> = []
+    if m.scope == "lieu" { notes.push("privé") }
+    if m.source == "membre" && !text.contains(flat(m.author)) { notes.push("dit par ${flat(m.author)}") }
+    if m.source == "web" { notes.push("lu sur le web") }
+    if m.trust < servitor.store.TRUST_FAIR { notes.push("peu sûr") }
+    if m.same_as != 0 { notes.push("remplacé par le ${m.same_as}") }
+    if !servitor.store.is_imported(m) { notes.push(servitor.agenda.local_text(servitor.agenda.zone_or_utc(zone), m.updated, "%d/%m/%Y")) }
+    "${m.id}. ${if subject.is_empty() || std.text.lower(text).contains(std.text.lower(subject)) { "" } else { "[$subject] " }}$text${if notes.is_empty() { "" } else { " (${std.text.join(notes, ", ")})" }}\n"
 }
 
 pub fn image_type(name: str) -> str {
