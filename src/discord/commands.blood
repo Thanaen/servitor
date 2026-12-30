@@ -190,7 +190,11 @@ priv fn run_command(mut db: bsqlite.Database, c: Config, d: std.json.Value, p: s
         let all = servitor.store.visible_memories(mut db, p, 1000)?
         if all.len() == 0 { return pick(c.english, "Je n'ai aucun souvenir ici.", "I have no memories here.") }
         let out: str = ""
-        for m in all { out.push("`${m.id}` ${if servitor.store.subject_of(m).is_empty() { "" } else { "**${servitor.store.subject_of(m)}** : " }}${servitor.domain.clip(m.body, 160)}${if m.scope == "lieu" { pick(c.english, " _(privé)_", " _(private)_") } else { pick(c.english, " _(partageable)_", " _(shareable)_") }}\n") }
+        for m in all {
+            let subject = servitor.store.subject_of(m)
+            let gone = if m.same_as == 0 { "" } else { pick(c.english, " _(remplacé par le ${m.same_as})_", " _(replaced by ${m.same_as})_") }
+            out.push("`${m.id}` ${if subject.is_empty() { "" } else { "**$subject** : " }}${servitor.domain.clip(m.body, 160)}${if m.scope == "lieu" { pick(c.english, " _(privé)_", " _(private)_") } else { pick(c.english, " _(partageable)_", " _(shareable)_") }}$gone\n")
+        }
         return paged(c, d, name, out)
     }
     if name == "oublier" || name == "partager" {

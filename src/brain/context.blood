@@ -56,6 +56,9 @@ priv const MOST_CORE: u64 = 4_000
 priv const MOST_NEW: u64 = 5_000
 priv const MOST_TOPICS: u64 = 700
 
+/// Memories shown because the message calls them to mind.
+priv const MOST_USEFUL: u64 = 5
+
 /// Messages answered at once.
 priv const MOST_FRESH: u64 = 90
 
@@ -113,7 +116,8 @@ priv fn useful_here(mut db: bsqlite.Database, c: Config, p: servitor.domain.Plac
     let out: str = ""
     let n: u64 = 0
     for m in servitor.store.recall(mut db, p, text, 20, 2, c.name)? {
-        if known.ids.contains(m.id) || n == 5 { continue }
+        if n == MOST_USEFUL { break }
+        if known.ids.contains(m.id) { continue }
         out.push(memory_line(m, c.tz))
         n += 1
     }

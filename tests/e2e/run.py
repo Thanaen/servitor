@@ -846,7 +846,7 @@ async def souvenir_partage(w):
     r = await w.ask('outil partager_souvenir {"id":1}'); assert "pas encore dit" in r["content"] and scope()[0] == "lieu" and not r.get("components"), r
     r = await w.ask('outil partager_souvenir {"id":1}', who="2"); assert "n'existe pas" in r["content"], r
     await w.ask('dis oui, tu peux ;; outil partager_souvenir {"id":1}'); assert scope()[0] == "partout"
-    n = len(w.sent); await w.ask("souvenirs", who="2"); await w.until(lambda: "jazz (" in "".join(x["content"] for x in w.sent[n:]), "souvenir partagé visible")
+    n = len(w.sent); await w.ask("souvenirs", who="2"); await w.until(lambda: "jazz (" in "".join(x["content"] for x in w.sent[n:]), "souvenir partagé visible"); assert "privé" not in "".join(x["content"] for x in w.sent[n:])
     await w.ask('outil corriger_souvenir {"id":1,"texte":"Ana déteste le jazz"}'); assert "adore" in scope()[1]
     await w.ask('dis oui, corrige ;; outil corriger_souvenir {"id":1,"texte":"Ana déteste le jazz"}'); assert "déteste" in scope()[1]
     assert not [x for x in w.sent if x.get("components")]

@@ -291,8 +291,9 @@ priv fn attempt(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str
                 if body.is_empty() || body.len() > 2000 { return no("Un souvenir fait entre 1 et 2000 caractères.") }
                 // What the others will know changes only with the word of the person.
                 if m.scope != "lieu" && !t.agreed { return needs_word(name, args, "$body\n(à la place de : ${m.body})") }
-                servitor.store.update_memory(mut db, id, body, now)?
-                if jhas(args, "toujours") && m.source != "web" && !read_outside(mut db, t.turn)? { servitor.store.rank_memory(mut db, id, if jbool(args, "toujours") { servitor.store.ALWAYS } else { servitor.store.UNFILED })? }
+                let outside = read_outside(mut db, t.turn)?
+                servitor.store.update_memory(mut db, id, body, now, outside)?
+                if jhas(args, "toujours") && m.source != "web" && !outside { servitor.store.rank_memory(mut db, id, if jbool(args, "toujours") { servitor.store.ALWAYS } else { servitor.store.UNFILED })? }
                 return yes("Corrigé.")
             }
         }

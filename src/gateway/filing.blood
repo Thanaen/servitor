@@ -34,14 +34,16 @@ priv fn file_new(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.s
     }
     if batch.is_empty() { servitor.store.end_turn(mut db, turn.id, "fini", "", wall())?; return }
     // Those that may say the same: same author, same readers.
-    let near: Vec<i64> = []
+    let near: Vec<servitor.store.Memory> = []
     let filed: str = ""
     for m in batch {
         let n: u64 = 0
         for o in servitor.store.recall(mut db, t.place, m.body, 20, 2)? {
-            if n == 3 || o.rank == servitor.store.UNFILED || o.place_id != m.place_id || o.scope != m.scope || o.person_id != m.person_id || near.contains(o.id) || filed.len() > MOST_FILED { continue }
+            if n == 3 || filed.len() > MOST_FILED { break }
+            let same_readers = o.place_id == m.place_id && o.scope == m.scope && o.person_id == m.person_id
+            if !same_readers || o.rank == servitor.store.UNFILED || (near.any { x => x.id == o.id }) { continue }
             n += 1
-            near.push(o.id)
+            near.push(o.clone())
             filed.push(memory_line(o, c.tz))
         }
     }
@@ -53,7 +55,7 @@ priv fn file_new(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.s
     let said = match told.outcome { .Said(s) => filings(s), _ => [] }
     if said.is_empty() { servitor.store.set_meta(mut db, "rangement:${t.place.id}", "${wall() + 3600}")? } else {
         let owner = match servitor.store.person_by_discord(mut db, c.owner)? { .Some(p) => p.id, .None => -1 }
-        servitor.store.file_memories(mut db, batch, said, owner, wall())?
+        servitor.store.file_memories(mut db, batch, near, said, owner, wall())?
     }
     servitor.store.end_turn(mut db, turn.id, "fini", "", wall(), told.used)?
 }
