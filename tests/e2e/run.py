@@ -796,7 +796,7 @@ async def rangement(w):
     c = (await w.ask("souvenirs"))["content"]; assert "Bercy" in c and "noix" in c and "Tu en sais plus" not in c and w.sql("select count(*) from memory where rank > 0")[0][0] == 0, c
     db.execute("update turn set started = started - 7200"); db.commit(); db.close()
     await w.until(lambda: not w.sql("select 1 from memory where rank = 0"), "rangement", 20)
-    c = (await w.ask("souvenirs"))["content"]; assert "noix (privé)" in c and "Bercy" not in c and "Concerts (3)." in c and "message, heure" not in c, c
+    c = (await w.ask("souvenirs"))["content"]; assert "noix (privé)" in c and "Bercy" not in c and "Concerts (3)" in c and "message, heure" not in c, c
     assert w.sql("select name, body from skill") == [("publier", "Pour publier : ouvrir, puis envoyer")]
     c = (await w.ask("et powerwolf alors ? ;; contexte"))["content"]; useful = c.split("<souvenirs_utiles>")[1]; assert "Powerwolf" in useful and "Bercy" not in useful, c
     assert "<souvenirs_utiles>" not in (await w.ask("quelle heure est-il ? ;; contexte"))["content"].split("</historique>")[-1]

@@ -66,7 +66,7 @@ test "what always matters is in mind, and the rest is one topic away" {
         assert unfiled(mut db, dm.id, 200)?.len() == 0
         let core = main_memories(mut db, dm, ALWAYS, 6)?
         assert core.len() == 1 && core[0].id == nuts
-        assert topics(mut db, dm, 6)? == [("Concerts", 80)]
+        assert topics(mut db, dm, 6)? == [("Concerts", 80), ("Santé", 1)]
         assert topic_memories(mut db, dm, "concerts", 40)?.len() == 40
         // One mark does not move it, and a memory of today changes nothing before today.
         rate_memory(mut db, nuts, 5)?
@@ -74,7 +74,7 @@ test "what always matters is in mind, and the rest is one topic away" {
         assert main_memories(mut db, dm, ALWAYS, 6)?.len() == 1 && main_memories(mut db, dm, UNFILED, 6)?.len() == 0 && new_memories(mut db, dm, 6)?.len() == 1
         // A corrected memory is filed again.
         update_memory(mut db, 1, "concert annulé", 6)?
-        assert unfiled(mut db, dm.id, 200)?.len() == 2 && topics(mut db, dm, 9)? == [("Concerts", 79)]
+        assert unfiled(mut db, dm.id, 200)?.len() == 2 && topics(mut db, dm, 9)? == [("Concerts", 79), ("Santé", 1)]
         // One that is always in mind stays so.
         update_memory(mut db, nuts, "Ana est allergique aux noisettes", 6)?
         assert main_memories(mut db, dm, ALWAYS, 9)?[0].body == "Ana est allergique aux noisettes"
@@ -103,7 +103,7 @@ test "a word finds a memory by its rarity, and banal words find nothing" {
     }
 }
 
-test "of two memories that say the same the newer stays, and forgetting it forgets both" {
+test "of two memories that say the same one stays, and forgetting it forgets both" {
     provide { std.sys.Host } {
         let db = bsqlite.Database.open_memory_rw()?
         defer bsqlite.Database.close(move db)
@@ -112,8 +112,8 @@ test "of two memories that say the same the newer stays, and forgetting it forge
         let old = add_memory(mut db, Memory { place_id: dm.id, person_id: 1, body: "Ana habite Lyon", updated: 5 })?
         let new = add_memory(mut db, Memory { place_id: dm.id, person_id: 1, body: "Ana habite à Nantes depuis mai", updated: 6 })?
         let his = add_memory(mut db, Memory { place_id: dm.id, person_id: 2, body: "Ana habite Nantes", updated: 7 })?
-        // The model named the pair in the wrong order, then one of another author.
-        file_memories(mut db, unfiled(mut db, dm.id, 9)?, [Filing { id: new, topic: "Ana", shelf: .Repeats(old) }, Filing { id: his, topic: "Ana", shelf: .Repeats(new) }, Filing { id: old, topic: "Ana", shelf: .Repeats(new) }], 0, 8)?
+        // Neither one of another author, nor two that would hide each other.
+        file_memories(mut db, unfiled(mut db, dm.id, 9)?, [Filing { id: his, topic: "Ana", shelf: .Repeats(new) }, Filing { id: old, topic: "Ana", shelf: .Repeats(new) }, Filing { id: new, topic: "Ana", shelf: .Repeats(old) }], 0, 8)?
         assert topics(mut db, dm, 9)? == [("Ana", 2)]
         let seen: Vec<i64> = []
         for m in recall(mut db, dm, "Ana habite où ?", 9, 2)? { seen.push(m.id) }
@@ -129,6 +129,26 @@ test "of two memories that say the same the newer stays, and forgetting it forge
         forget_memory(mut db, old, 9)?
         assert visible_memories(mut db, dm, 9)?.len() == 1
         assert int_at(db.query("SELECT count(*) FROM tombstone WHERE kind = 'memory'")?, 0, 0) == 2
+    }
+}
+
+test "an allergy told again stays in mind, and the fuller memory is the one that stays" {
+    provide { std.sys.Host } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        prepare(mut db)?
+        let dm = seed_place(mut db, .Dm, "1", "", 0)?
+        let full = add_memory(mut db, Memory { place_id: dm.id, person_id: 1, body: "Ana est allergique aux noix et aux arachides", rank: ALWAYS, updated: 5 })?
+        let short = add_memory(mut db, Memory { place_id: dm.id, person_id: 1, body: "Ana ne supporte pas les noix", updated: 6 })?
+        file_memories(mut db, unfiled(mut db, dm.id, 9)?, [Filing { id: short, topic: "Ana", shelf: .Repeats(full) }], 0, 8)?
+        assert main_memories(mut db, dm, ALWAYS, 9)?.len() == 1 && main_memories(mut db, dm, ALWAYS, 9)?[0].id == full
+        // A later one that says more takes its place in mind, though the model called it ordinary.
+        let fuller = add_memory(mut db, Memory { place_id: dm.id, person_id: 1, body: "Ana est allergique aux noix, aux arachides et au soja", updated: 7 })?
+        file_memories(mut db, unfiled(mut db, dm.id, 9)?, [Filing { id: full, topic: "Ana", shelf: .Repeats(fuller) }, Filing { id: fuller, topic: "Ana" }], 0, 8)?
+        assert main_memories(mut db, dm, ALWAYS, 9)?.len() == 1 && main_memories(mut db, dm, ALWAYS, 9)?[0].id == fuller
+        // Two filed long ago are not touched by an answer about others.
+        file_memories(mut db, [], [Filing { id: fuller, shelf: .Repeats(short) }], 0, 8)?
+        assert main_memories(mut db, dm, ALWAYS, 9)?[0].id == fuller
     }
 }
 

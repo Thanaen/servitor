@@ -272,7 +272,11 @@ priv fn attempt(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str
         let topic = std.text.trim(jtext(args, "sujet"))
         if topic.is_empty() && std.text.trim(jtext(args, "mots")).is_empty() { return no("Donne un sujet ou des mots.") }
         let out: str = ""
-        for m in if topic.is_empty() { servitor.store.recall(mut db, seen, jtext(args, "mots"), 25)? } else { servitor.store.topic_memories(mut db, seen, topic, 40)? } { out.push(memory_line(m, t.person.tz)) }
+        let found = if topic.is_empty() { [] } else { servitor.store.topic_memories(mut db, seen, topic, MOST_OF_TOPIC)? }
+        let cut = found.len().to_i64() == MOST_OF_TOPIC
+        if found.is_empty() { found = servitor.store.recall(mut db, seen, "$topic ${jtext(args, "mots")}", 25)? }
+        for m in found { out.push(memory_line(m, t.person.tz)) }
+        if cut { out.push("Ce sont les $MOST_OF_TOPIC derniers de ce sujet. Pour les autres, cherche par mots.\n") }
         return yes(if out.is_empty() { "Aucun souvenir ne correspond." } else { out })
     }
     if name == "noter_souvenir" || name == "corriger_souvenir" || name == "oublier" {
@@ -288,7 +292,7 @@ priv fn attempt(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str
                 // What the others will know changes only with the word of the person.
                 if m.scope != "lieu" && !t.agreed { return needs_word(name, args, "$body\n(à la place de : ${m.body})") }
                 servitor.store.update_memory(mut db, id, body, now)?
-                if jhas(args, "toujours") && m.source != "web" { servitor.store.rank_memory(mut db, id, if jbool(args, "toujours") { servitor.store.ALWAYS } else { servitor.store.ORDINARY })? }
+                if jhas(args, "toujours") && m.source != "web" && !read_outside(mut db, t.turn)? { servitor.store.rank_memory(mut db, id, if jbool(args, "toujours") { servitor.store.ALWAYS } else { servitor.store.UNFILED })? }
                 return yes("Corrigé.")
             }
         }
@@ -369,6 +373,9 @@ priv fn attempt(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str
     if name.contains("__") { return external(mut db, c, bot, t, name, args)? }
     no("Outil inconnu : $name")
 }
+
+/// Memories shown when a topic is opened.
+priv const MOST_OF_TOPIC: i64 = 40
 
 /// A procedure visible in a place, by its exact name.
 pub fn skill_here(mut db: bsqlite.Database, place_id: i64, name: str) -> Option<servitor.store.Skill> needs { std.sys.Fs } fails { bsqlite.Error } {

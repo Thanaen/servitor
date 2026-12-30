@@ -314,6 +314,10 @@ test "memories are filed an hour after the talk, and only with quota and a brain
         end_turn(mut db, start_turn(mut db, 1, 7, 0, "t", "m", "", now - 3599)?, "fini", "", now)?
         let quiet = Offer { now, ..offer("a") }
         for o in [Offer { no_summary: true, ..quiet.clone() }, Offer { no_brain: true, ..quiet.clone() }, Offer { short_quota: true, ..quiet.clone() }, Offer { talk_only: true, ..quiet.clone() }] { assert take_work(mut db, o)? is .None }
+        // Its filing failed: it waits, without holding back the others.
+        set_meta(mut db, "rangement:2", "${now + 1}")?
+        assert take_work(mut db, quiet)? is .None
+        set_meta(mut db, "rangement:2", "$now")?
         assert take_work(mut db, quiet)? == .Some(Work.File { place_id: 2, turn: 2 })
         assert take_work(mut db, Offer { token: "b", ..quiet.clone() })? is .None
         assert take_work(mut db, Offer { token: "c", now: now + 2, ..quiet.clone() })? == .Some(Work.File { place_id: 1, turn: 3 })
