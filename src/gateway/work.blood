@@ -100,8 +100,8 @@ priv fn quoted_by(mut db: bsqlite.Database, t: Ctx, began: i64, next: i64 = serv
 }
 
 /// Lets a finished answer leave while the model writes the next one. It answers what came before the message `next`: the
-/// rest stays to be answered, also after a crash. `n` counts those that left before; a refused cache mark starts it again, so
-/// the nonce holds `next` too. False when nothing left, because somebody said stop.
+/// rest stays to be answered, also after a crash. `n` counts those that left before in this turn, whichever model gave them:
+/// a deletion gives the number `next` again. False when nothing left, because somebody said stop.
 pub fn say_early(mut db: bsqlite.Database, turn_id: i64, n: i64, text: str, next: i64, began: i64) -> bool needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
     db.transaction_immediate { mut d =>
         let turn = match servitor.store.turn(mut d, turn_id)? { .Some(x) => x, .None => return false }
@@ -128,17 +128,52 @@ pub fn say_stuck(mut db: bsqlite.Database, c: Config, turn_id: i64, began: i64) 
     }?
 }
 
-/// Asks for the answer of a conversation. The cache mark is a gain, never a condition: refused, it is left out for six hours.
+priv fn is_wanted(mut db: bsqlite.Database, turn_id: i64) -> bool needs { std.sys.Fs } fails { bsqlite.Error } { match servitor.store.turn(mut db, turn_id)? { .Some(x) => x.state == "actif", .None => false } }
+
+/// Gives a question that nobody began to answer to another model, with another token: what is left of the process before can
+/// use no tool. What already left is part of the past.
+priv fn passed_on(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, q: Question, model: str, leaves: bool, since: i64) -> Question needs { std.tasks.Tasks, http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { bsqlite.Error } {
+    let token = new_token()
+    while token.len() < 48 { std.sys.Clock.sleep(std.time.seconds(1)); token = new_token() }
+    servitor.store.hand_over(mut db, q.turn, model, token)?
+    let (content, stable) = talk_content(mut db, c, bot, t, wall())?
+    Question { model: model.clone(), token, leaves, since, content, stable: if q.stable == 0 { 0 } else { stable }, unsure: false, ..q.clone() }
+}
+
+/// Asks for the answer of a conversation. When somebody waits for it and the model is overloaded, the small one is asked, for
+/// this answer only. The cache mark is a gain, never a condition: refused, it is left out for six hours.
 priv fn answer(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.store.Turn, t: Ctx) -> Told needs { std.tasks.Tasks, http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
     let (content, stable) = talk_content(mut db, c, bot, t, wall())?
-    let q = Question { turn: turn.id, token: turn.token.clone(), model: c.model.clone(), system: system_prompt(mut db, c, t)?, content, stable: if meta_time(mut db, "mark_refused_until")? > wall() { 0 } else { stable }, place_id: t.place.id, person_id: t.person.id, channel: t.place.discord_id.clone(), unsure: !servitor.store.is_called(mut db, t.place.id)? }
+    // Not at a second try: the first one may have done something, and an overloaded model does nothing again.
+    let leaves = !c.small_model.is_empty() && c.small_model != c.model && !servitor.store.already_tried(mut db, t.place.id)?
+    let q = Question { turn: turn.id, token: turn.token.clone(), model: c.model.clone(), leaves, system: system_prompt(mut db, c, t)?, content, stable: if meta_time(mut db, "mark_refused_until")? > wall() { 0 } else { stable }, place_id: t.place.id, person_id: t.person.id, channel: t.place.discord_id.clone(), unsure: !servitor.store.is_called(mut db, t.place.id)? }
     let told = ask_model(mut db, c, bot, q, t.place.id)?
+    if told.since > 0 {
+        let since = told.since
+        if told.idle && is_wanted(mut db, turn.id)? {
+            q.kept = told.kept
+            q = passed_on(mut db, c, bot, t, q, c.small_model, true, since)?
+            told = ask_model(mut db, c, bot, q, t.place.id)?
+            // After its first answer left, the rest waits since later.
+            if told.since > 0 { since = told.since }
+            // Its limits are not those of the main one, which gets the second try and says what is wrong.
+            match told.outcome { .Failed(f) => if f.kind == .NoQuota || f.kind == .LoggedOut { told.outcome = .Failed(Fault { kind: .Broken, why: f.why.clone() }) }, _ => {} }
+        }
+        // The small one is overloaded too, or cannot take this question: back to the main one, which keeps it.
+        if told.idle && is_wanted(mut db, turn.id)? {
+            q.kept = told.kept
+            q = passed_on(mut db, c, bot, t, q, c.model, false, since)?
+            told = ask_model(mut db, c, bot, q, t.place.id)?
+        }
+        // A stop between two models looks like a failure.
+        if told.outcome is .Failed(_) && !is_wanted(mut db, turn.id)? { told = Told { outcome: .Stopped } }
+    }
     if q.stable == 0 || !mark_refused(told.outcome) { return told }
     servitor.store.set_meta(mut db, "mark_refused_until", "${wall() + 6 * 3600}")?
     match told.outcome { .Failed(f) => report(mut db, c, bot, pick(c.english, "Claude refuse ma marque de cache", "Claude refuses my cache mark"), f.why, false)?, _ => {} }
     // Written again: a message that came during the first try is one of those to answer.
     let (again, _) = talk_content(mut db, c, bot, t, wall())?
-    ask_model(mut db, c, bot, Question { content: again, stable: 0, ..q.clone() }, t.place.id)?
+    ask_model(mut db, c, bot, Question { content: again, stable: 0, leaves: false, kept: told.kept, ..q.clone() }, t.place.id)?
 }
 
 /// Why a turn failed, as the database names it.
@@ -165,7 +200,7 @@ priv fn talk(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.store
             } else { let why = put_off(mut d, c, t.place.id, f, wall() - began)?; if !why.is_empty() { servitor.store.enqueue(mut d, servitor.store.Outgoing { place_id: t.place.id, body: why, reply_to: last, nonce: "t${turn.id}-e", remember: false }, wall())? } }
         }
         servitor.store.close_taken(mut d, t.place.id)?
-        servitor.store.end_turn(mut d, turn.id, state, error, wall(), told.used, servitor.store.Trace { fault: fault_name(told.outcome), taken_ms, ready_ms: told.ready_ms, said_ms: told.said_ms })?
+        servitor.store.end_turn(mut d, turn.id, state, error, wall(), told.used, servitor.store.Trace { fault: fault_name(told.outcome), taken_ms, ready_ms: told.kept.ready_ms, said_ms: told.kept.said_ms })?
     }?
 }
 

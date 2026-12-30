@@ -141,7 +141,7 @@ def rank(xs, p): xs = sorted(xs); return xs[(len(xs) * p + 99) // 100 - 1]
 def silence_sans_accord(m):
     for _ in range(30): m.turn()
     for text in ["", "telemetry =", "telemetry = off", "# telemetry = on", "#telemetry = on", "telemetry = On", "telemetry = ON", "telemetry = oui", "telemetry = yes", "telemetry = true",
-                 "telemetry = 1", "telemetry = on # oui", 'telemetry = "on"', "telemtry = on", "telemetry on", "telemetry = on\ntelemetry = off", "telemetry = on\ntelemetry =", "xtelemetry = on"]:
+                 "telemetry = 1", "telemetry = on # oui", 'telemetry = "on"', "telemtry = on", "telemetry on", "telemetry = on\ntelemetry = off", "telemetry = on\ntelemetry =", "xtelemetry = on", "telemetry = on\u2003"]:
         m.lines(text); m.seen()
         for day in range(1, 7):
             m.now(MONDAY + day * 86400); assert m.send() == [], text
@@ -429,6 +429,23 @@ def par_la_vraie_sortie(m):
     dns.close()
 
 
+def meme_proxy_que_le_bot(m):
+    """What the bot refuses as `proxy` does not count here either: the last good line does, or the default."""
+    m.turn(); curl = m.dir / "bin/curl"; real = curl.read_text(); url = m.dir / "url"
+    curl.write_text(f'#!/bin/bash\necho "${{*: -1}}" > {url}\nexit 7\n')
+    def asked(*values):
+        m.conf.write_text(f"db = {m.db}\ntelemetry = on\n" + "".join(f"proxy = {v}\n" for v in values)); m.seen(); url.unlink(missing_ok=True)
+        r = m.run("send"); assert r.returncode == 0, r.stderr
+        return url.read_text().strip().removeprefix("http://").removesuffix("/v1/report")
+    try:
+        for good in ("10.0.0.2:8080", "255.249.199.99:65535", "0.0.0.0:0", "192.168.1.10:59999"): assert asked(good) == good, good
+        for no in ("localhost:18443", "pont.exemple.fr:80", "127.0.0.1", "127.0.0.1:", "", "127.1:18443", "[::1]:18443", "::1", "999.1.1.1:80", "1.1.1.256:80", "1.2.3.4.5:80", "1.2.3.4:99999", "1.2.3.4:65536",
+                   "01.2.3.4:80", "1.2.3.4:080", "1.2.3.4:+80", "1.2.3.4: 80", "1.2.3.4:80x", "1.2.3.4:80/x", "x1.2.3.4:80", "1a2b3c4:80", "http://1.2.3.4:80", "a@1.2.3.4:80", "1.2.3.4:80\u2003", "x\0"):
+            assert asked(no) == "127.0.0.1:18443", (no, asked(no)); assert asked("10.0.0.2:8080", no) == "10.0.0.2:8080", no
+        assert asked() == "127.0.0.1:18443" and asked("10.0.0.2:8080", "10.0.0.3:8080") == "10.0.0.3:8080"
+    finally: curl.write_text(real)
+
+
 def base_illisible(m):
     m.turn(); m.seen(); m.db.rename(m.dir / "ailleurs")
     r = m.run("send"); (m.dir / "ailleurs").rename(m.db)
@@ -449,7 +466,7 @@ def montre_les_mesures(m):
 def main():
     m, bad = Machine(sys.argv[1]), 0
     tests = [silence_sans_accord, seulement_le_service_envoie, accord_perdu, eteint_par_la_commande, chaque_reponse, destinataire_muet, rien_que_les_champs, valeurs_justes, seuils, arrondis, memoire_et_processeur, erreurs_et_quota, semaine_calme, version,
-             autour_de_lundi, horloge_fausse, un_autre_rapport_redemande_l_accord, coupure_de_courant, coupures_de_discord, par_la_vraie_sortie, base_illisible, montre_les_mesures]
+             autour_de_lundi, horloge_fausse, un_autre_rapport_redemande_l_accord, coupure_de_courant, coupures_de_discord, par_la_vraie_sortie, meme_proxy_que_le_bot, base_illisible, montre_les_mesures]
     for t in tests:
         m.empty(); m.set("on"); m.now(MONDAY + 2 * 86400); m.seen(); m.bridge.plan = 204; m.start = len(m.bridge.got)
         try: t(m); print(f"ok    {t.__name__}", flush=True)

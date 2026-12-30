@@ -162,8 +162,8 @@ test "an early answer closes only what it answers, and nothing leaves after a st
         assert say_early(mut db, turn, 0, "un\n---\ndeux", next, wall())?
         assert state_of(mut db, "SELECT group_concat(body || ':' || reply_to, ' ') FROM outbox")? == "un:101 deux:"
         assert state_of(mut db, "SELECT group_concat(state, ' ') FROM message")? == "vu pris"
-        // The same number given again after a deletion, then a refused cache mark that starts the count again: nothing is lost.
-        assert say_early(mut db, turn, 1, "trois", next, wall())? && say_early(mut db, turn, 0, "quatre", next + 1, wall())?
+        // The same number given again after a deletion, twice: nothing is lost.
+        assert say_early(mut db, turn, 1, "trois", next, wall())? && say_early(mut db, turn, 2, "quatre", next, wall())?
         assert state_of(mut db, "SELECT group_concat(body, ' ') FROM outbox")? == "un deux trois quatre"
         assert state_of(mut db, "SELECT max(length(nonce)) <= 25 FROM outbox")? == "1"
     }
