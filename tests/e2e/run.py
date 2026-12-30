@@ -1277,10 +1277,10 @@ async def discord_lent_a_dire_qui_parle(w):
     t = time.time(); m = await w.say("dis vite", who="2"); await w.until(lambda: stored(w, m), "les autres sont entendus", 2); assert "Version" in await w.command("etat", who="2") and time.time() - t < 3
     assert not any(stored(w, x) for x in (a, b, gone, c, stranger, thread, gone2)), "rien n'est gardé avant la réponse de Discord"
     await w.until(lambda: stored(w, a) and stored(w, c) and stored(w, thread), "la réponse de Discord", 6); assert time.time() - t < 7, "les nouveaux ne s'attendent pas"
-    await w.until(lambda: {"dm71", "dm72"} <= {x["channel_id"] for x in w.sent[n:]}, "réponses"); assert "corrigé" in stored(w, c)[0][0]
+    await w.until(lambda: {"dm71", "dm72"} <= {x["channel_id"] for x in w.sent[n:]}, "réponses")
     ids = [r[0] for r in w.sql("select discord_id from message order by id")]; assert ids.index(a["id"]) < ids.index(b["id"])
     await w.until(lambda: w.sql("select value from meta where key = 'ws_held'") == [("",)] and int(w.sql("select value from meta where key = 'ws_seq'")[0][0]) == w.seq, "rien n'attend plus")
-    await w.until(lambda: not stored(w, gone) and not stored(w, gone2), "les messages effacés sont oubliés"); assert not stored(w, stranger) and "dm9" not in [x["channel_id"] for x in w.sent]
+    await w.until(lambda: not stored(w, gone) and not stored(w, gone2), "les messages effacés sont oubliés"); assert "corrigé" in stored(w, c)[0][0] and not stored(w, stranger) and "dm9" not in [x["channel_id"] for x in w.sent]
 
 @scenario
 async def coupure_pendant_une_question(w):
