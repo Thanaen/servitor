@@ -70,7 +70,10 @@ test "what always matters is in mind, and the rest is one topic away" {
         assert topic_memories(mut db, dm, "concerts", 40)?.len() == 40
         // What the model left out is still in the list, and the capitals of a name do not matter.
         let lost = add_memory(mut db, Memory { place_id: dm.id, person_id: 1, body: "oublié du modèle", updated: 1 })?
-        file_memories(mut db, unfiled(mut db, dm.id, 9)?, [], [], 0, 7)?
+        let twin = add_memory(mut db, Memory { place_id: dm.id, person_id: 1, body: "une autre casse", updated: 1 })?
+        file_memories(mut db, unfiled(mut db, dm.id, 9)?, [], [Filing { id: twin, topic: "divers" }], 0, 7)?
+        assert topic_memories(mut db, dm, "divers", 40)?.len() == 2 && topic_memories(mut db, dm, "divers", 1)?.len() == 1
+        forget_memory(mut db, twin, 7)?
         assert topic_memories(mut db, dm, "divers", 40)?[0].id == lost && topic_memories(mut db, dm, "SANTÉ", 40)?.len() == 1
         forget_memory(mut db, lost, 7)?
         // One mark does not move it, and a memory of today changes nothing before today.

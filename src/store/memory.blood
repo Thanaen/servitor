@@ -104,14 +104,15 @@ pub fn new_memories(mut db: bsqlite.Database, p: servitor.domain.Place, since: i
 
 /// The memories of one topic, the last first.
 pub fn topic_memories(mut db: bsqlite.Database, p: servitor.domain.Place, topic: str, limit: i64) -> Vec<Memory> needs { std.sys.Fs } fails { bsqlite.Error } {
-    // SQL only knows the capitals of ASCII, so the exact name is found here.
+    // SQL only knows the capitals of ASCII, so the names are compared here. Two that differ by a capital open together.
+    let out: Vec<Memory> = []
     for t in topics(mut db, p, servitor.store.NO_END)? {
         if std.text.lower(t.0) != std.text.lower(topic) { continue }
         let args = seen_from(p)
-        args.push(num(limit)); args.push(txt(t.0))
-        return memories_of(db.query_params("SELECT $MEM_COLS FROM memory m WHERE $VISIBLE AND m.topic = ?5 ORDER BY m.updated DESC, m.id DESC LIMIT ?4", args)?)
+        args.push(num(limit - out.len().to_i64())); args.push(txt(t.0))
+        for m in memories_of(db.query_params("SELECT $MEM_COLS FROM memory m WHERE $VISIBLE AND m.topic = ?5 ORDER BY m.updated DESC, m.id DESC LIMIT ?4", args)?) { out.push(m.clone()) }
     }
-    []
+    out
 }
 
 /// The topics a place may see and how many memories each has, the largest first.
