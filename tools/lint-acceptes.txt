@@ -12,7 +12,7 @@
 5 silent_catch servitor.agenda.dates and rhythms follow the local clock across a change of hour
 1 silent_catch servitor.agenda.zone_or_utc
 2 silent_catch servitor.app.await_hands
-5 silent_catch servitor.app.follow
+6 silent_catch servitor.app.follow
 1 silent_catch servitor.app.hands_main
 1 silent_catch servitor.app.hear
 1 silent_catch servitor.app.react

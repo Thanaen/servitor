@@ -14,15 +14,27 @@ pub enum FaultKind { LoggedOut, NoQuota, Busy, Broken }
 @derive(Eq, Show)
 pub struct Fault { pub kind: FaultKind, pub why: str }
 
+/// What a turn keeps when its question is asked again, once an answer left.
+@derive(Copy, Eq, Show)
+pub struct Kept {
+    /// How many answers left before the last one.
+    pub early: i64 = 0
+    /// When Claude was ready to read, and when it gave the last word of its first answer, in milliseconds.
+    pub ready_ms: i64 = 0
+    pub said_ms: i64 = 0
+}
+
 @derive(Eq, Show)
 pub struct Told {
     pub outcome: Outcome
     pub used: servitor.store.Usage = servitor.store.Usage {}
     /// The model chose to say nothing.
     pub silent: bool = false
-    /// When Claude was ready to read, and when it gave the last word of its first answer, in milliseconds.
-    pub ready_ms: i64 = 0
-    pub said_ms: i64 = 0
+    /// Stopped or failed before it began what is not answered yet: another model can take it.
+    pub idle: bool = false
+    /// Since when the service refuses it, when the model was left because it is overloaded. 0 otherwise.
+    pub since: i64 = 0
+    pub kept: Kept = Kept {}
 }
 
 /// A question for the model.
@@ -30,6 +42,11 @@ pub struct Question {
     pub turn: i64
     pub token: str
     pub model: str
+    /// Gives the question back when the model is overloaded and somebody waits, instead of waiting for it.
+    pub leaves: bool = false
+    /// Since when the service refuses it, for a model that takes over. 0 for the first one.
+    pub since: i64 = 0
+    pub kept: Kept = Kept {}
     pub system: str
     /// Content blocks of the user message: texts and images.
     pub content: Vec<std.json.Value>
@@ -102,16 +119,18 @@ priv fn read_in(v: std.json.Value, at: str) -> i64 { jint(v, "$at.input_tokens")
 
 /// Asks the model and follows the turn to its end: corrections, stop request, quota and searches included.
 pub fn ask_model(mut db: bsqlite.Database, c: Config, bot: Bot, q: Question, search_place: i64) -> Told needs { std.tasks.Tasks, Door, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, http.Client } fails { bsqlite.Error } {
+    let kept = if q.kept.early > 0 { q.kept } else { Kept {} }
     let dial = try Link.connect(c.brain)
-    match move dial {
+    let told = match move dial {
         .Ok(l) => {
             let link = l
-            let told = try follow(mut db, c, bot, q, search_place, mut link)
+            let told = try follow(mut db, c, bot, q, search_place, mut kept, mut link)
             Link.close(move link)
             told?
         }
         .Err(_) => broken(pick(c.english, "le service du cerveau ne répond pas", "the brain service does not answer")),
     }
+    Told { kept, ..told }
 }
 
 /// Whether Claude starts a long work: a search, a page, a command, a service. Silence rarely follows.
@@ -148,9 +167,18 @@ pub fn first_left(added: Vec<i64>, taken: i64) -> i64 {
     out
 }
 
-priv fn broken(why: str) -> Told { Told { outcome: .Failed(Fault { kind: .Broken, why: why.clone() }) } }
+priv const INTERRUPT: str = r#"{"type":"control_request","request_id":"stop","request":{"subtype":"interrupt"}}"#
 
-priv fn follow(mut db: bsqlite.Database, c: Config, bot: Bot, q: Question, search_place: i64, mut link: Link) -> Told needs { std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, http.Client } fails { bsqlite.Error } {
+priv fn broken(why: str, idle: bool = true) -> Told { Told { outcome: .Failed(Fault { kind: .Broken, why: why.clone() }), idle } }
+
+/// The end of an interrupted model: somebody said stop, or it is overloaded since `since`. If it began just before it heard, it
+/// failed: what it did may count.
+priv fn cut_short(c: Config, since: i64, at_it: bool) -> Told {
+    if since > 0 && at_it { return Told { since, ..broken(pick(c.english, "interrompu après avoir commencé", "interrupted after it began"), false) } }
+    Told { outcome: .Stopped, idle: since > 0, since }
+}
+
+priv fn follow(mut db: bsqlite.Database, c: Config, bot: Bot, q: Question, search_place: i64, mut kept: Kept, mut link: Link) -> Told needs { std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, http.Client } fails { bsqlite.Error } {
     let start = jobj([("model", js(q.model)), ("system", js(q.system)), ("tools", jb(q.tools)), ("cache", js(cache_life(q.stable, q.tools))), ("token", js(q.token)), ("socket", js(c.tools))]).encode()
     let first = try { link.send(start)?; link.next(20_000)? } catch { _ => return broken(pick(c.english, "le service du cerveau a coupé", "the brain service hung up")) }
     match first { .Line(s) => { if jtext(jparse(s), "type") != "ready" { return broken(pick(c.english, "le cerveau n'a pas démarré", "the brain did not start")) } }, _ => return broken(pick(c.english, "le cerveau n'a pas démarré", "the brain did not start")) }
@@ -165,20 +193,22 @@ priv fn follow(mut db: bsqlite.Database, c: Config, bot: Bot, q: Question, searc
     let stopping: i64 = 0
     let last_error: str = ""
     let said: str = ""
-    let ready_ms: i64 = 0
-    let said_ms: i64 = 0
-    let early: i64 = 0
     // Since when the service refuses the same request, until when no other line may come, and whether the person knows.
     let refused: i64 = 0
     let pause: i64 = 0
     let told = false
     // Whether the model began to work on what is not answered yet.
     let at_it = false
+    // Refusals in a row that make a model leave, and since when it refuses, once it is left. An overload for the first model, any
+    // refusal for the one that takes over: the first may be well again. No answer for three minutes is enough.
+    let overloads: i64 = 0
+    let left: i64 = 0
+    let since = q.since
     let used = servitor.store.Usage {}
     loop {
         let now = wall()
-        if stopping > 0 && now - stopping > 8 { return Told { outcome: .Stopped } }
-        if now - began > q.limit_secs && stopping == 0 { return broken(pick(c.english, "la tâche a dépassé ${q.limit_secs / 60} minutes", "the task went over ${q.limit_secs / 60} minutes")) }
+        if stopping > 0 && now - stopping > 8 { return cut_short(c, left, at_it) }
+        if now - began > q.limit_secs && stopping == 0 { return broken(pick(c.english, "la tâche a dépassé ${q.limit_secs / 60} minutes", "the task went over ${q.limit_secs / 60} minutes"), false) }
         let got = try { link.next(500)? } catch { _ => .End }
         match got {
             .Quiet => {
@@ -186,7 +216,7 @@ priv fn follow(mut db: bsqlite.Database, c: Config, bot: Bot, q: Question, searc
                     let state = match servitor.store.turn(mut db, q.turn)? { .Some(t) => t.state, .None => "stop" }
                     if state == "stop" {
                         stopping = now
-                        try { link.send(r#"{"type":"control_request","request_id":"stop","request":{"subtype":"interrupt"}}"#)? } catch { _ => return Told { outcome: .Stopped } }
+                        try { link.send(INTERRUPT)? } catch { _ => return Told { outcome: .Stopped } }
                         continue
                     }
                     if q.place_id != 0 {
@@ -195,6 +225,13 @@ priv fn follow(mut db: bsqlite.Database, c: Config, bot: Bot, q: Question, searc
                             told = say_stuck(mut db, c, q.turn, began)?
                             // Discord hides « writes… » when a message lands.
                             if told { last_typing = 0 }
+                        }
+                        // Here every line that came is read, and the model has shown nothing yet.
+                        if q.leaves && overloads >= 3 && !at_it && now <= pause && servitor.store.is_called(mut db, q.place_id)? {
+                            stopping = now
+                            left = refused
+                            try { link.send(INTERRUPT)? } catch { _ => return cut_short(c, left, at_it) }
+                            continue
                         }
                         for m in servitor.store.waiting(mut db, q.place_id)? {
                             if m.state == servitor.store.SHOWING { break }
@@ -205,23 +242,23 @@ priv fn follow(mut db: bsqlite.Database, c: Config, bot: Bot, q: Question, searc
                             let more = match t { .Some(x) => added_content(mut db, c, bot, x, m)?, .None => break }
                             servitor.store.set_message_state(mut db, m.id, servitor.store.TAKEN)?
                             if m.called { unsure = false }
-                            try { link.send(user_line(more))? } catch { _ => return broken(pick(c.english, "le cerveau a coupé", "the brain hung up")) }
+                            try { link.send(user_line(more))? } catch { _ => return broken(pick(c.english, "le cerveau a coupé", "the brain hung up"), !at_it) }
                             added.push(m.id)
                         }
                     }
                     if !q.channel.is_empty() && !unsure && now - last_typing >= 8 { typing(c, bot.token, q.channel); last_typing = now }
                 }
             }
-            .End => return if stopping > 0 { Told { outcome: .Stopped } } else if last_error.is_empty() { broken(pick(c.english, "Claude s'est arrêté sans répondre", "Claude stopped without answering")) } else { Told { outcome: .Failed(fault_after(last_error, at_it)) } },
+            .End => return if stopping > 0 { cut_short(c, left, at_it) } else if last_error.is_empty() { broken(pick(c.english, "Claude s'est arrêté sans répondre", "Claude stopped without answering"), !at_it) } else { Told { outcome: .Failed(fault_after(last_error, at_it)), idle: !at_it } },
             .Line(s) => {
                 let v = jparse(s)
                 let kind = jtext(v, "type")
                 if kind == "" && !s.starts_with("{") { last_error = s.clone() }
-                if kind == "system" && jtext(v, "subtype") == "init" && ready_ms == 0 { ready_ms = wall_ms() }
+                if kind == "system" && jtext(v, "subtype") == "init" && kept.ready_ms == 0 { kept.ready_ms = wall_ms() }
                 if kind == "system" && jtext(v, "subtype") == "init" && q.tools {
                     let odd = stray_tool(v)
-                    if !odd.is_empty() { return broken(pick(c.english, "outil inattendu dans Claude : $odd", "unexpected tool in Claude: $odd")) }
-                    for m in jitems(v, "mcp_servers") { if jtext(m, "status") == "failed" { return broken(pick(c.english, "Claude ne joint pas mes outils", "Claude cannot reach my tools")) } }
+                    if !odd.is_empty() { return broken(pick(c.english, "outil inattendu dans Claude : $odd", "unexpected tool in Claude: $odd"), !at_it) }
+                    for m in jitems(v, "mcp_servers") { if jtext(m, "status") == "failed" { return broken(pick(c.english, "Claude ne joint pas mes outils", "Claude cannot reach my tools"), !at_it) } }
                 }
                 if kind == "user" && jbool(v, "isReplay") {
                     // The first ones make one, and open the first of these lines.
@@ -232,31 +269,35 @@ priv fn follow(mut db: bsqlite.Database, c: Config, bot: Bot, q: Question, searc
                 if kind == "user" { note_search(mut db, q.turn, search_place, v)? }
                 if kind == "rate_limit_event" { match jat(v, "rate_limit_info") { .Some(i) => note_quota(mut db, i)?, .None => {} } }
                 if kind == "system" && jtext(v, "subtype") == "api_retry" {
-                    if refused == 0 { refused = now }
+                    if refused == 0 { refused = if since > 0 { since } else { now } }
                     // Claude pauses, then asks again. When nothing answered for three minutes, it asks once more and waits for ten.
                     pause = now + (jint(v, "retry_delay_ms") + jint(v, "no_response.retry_wait_ms")) / 1000
+                    overloads = if jint(v, "error_status") == 529 || q.since > 0 { overloads + (if jhas(v, "no_response") { 3 } else { 1 }) } else { 0 }
                 }
-                if kind == "assistant" || kind == "user" { hush.read(v); refused = 0 }
+                if kind == "assistant" || kind == "user" { hush.read(v); refused = 0; overloads = 0 }
                 if unsure && kind == "assistant" && at_work(v) { unsure = false }
-                if kind == "assistant" && read_in(v, "message.usage") > 0 { at_it = true }
+                if kind == "assistant" && read_in(v, "message.usage") > 0 { at_it = true; since = 0 }
                 if kind == "assistant" && used.first_in == 0 { used.first_in = read_in(v, "message.usage"); used.first_cached = jint(v, "message.usage.cache_read_input_tokens") }
                 if kind == "result" {
                     used.tokens_in = read_in(v, "usage")
                     used.tokens_cached = jint(v, "usage.cache_read_input_tokens")
                     used.tokens_out = jint(v, "usage.output_tokens")
-                    if stopping > 0 { return Told { outcome: .Stopped, used } }
-                    if jbool(v, "is_error") { return Told { outcome: .Failed(fault_after(if jhas(v, "result") { jtext(v, "result") } else { jtext(v, "errors.0") }, at_it)), used } }
+                    if stopping > 0 { return Told { used, ..cut_short(c, left, at_it) } }
+                    if jbool(v, "is_error") { return Told { outcome: .Failed(fault_after(if jhas(v, "result") { jtext(v, "result") } else { jtext(v, "errors.0") }, at_it)), used, idle: !at_it } }
                     // A correction sent too late for this answer gets its own. A silence then takes back only its own part.
                     let last = taken > added.len().to_i64()
                     let silent = hush.silent && said.is_empty()
                     if !hush.silent { said = std.text.trim("$said\n\n${jtext(v, "result")}") }
                     hush.silent = false
-                    if last { return Told { outcome: .Said(said), used, silent, ready_ms, said_ms: if said_ms > 0 { said_ms } else { wall_ms() } } }
-                    if taken > 0 && !said.is_empty() && say_early(mut db, q.turn, early, said, first_left(added, taken), began)? {
+                    if last {
+                        if kept.said_ms == 0 { kept.said_ms = wall_ms() }
+                        return Told { outcome: .Said(said), used, silent }
+                    }
+                    if taken > 0 && !said.is_empty() && say_early(mut db, q.turn, kept.early, said, first_left(added, taken), began)? {
                         said = ""
                         at_it = false
-                        early += 1
-                        if said_ms == 0 { said_ms = wall_ms() }
+                        kept.early += 1
+                        if kept.said_ms == 0 { kept.said_ms = wall_ms() }
                         // Discord hides « writes… » when a message lands.
                         last_typing = 0
                     }

@@ -930,10 +930,65 @@ async def cerveau_sature(w):  # the service of the model refuses for a while: to
     w.kill(); w.up(); await w.until(lambda: w.ws is not None, "retour")
     await w.command("mode-libre", channel="c1", actif=True)
     # Two refusals then a long thought are not a failure. Nobody called in the room. The last request got no answer, and neither does the next one.
-    await w.say("sature 2 ;; dors 28 ;; dis deux", who="2"); await w.say("sature 26 ;; dis trois", who="2", **chan); await w.say("sans_reponse ;; dors 28 ;; dis quatre", who="3")
+    await w.say("sature 1 ;; dors 28 ;; dis deux", who="2"); await w.say("sature 26 ;; dis trois", who="2", **chan); await w.say("sans_reponse ;; dors 28 ;; dis quatre", who="3")
     await w.until(lambda: "un" in said("dm1") and "deux" in said("dm2") and "trois" in said("c1") and "quatre" in said("dm3"), "réponses", 60); assert w.sql("select called from message where body like 'sature%trois'") == [(0,)]
     assert (said("dm1"), said("dm2"), said("c1"), said("dm3")) == ([told, "un"], ["deux"], ["trois"], [told, "quatre"]), w.sent
     n = len(w.sent); assert told not in (await w.ask("contexte"))["content"]; await w.ask("sans_reponse ;; dors 2 ;; dis cinq"); assert len(w.sent) == n + 2, w.sent[n:]
+
+@scenario
+async def petit_modele_releve(w):  # the main model alone is overloaded: the small one answers who called, for that answer only
+    k = os.path.basename(w.dir) + "-busy"; last = lambda: w.sql("select model, state, fault from turn order by id desc limit 1")[0]
+    t = time.time(); assert (await w.ask("sature_grand 60 ;; modele"))["content"] == "haiku" and time.time() - t < 30; await w.until(lambda: last() == ("haiku", "fini", ""), "tour")
+    assert (await w.ask("modele"))["content"] == "sonnet"; await w.until(lambda: last() == ("sonnet", "fini", ""), "tour")
+    # Written while the main model was still asked: answered with the rest.
+    n = len(w.sent); await w.say("sature_grand 60 ;; demarre 2 ;; dis un"); await w.until(lambda: w.sql("select count(*) from message where state = 'pris'") == [(1,)], "pris"); await w.say("contexte"); await w.until(lambda: w.sql("select count(*) from message where state = 'pris'") == [(2,)] and last()[0] == "sonnet", "pris"); await w.until(lambda: len(w.sent) > n, "réponse", 20); await asyncio.sleep(3)
+    assert len(w.sent) == n + 1 and "dis un" in w.sent[n]["content"].split("<nouveaux_messages>")[-1] and not w.sql("select 1 from message where state in ('attente', 'pris')") and last()[0] == "haiku", w.sent[n:]
+    # « stop » is still heard.
+    # Said while the program starts, it is only obeyed at the end of its eight seconds: no short limit.
+    n = len(w.sent)
+    for d in (1.4, 1.8, 2.1, 2.4, 2.7, 0):
+        await w.say("sature_grand 60 ;; lent 40 ;; dis non"); await w.until(lambda: last()[1] == "actif", "tour"); await (asyncio.sleep(d) if d else w.until(lambda: last()[0] == "haiku", "relève"))
+        await w.say("stop"); await w.until(lambda: last()[1] == "arrete", "arrêt", 30)
+    await asyncio.sleep(1); assert len(w.sent) == n, w.sent[n:]
+    # The small one is overloaded too, crashes, cannot reach the tools, gets other errors, stays silent or refuses: the main one goes on in the same turn.
+    for o in ("sature 3 ;; modele", "sature_grand 3 ;; petit panne ;; modele", "sature_grand 3 ;; petit sourd ;; modele", "sature_grand 3 ;; petit sature_500 60 ;; modele", "sature_grand 3 ;; petit sans_reponse ;; petit muet 60 ;; modele", f"sature_grand 3 ;; petit tant_que {k} non ;; modele"):
+        n = len(w.sent); turns = w.sql("select count(*) from turn")[0][0]; open("/tmp/" + k, "w").close(); await w.ask(o); os.remove("/tmp/" + k); await w.until(lambda: last() == ("sonnet", "fini", ""), "tour")
+        assert [x["content"] for x in w.sent[n:]] == ["sonnet"] and w.sql("select count(*) from turn")[0][0] == turns + 1, (o, w.sent[n:])
+    # A small model that stops after it did something, without quota included, is tried once more, at once, like any other, and only by the main one.
+    for end in ("panne", "epuise"):
+        n = len(w.sent); turns = w.sql("select max(id) from turn")[0][0]; assert (await w.ask(f'sature_grand 3 ;; petit outil memoriser {{"texte":"vu"}} ;; petit {end} ;; modele'))["content"] == "sonnet"; assert w.sql("select count(*) from tool_call where tool = 'memoriser'") == [(1,)] and len(w.sent) == n + 1, w.sent[n:]
+        await w.until(lambda: w.sql(f"select model, state, fault from turn where id > {turns}") == [("haiku", "echec", "panne"), ("sonnet", "fini", "")], "second essai"); w.set("delete from tool_call"); assert not w.sql("select 1 from meta where key = 'quota_until' and value <> ''")
+    # Overloaded after a tool call: the main model goes on, nothing is done twice.
+    assert (await w.ask('outil memoriser {"texte":"Ana adore le jazz"} ;; sature_grand 4 ;; modele'))["content"] == "sonnet" and w.sql("select count(*) from tool_call where tool = 'memoriser'") == [(1,)]
+    # Nobody waits in a room where nobody called, nor for an automation: both keep the main model.
+    await w.command("mode-libre", channel="c1", actif=True); await w.say("sature_grand 4 ;; modele", who="2", channel="c1", guild="g"); await w.until(lambda: w.sent[-1]["channel_id"] == "c1", "salon", 20); assert w.sent[-1]["content"] == "sonnet"
+    await w.ask('outil creer_tache {"type":"agent","titre":"q","contenu":"x","quand":"+1h"}'); w.set("update job set payload = 'sature_grand 4 ;; modele', next_at = strftime('%s','now')")
+    await w.until(lambda: w.sent[-1]["content"] == "sonnet" and w.sent[-1]["channel_id"] == "dm1", "tâche", 30); assert not w.sql("select 1 from turn where model = 'haiku' and (place_id <> 1 or job_run_id > 0)")
+
+@scenario
+async def petit_modele_et_service_occupe(w):  # the small model steps in, and what a busy service refused is tried again later: each keeps to its part
+    k = os.path.basename(w.dir) + "-busy"; f = "/tmp/" + k; notices = lambda: [x for x in w.sent if "Je continue d'essayer" in x["content"]]; last = lambda: w.sql("select model, state, fault from turn order by id desc limit 1")[0]
+    held = lambda: w.sql("select not_before - strftime('%s','now'), tries from message where state = 'attente'"); turns = lambda: w.sql("select count(*) from turn")[0][0]; saved = lambda: w.sql("select count(*) from tool_call where tool = 'memoriser'")[0][0]
+    # The first answer left, then the main model is overloaded: the small one answers the rest, in the same turn.
+    await w.say("dors 3 ;; dis un"); await asyncio.sleep(1); await w.say("sature_grand 60 ;; modele"); await w.until(lambda: len(w.sent) > 1, "la suite"); await w.until(lambda: last() == ("haiku", "fini", ""), "tour"); await w.quiet()
+    assert [x["content"] for x in w.sent] == ["un", "haiku"] and turns() == 1 and not w.sql("select 1 from message where state in ('attente', 'pris')"), w.sent
+    # The same, and the message it answers is deleted: the next one takes its number, no answer is lost, and the times of the turn stay those of the first one.
+    n = len(w.sent); w.slow = {"dm1": 8}; await w.say("dors 3 ;; dis un"); await asyncio.sleep(1); m = await w.say("sature_grand 60 ;; dors 6 ;; dis deux"); await w.until(lambda: last()[0] == "haiku" and last()[1] == "actif", "relève"); await asyncio.sleep(1)
+    newest = lambda: w.sql("select max(id) from message"); k2 = newest(); await w.event("MESSAGE_DELETE", {"id": m["id"], "channel_id": "dm1"}); await w.until(lambda: newest() != k2, "effacé"); await w.say("dis trois"); await w.until(lambda: newest() == k2, "le même numéro"); w.slow = {}
+    await w.until(lambda: last() == ("haiku", "fini", ""), "tour"); await w.quiet(); assert [x["content"] for x in w.sent[n:]] == ["un", "deux", "trois"] and turns() == 2, w.sent[n:]
+    assert w.sql("select taken_ms <= ready_ms, ready_ms <= said_ms, said_ms <= sent_ms from turn order by id desc limit 1") == [(1, 1, 1)], w.sql("select taken_ms, ready_ms, said_ms, sent_ms from turn")
+    # The small one has no quota left, or is logged out, while the main one is busy: the service is busy, and nothing else is said.
+    open(f, "w").close()
+    for o in ("epuise", "deconnecte"):  # before it began
+        n = len(w.sent); await w.say(f"sature_grand 4 ;; petit {o} ;; tant_que {k} ;; modele"); await w.until(held, "remis"); assert last() == ("sonnet", "echec", "panne") and 50 < held()[0][0] <= 60 and held()[0][1] == 0, (last(), held())
+        await w.until(lambda: len(notices()) > (o != "epuise"), "prévenu"); assert len(w.sent) == n + 1 and not w.sql("select 1 from meta where key in ('quota_until', 'brain_down') and value <> ''"), w.sent[n:]; await w.say("stop"); await w.until(lambda: not held(), "abandon")
+    # Both are overloaded: told once after 25 seconds, tried again later, and each try asks the small one again.
+    n = len(w.sent); t = time.time(); await w.say(f"sature 28 ;; tant_que {k} ;; modele"); await w.until(lambda: len(w.sent) > n, "prévenu", 40); assert time.time() - t > 24 and not held(), time.time() - t
+    await w.until(held, "remis", 20); assert held()[0][0] > 50 and last() == ("sonnet", "echec", "panne"), (held(), last()); os.remove(f); before = turns(); w.set("update message set not_before = 1 where state = 'attente'")
+    await w.until(lambda: turns() > before and last()[0] == "haiku", "le petit encore"); await w.until(lambda: len(w.sent) > n + 1, "réponse", 50); await w.quiet(); assert [x["content"] for x in w.sent[n + 1:]] == ["sonnet"] and turns() == before + 1 and len(notices()) == 3, w.sent[n:]
+    # Refused after a tool call: the second try stays with the main one, which does nothing while it is overloaded.
+    await w.say(f'sature_grand {k} ;; outil memoriser {{"texte":"vu"}} ;; dors 2 ;; tant_que {k} ;; modele'); await w.until(saved, "outil"); open(f, "w").close(); before = turns(); await w.until(lambda: turns() > before and last()[1] == "actif", "second essai")
+    await asyncio.sleep(5); assert last()[0] == "sonnet" and saved() == 1, (last(), saved()); await w.say("stop"); await w.until(lambda: last()[1] == "arrete", "arrêt", 30); os.remove(f); await asyncio.sleep(1); assert saved() == 1 and not held()
 
 @scenario
 async def quota_epuise(w):

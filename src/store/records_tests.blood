@@ -87,6 +87,19 @@ priv fn request(id: i64, args: str) -> Approval {
     Approval { id, place_id: 1, person_id: 7, by_owner: false, action: "x", args: args.clone(), summary: "s", expires: 100 }
 }
 
+test "a turn handed over to another model names it, and only the new token opens the tools" {
+    provide { std.sys.Host } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        prepare(mut db)?
+        let _ = add_message(mut db, Message { place_id: 1, person_id: 7, discord_id: "a", author: "x", body: "b", state: WAITING, at: 1 })?
+        assert kind(take_work(mut db, offer("old"))?) == "Talk"
+        hand_over(mut db, 1, "s", "new")?
+        assert turn_by_token(mut db, "old")? is .None && turn_by_token(mut db, "new")? is .Some(_)
+        assert text_at(db.query("SELECT model FROM turn")?, 0, 0) == "s"
+    }
+}
+
 test "several requests answered in a row wake the model once" {
     provide { std.sys.Host } {
         let db = bsqlite.Database.open_memory_rw()?

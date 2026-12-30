@@ -45,6 +45,11 @@ priv fn start_turn(mut db: bsqlite.Database, place_id: i64, person_id: i64, run_
     db.last_insert_rowid()
 }
 
+/// Another model takes the turn over, with its own token: the one before loses the tools.
+pub fn hand_over(mut db: bsqlite.Database, id: i64, model: str, token: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("UPDATE turn SET model = ?, token = ? WHERE id = ?", [txt(model), txt(token), num(id)])?
+}
+
 /// Tokens of a turn, those of the cache included. The first request is counted apart: the next ones read again what this same
 /// turn just wrote, so only the first tells what came from the turn before.
 @derive(Copy, Eq, Show)
