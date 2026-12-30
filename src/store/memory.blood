@@ -20,13 +20,29 @@ pub struct Memory {
     pub updated: i64
     /// Name of the person who said it.
     pub author: str = ""
+    /// The subject it is filed under, empty before that.
+    pub topic: str = ""
+    pub rank: i64 = UNFILED
+    /// A later memory that says the same or replaces it. This one is then only found by a search.
+    pub same_as: i64 = 0
 }
+
+/// What a memory is about, for somebody who reads. That of an imported one is a list of words for the search until it is filed.
+pub fn subject_of(m: Memory) -> str { if m.topic.is_empty() && !is_imported(m) { m.about.clone() } else { m.topic.clone() } }
+
+/// Whether a memory came from another bot. Its date is then the one of the import.
+pub fn is_imported(m: Memory) -> bool { m.source == "import" || m.source.starts_with("hermes") }
+
+pub const UNFILED: i64 = 0
+pub const ORDINARY: i64 = 1
+/// Changes answers to questions that do not speak of it, such as an allergy: no search would find it in time.
+pub const ALWAYS: i64 = 2
 
 /// Trust goes from 0 to 100. The model only sees three levels.
 pub const TRUST_FAIR: i64 = 40
 pub const TRUST_HIGH: i64 = 75
 
-priv const MEM_COLS: str = "m.id, m.place_id, m.guild_id, m.person_id, m.about, m.scope, m.body, m.trust, m.source, m.state, m.updated, (SELECT p.name FROM person p WHERE p.id = m.person_id)"
+priv const MEM_COLS: str = "m.id, m.place_id, m.guild_id, m.person_id, m.about, m.scope, m.body, m.trust, m.source, m.state, m.updated, (SELECT p.name FROM person p WHERE p.id = m.person_id), m.topic, m.rank, m.same_as"
 
 /// The one rule of visibility. `?1` is the place, `?2` its parent for a thread, `?3` its server.
 /// Nothing else may read `memory` for a conversation.
@@ -41,27 +57,33 @@ priv fn memories_of(r: bsqlite.RowSet) -> Vec<Memory> {
     for i in 0..r.len() {
         out.push(Memory {
             id: int_at(r, i, 0), place_id: int_at(r, i, 1), guild_id: text_at(r, i, 2), person_id: int_at(r, i, 3), about: text_at(r, i, 4), scope: text_at(r, i, 5),
-            body: text_at(r, i, 6), trust: int_at(r, i, 7), source: text_at(r, i, 8), state: text_at(r, i, 9), updated: int_at(r, i, 10), author: text_at(r, i, 11),
+            body: text_at(r, i, 6), trust: int_at(r, i, 7), source: text_at(r, i, 8), state: text_at(r, i, 9), updated: int_at(r, i, 10), author: text_at(r, i, 11), topic: text_at(r, i, 12), rank: int_at(r, i, 13), same_as: int_at(r, i, 14),
         })
     }
     out
 }
 
 pub fn add_memory(mut db: bsqlite.Database, m: Memory) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
-    let same = db.query_params("SELECT id FROM memory WHERE place_id = ? AND about = ? AND body = ?", [num(m.place_id), txt(m.about), txt(m.body)])?
-    if !same.is_empty() { return int_at(same, 0, 0) }
+    let same = db.query_params("SELECT id, same_as FROM memory WHERE place_id = ? AND about = ? AND body = ?", [num(m.place_id), txt(m.about), txt(m.body)])?
+    if !same.is_empty() {
+        let id = int_at(same, 0, 0)
+        // Said again, so it holds again, and is compared again with the one that took its place.
+        if int_at(same, 0, 1) != 0 { let _ = db.exec_params("UPDATE memory SET same_as = 0, topic = '', rank = $UNFILED, updated = ? WHERE id = ?", [num(m.updated), num(id)])? }
+        if m.rank == ALWAYS { rank_memory(mut db, id, ALWAYS)? }
+        return id
+    }
     db.transaction_immediate { mut d =>
         let id = new_id(mut d, "memory")?
-        let _ = d.exec_params("INSERT INTO memory(id, place_id, guild_id, person_id, about, scope, body, trust, source, state, created, updated) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            [num(id), num(m.place_id), txt(m.guild_id), num(m.person_id), txt(m.about), txt(m.scope), txt(m.body), num(m.trust), txt(m.source), txt(m.state), num(m.updated), num(m.updated)])?
+        let _ = d.exec_params("INSERT INTO memory(id, place_id, guild_id, person_id, about, scope, body, trust, source, state, created, updated, rank) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [num(id), num(m.place_id), txt(m.guild_id), num(m.person_id), txt(m.about), txt(m.scope), txt(m.body), num(m.trust), txt(m.source), txt(m.state), num(m.updated), num(m.updated), num(m.rank)])?
         id
     }?
 }
 
-priv fn memories_by(mut db: bsqlite.Database, p: servitor.domain.Place, order: str, limit: i64, since: i64 = 0, before: i64 = 9_999_999_999) -> Vec<Memory> needs { std.sys.Fs } fails { bsqlite.Error } {
+priv fn memories_by(mut db: bsqlite.Database, p: servitor.domain.Place, order: str, limit: i64, which: str = "1") -> Vec<Memory> needs { std.sys.Fs } fails { bsqlite.Error } {
     let args = seen_from(p)
-    args.push(num(limit)); args.push(num(since)); args.push(num(before))
-    memories_of(db.query_params("SELECT $MEM_COLS FROM memory m WHERE $VISIBLE AND m.updated >= ?5 AND m.updated < ?6 ORDER BY $order LIMIT ?4", args)?)
+    args.push(num(limit))
+    memories_of(db.query_params("SELECT $MEM_COLS FROM memory m WHERE $VISIBLE AND $which ORDER BY $order LIMIT ?4", args)?)
 }
 
 /// What a conversation may know, for a person who looks: what was born here first, then the most recent.
@@ -69,44 +91,82 @@ pub fn visible_memories(mut db: bsqlite.Database, p: servitor.domain.Place, limi
     memories_by(mut db, p, "m.scope = 'lieu' DESC, m.updated DESC, m.id DESC", limit)?
 }
 
-/// What the model always has in mind, seventy at most: what it learned last, then what it trusts most among the others.
-/// Trust alone would hide every new memory behind the old ones. It counts by level, so that one more mark rarely
-/// changes the choice. Only those of a period, `before` left out.
-pub fn main_memories(mut db: bsqlite.Database, p: servitor.domain.Place, since: i64, before: i64) -> Vec<Memory> needs { std.sys.Fs } fails { bsqlite.Error } {
-    let out = memories_by(mut db, p, "m.updated DESC, m.id DESC", 30, since, before)?
-    for m in memories_by(mut db, p, "(m.trust >= $TRUST_FAIR) + (m.trust >= $TRUST_HIGH) DESC, m.updated DESC, m.id DESC", 70, since, before)? {
-        if out.len() == 70 { break }
-        let known = false
-        for o in out { if o.id == m.id { known = true } }
-        if !known { out.push(m.clone()) }
+/// What the model has in mind without asking. `rank` is `ALWAYS`, or `UNFILED` for those nobody sorted yet. The most trusted
+/// come first, by level, so that one more mark rarely changes the choice.
+pub fn main_memories(mut db: bsqlite.Database, p: servitor.domain.Place, rank: i64, before: i64) -> Vec<Memory> needs { std.sys.Fs } fails { bsqlite.Error } {
+    memories_by(mut db, p, "(m.trust >= $TRUST_FAIR) + (m.trust >= $TRUST_HIGH) DESC, m.updated DESC, m.id DESC", 70, "m.same_as = 0 AND m.rank = $rank AND m.updated < $before")?
+}
+
+/// What was learned since a date, the last first.
+pub fn new_memories(mut db: bsqlite.Database, p: servitor.domain.Place, since: i64) -> Vec<Memory> needs { std.sys.Fs } fails { bsqlite.Error } {
+    memories_by(mut db, p, "m.updated DESC, m.id DESC", 70, "m.same_as = 0 AND m.updated >= $since")?
+}
+
+/// The memories of one topic, the last first.
+pub fn topic_memories(mut db: bsqlite.Database, p: servitor.domain.Place, topic: str, limit: i64) -> Vec<Memory> needs { std.sys.Fs } fails { bsqlite.Error } {
+    // SQL only knows the capitals of ASCII, so the names are compared here. Two that differ by a capital open together.
+    let out: Vec<Memory> = []
+    for t in topics(mut db, p, servitor.store.NO_END)? {
+        if std.text.lower(t.0) != std.text.lower(topic) { continue }
+        let args = seen_from(p)
+        args.push(num(limit - out.len().to_i64())); args.push(txt(t.0))
+        for m in memories_of(db.query_params("SELECT $MEM_COLS FROM memory m WHERE $VISIBLE AND m.topic = ?5 ORDER BY m.updated DESC, m.id DESC LIMIT ?4", args)?) { out.push(m.clone()) }
     }
     out
 }
 
-/// Memories holding any of the words. Those holding the most words come first.
-pub fn search_memories(mut db: bsqlite.Database, p: servitor.domain.Place, words: str, limit: u64) -> Vec<Memory> needs { std.sys.Fs } fails { bsqlite.Error } {
-    let found: Vec<Memory> = []
-    let hits: Vec<u64> = []
-    let tried: u64 = 0
-    for word in fts_words(words) {
-        if tried == 12 { break }
-        tried = tried + 1
+/// The topics a place may see and how many memories each has, the largest first.
+pub fn topics(mut db: bsqlite.Database, p: servitor.domain.Place, before: i64) -> Vec<(str, i64)> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let args = seen_from(p)
+    args.push(num(before))
+    let r = db.query_params("SELECT m.topic, count(*) FROM memory m WHERE $VISIBLE AND m.topic <> '' AND m.same_as = 0 AND m.updated < ?4 GROUP BY m.topic ORDER BY count(*) DESC, m.topic", args)?
+    let out: Vec<(str, i64)> = []
+    for i in 0..r.len() { out.push((text_at(r, i, 0), int_at(r, i, 1))) }
+    out
+}
+
+/// Words that say nothing of the subject of a message, in French and in English.
+priv const EMPTY_WORDS: str = " a à ai aie ait alors an apres après as assez au aujourd aujourdhui aura aurait aussi autre autres aux avait avant avec avez avoir avons beaucoup ben bien bon bonjour bonne bonsoir bref c ca ça car ce cela celle celui ces cest cet cette ceux chaque chez chose choses ci comme comment compte contre coup cote côté crois d dans de deja déjà demain depuis dernier derniere dernière dernieres dernières derniers des deux dire dis dit dois doit donc dont du elle elles en encore ensuite entre es est et etait était etaient étaient etais étais ete été etes êtes etre être eu eux faire fais fait faut fois font genre gros guere h heure heures hier hop ici il ils j jai jamais je jour journee journée jours jusqu jusque juste l la là le les leur leurs long lui m ma maintenant mais mal matin me meme même mercredi merci mes mettre midi mieux mis mise mm mois moi moins moment mon mot mots n ne ni non nos notre nous nouveau nouvelle oh ok on ont ou où ouais oui par parce parle parler pas passe passer pendant petit petite peu peut peux plein plus plutot plutôt pour pourquoi pourrait pourrais pouvoir pouvez prend prendre pris propos puis qu quand que quel quelle quelles quels quelque quelques qui quoi rappelle recent récent rien s sa sais sait salut samedi sans se semaine sera ses seul si soir soiree soirée son sont sous souvent stp sur t ta tard tas te tel tellement temps tes tete tiens toi ton tot tôt toujours tous tout toute toutes trop trouve trouver truc trucs tu un une va vais vas venir vers veut veux vient viens voila voilà voir vois vont vos votre vous voudrais vraiment vu y lundi mardi jeudi vendredi dimanche janvier fevrier février mars avril mai juin juillet aout août septembre octobre novembre decembre décembre cherche chercher sortie message messages question reponse réponse souvenir souvenirs outil outils about after again all also am and any are be because been before but by can could day did do does doing dont each for from get go going good got had has have he hello help her here hey him his how i if in into is it its just know last let like ll look lot make many may maybe me more most much my need new next no not now of off oh one only or other our out over please re really right said same say see she should so some something still such sure take tell than thanks that the their them then there these they thing things think this those time to today told tomorrow tonight too two up us use ve very want was way we week well were what when where which while who why will with would yes yesterday yet you your "
+
+/// A word without the mark of its plural, long enough to find its other endings too. Empty for a short one.
+priv fn stem_of(word: str) -> str {
+    let stem = if word.ends_with("s") || word.ends_with("x") { servitor.domain.cut(word, 0, word.len() - 1) } else { word.clone() }
+    if stem.len() >= 5 { stem } else { "" }
+}
+
+/// Memories read for one word.
+priv const MOST_HITS: i64 = 200
+
+/// Memories about what a text says, the closest first. A word counts by its rarity among what this place may see: a name or a
+/// title tells the subject, a word that a tenth of the memories hold tells nothing. `least` is the closeness asked, 0 for
+/// somebody who searches: then every word finds. `skip` is the name of the bot, which people say to call it.
+pub fn recall(mut db: bsqlite.Database, p: servitor.domain.Place, text: str, limit: u64, least: i64 = 0, skip: str = "") -> Vec<Memory> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let all = int_at(db.query_params("SELECT count(*) FROM memory m WHERE $VISIBLE", seen_from(p))?, 0, 0)
+    let found: Vec<(i64, Memory)> = []
+    let tried: Vec<str> = []
+    for word in fts_words(std.text.lower(text)) {
+        if tried.len() == 40 { break }
+        let empty = EMPTY_WORDS.contains(" $word ") || word == std.text.lower(skip)
+        let stem = stem_of(word)
+        let pattern = if stem.is_empty() { "\"$word\"" } else { "\"$stem\"*" }
+        if (empty && least > 0) || word.len() < 2 || tried.contains(pattern) { continue }
+        tried.push(pattern.clone())
         // bsqlite has neither `OR` in a query nor a numbered parameter after MATCH. A word holds no quote.
-        let r = memories_of(db.query_params("SELECT $MEM_COLS FROM memory_fts JOIN memory m ON m.id = memory_fts.rowid WHERE memory_fts MATCH '\"$word\"' AND $VISIBLE ORDER BY m.trust DESC, m.updated DESC LIMIT 100", seen_from(p))?)
-        for m in r {
+        let hits = memories_of(db.query_params("SELECT $MEM_COLS FROM memory_fts JOIN memory m ON m.id = memory_fts.rowid WHERE memory_fts MATCH '$pattern' AND $VISIBLE ORDER BY m.trust DESC, m.updated DESC LIMIT $MOST_HITS", seen_from(p))?)
+        let many = hits.len().to_i64()
+        let worth = if empty { 0 } else if many <= std.num.clamp(all / 10, 3, 8) { 2 } else if many <= std.num.clamp(all / 10, 5, MOST_HITS / 2) { 1 } else { 0 }
+        for m in hits {
+            if least > 0 && m.same_as != 0 { continue }
+            let named = fts_words(std.text.lower(m.topic)).any { x => x == word || (!stem.is_empty() && x.starts_with(stem)) }
+            let gain = if named && !empty { 3 } else { worth }
             let known = false
-            for i in 0..found.len() {
-                if found[i].id == m.id { hits[i] = hits[i] + 1; known = true }
-            }
-            if !known { found.push(m.clone()); hits.push(1) }
+            for i in 0..found.len() { if found[i].1.id == m.id { found[i].0 = found[i].0 + gain; known = true } }
+            if !known { found.push((gain, m.clone())) }
         }
     }
+    found.sort_by { a, b => if a.0 != b.0 { b.0.cmp(a.0) } else if a.1.trust != b.1.trust { b.1.trust.cmp(a.1.trust) } else { b.1.id.cmp(a.1.id) } }
     let out: Vec<Memory> = []
-    let level = tried
-    while level > 0 && out.len() < limit {
-        for i in 0..found.len() { if hits[i] == level && out.len() < limit { out.push(found[i].clone()) } }
-        level = level - 1
-    }
+    for f in found { if f.0 >= least && out.len() < limit { out.push(f.1.clone()) } }
     out
 }
 
@@ -118,8 +178,13 @@ pub fn visible_memory(mut db: bsqlite.Database, p: servitor.domain.Place, id: i6
     v.get_cloned(0)
 }
 
-pub fn update_memory(mut db: bsqlite.Database, id: i64, body: str, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
-    let _ = db.exec_params("UPDATE memory SET body = ?, updated = ? WHERE id = ?", [txt(body), num(now), num(id)])?
+/// Gives a memory another text, `web` when it may come from a page. The base then has it filed again, unless it is always in mind.
+pub fn update_memory(mut db: bsqlite.Database, id: i64, body: str, now: i64, web: bool = false) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("UPDATE memory SET body = ?1, updated = ?2, source = CASE ?4 WHEN 1 THEN 'web' ELSE source END WHERE id = ?3", [txt(body), num(now), num(id), flag(web)])?
+}
+
+pub fn rank_memory(mut db: bsqlite.Database, id: i64, rank: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("UPDATE memory SET rank = ? WHERE id = ?", [num(rank), num(id)])?
 }
 
 /// Moves trust up or down, between 0 and 100.
@@ -127,11 +192,99 @@ pub fn rate_memory(mut db: bsqlite.Database, id: i64, delta: i64) needs { std.sy
     let _ = db.exec_params("UPDATE memory SET trust = max(0, min(100, trust + ?)) WHERE id = ?", [num(delta), num(id)])?
 }
 
+/// Changes who may see a memory. The base then has it filed again. With fewer readers, it takes along those it stands for: they
+/// say the same thing. With more, it goes alone: the person agreed to this text only.
 pub fn share_memory(mut db: bsqlite.Database, id: i64, scope: str, guild_id: str) needs { std.sys.Fs } fails { bsqlite.Error } {
-    let _ = db.exec_params("UPDATE memory SET scope = ?, guild_id = ? WHERE id = ?", [txt(scope), txt(guild_id), num(id)])?
+    let _ = db.exec_params("UPDATE memory SET scope = ?1, guild_id = ?2 WHERE id = ?3 OR (same_as = ?3 AND (?1 = 'lieu' OR (?1 = 'serveur' AND scope = 'partout')))", [txt(scope), txt(guild_id), num(id)])?
 }
 
+/// Erases a memory and those it stands for: what somebody wants forgotten must not come back in other words.
 pub fn forget_memory(mut db: bsqlite.Database, id: i64, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
-    let _ = db.exec_params("DELETE FROM memory WHERE id = ?", [num(id)])?
-    let _ = db.exec_params("INSERT INTO tombstone(kind, ref, at) VALUES('memory', ?, ?)", [txt("$id"), num(now)])?
+    db.transaction_immediate { mut d =>
+        let _ = d.exec_params("INSERT INTO tombstone(kind, ref, at) SELECT 'memory', CAST(id AS TEXT), ?2 FROM memory WHERE id = ?1 OR same_as = ?1", [num(id), num(now)])?
+        let _ = d.exec_params("DELETE FROM memory WHERE id = ?1 OR same_as = ?1", [num(id)])?
+    }?
+}
+
+/// Memories born in one place, with one scope, waiting to be filed. Never two scopes together: the topic of a shared memory
+/// would tell of a private one.
+pub fn unfiled(mut db: bsqlite.Database, place_id: i64, limit: i64) -> Vec<Memory> needs { std.sys.Fs } fails { bsqlite.Error } {
+    memories_of(db.query_params("SELECT $MEM_COLS FROM memory m WHERE m.rank = $UNFILED AND m.state = 'actif' AND m.place_id = ?1 AND m.scope = (SELECT x.scope FROM memory x WHERE x.rank = $UNFILED AND x.state = 'actif' AND x.place_id = ?1 ORDER BY x.id LIMIT 1) ORDER BY m.id LIMIT ?2", [num(place_id), num(limit)])?)
+}
+
+/// The topics that a memory of this place and scope may take: those its readers already see.
+pub fn topics_for(mut db: bsqlite.Database, p: servitor.domain.Place, scope: str) -> Vec<str> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let args = seen_from(p)
+    args.push(txt(scope))
+    let r = db.query_params("SELECT DISTINCT m.topic FROM memory m WHERE $VISIBLE AND m.topic <> '' AND (?4 = 'lieu' OR m.scope = 'partout' OR (?4 = 'serveur' AND m.scope = 'serveur')) ORDER BY m.topic", args)?
+    let out: Vec<str> = []
+    for i in 0..r.len() { out.push(text_at(r, i, 0)) }
+    out
+}
+
+/// Where the filing puts a memory.
+@derive(Copy, Eq, Show)
+pub enum Shelf {
+    Ordinary
+    Always
+    /// A way of doing: it becomes a written procedure.
+    Procedure
+    /// Another says all it says, or replaces it.
+    Repeats(i64)
+}
+
+@derive(Eq, Show)
+pub struct Filing {
+    pub id: i64
+    pub topic: str = ""
+    pub shelf: Shelf = .Ordinary
+}
+
+/// Files the memories of `batch` as a model said, knowing those of `near`, filed before. One it left out is ordinary, so that filing always ends. One that changed or went away
+/// meanwhile is left alone. Without a topic, it goes with the others that have none, so the list still leads to it. What came from the web never gets a place in every request.
+pub fn file_memories(mut db: bsqlite.Database, batch: Vec<Memory>, near: Vec<Memory>, said: Vec<Filing>, owner: i64, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    db.transaction_immediate { mut d =>
+        let filed: Vec<Memory> = []
+        for m in batch {
+            let f = Filing { id: m.id }
+            for x in said { if x.id == m.id { f = x.clone() } }
+            let n = d.exec_params("UPDATE memory SET topic = ?, rank = ? WHERE id = ? AND body = ? AND scope = ? AND rank = $UNFILED", [txt(if f.topic.is_empty() { "Divers" } else { f.topic }), num(if f.shelf is .Always && m.source != "web" && m.trust >= TRUST_FAIR { ALWAYS } else { ORDINARY }), num(m.id), txt(m.body), txt(m.scope)])?
+            if n > 0 { filed.push(m.clone()) }
+        }
+        let read: Vec<i64> = []
+        for m in filed { read.push(m.id) }
+        for m in near { if !d.query_params("SELECT 1 FROM memory WHERE id = ? AND body = ?", [num(m.id), txt(m.body)])?.is_empty() { read.push(m.id) } }
+        // Once all have their rank: one that repeats another gives it its own. Both still say what the model read.
+        for f in said {
+            match f.shelf {
+                .Repeats(other) => if read.contains(f.id) && read.contains(other) && (filed.any { m => m.id == f.id || m.id == other }) { put_aside(mut d, f.id, other)? },
+                .Procedure => for m in filed { if m.id == f.id { to_skill(mut d, m, f.topic, owner, now)? } },
+                _ => {}
+            }
+        }
+    }?
+}
+
+/// Hides a memory behind another that says all it says, or that replaces it. Both must have the same author and the same readers,
+/// and be in view: nobody loses a fact, and no two hide each other. What was always in mind stays so. What came from the web, or
+/// proved wrong, never takes the place of better.
+priv fn put_aside(mut db: bsqlite.Database, id: i64, other: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let n = db.exec_params("UPDATE memory SET same_as = ?2 WHERE id = ?1 AND same_as = 0 AND EXISTS (SELECT 1 FROM memory y WHERE y.id = ?2 AND y.id <> memory.id AND y.same_as = 0 AND y.place_id = memory.place_id AND y.scope = memory.scope AND y.guild_id = memory.guild_id AND y.person_id = memory.person_id AND (y.source <> 'web' OR (memory.source = 'web' AND memory.rank <> $ALWAYS)) AND (y.trust >= $TRUST_FAIR OR memory.trust < $TRUST_FAIR))", [num(id), num(other)])?
+    if n == 0 { return }
+    let _ = db.exec_params("UPDATE memory SET rank = $ALWAYS WHERE id = ?2 AND EXISTS (SELECT 1 FROM memory x WHERE x.id = ?1 AND x.rank = $ALWAYS)", [num(id), num(other)])?
+    // Those it stood for follow, so one step always leads to the memory in view.
+    let _ = db.exec_params("UPDATE memory SET same_as = ?2 WHERE same_as = ?1", [num(id), num(other)])?
+}
+
+/// Makes a procedure of a memory, word for word, for the same readers. A procedure is followed where a memory is only known: what
+/// came from the web stays a memory, and one for every place must come from the owner, never corrected since: anybody of the place
+/// may have done it. It never replaces another.
+/// The memory leaves without a mark of oblivion: a backup from before gives it back, to be filed again.
+priv fn to_skill(mut db: bsqlite.Database, m: Memory, name: str, owner: i64, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let shared = m.scope == "partout"
+    if name.is_empty() || m.source == "web" || (shared && m.person_id != owner) || m.scope == "serveur" { return }
+    if shared && db.query_params("SELECT 1 FROM memory WHERE id = ? AND created = updated", [num(m.id)])?.is_empty() { return }
+    for s in skills(mut db, m.place_id)? { if std.text.lower(s.name) == std.text.lower(name) { return } }
+    save_skill(mut db, Skill { place_id: if shared { 0 } else { m.place_id }, name: name.clone(), about: servitor.domain.clip(std.text.replace(m.body, "\n", " "), 160), body: m.body.clone() }, now)?
+    let _ = db.exec_params("DELETE FROM memory WHERE id = ?1 OR same_as = ?1", [num(m.id)])?
 }

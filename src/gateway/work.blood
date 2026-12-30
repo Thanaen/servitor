@@ -65,7 +65,7 @@ priv fn meta_time(mut db: bsqlite.Database, key: str) -> i64 needs { std.sys.Fs 
 
 priv fn do_work(mut db: bsqlite.Database, c: Config, bot: Bot, w: servitor.store.Work) needs { std.tasks.Tasks, http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
     let taken_ms = wall_ms()
-    let turn_id = match w { .Talk { turn, .. } => turn, .Task { turn, .. } => turn, .Granted { turn, .. } => turn, .Shorten { turn, .. } => turn, .Review { turn, .. } => turn }
+    let turn_id = match w { .Talk { turn, .. } => turn, .Task { turn, .. } => turn, .Granted { turn, .. } => turn, .Shorten { turn, .. } => turn, .File { turn, .. } => turn, .Review { turn, .. } => turn }
     let turn = match servitor.store.turn(mut db, turn_id)? { .Some(t) => t, .None => return }
     let t = match context_of(mut db, turn)? { .Some(x) => x, .None => { servitor.store.end_turn(mut db, turn_id, "echec", "lieu inconnu", wall())?; return } }
     match w {
@@ -73,6 +73,7 @@ priv fn do_work(mut db: bsqlite.Database, c: Config, bot: Bot, w: servitor.store
         .Task { run_id, job, .. } => run_task(mut db, c, bot, turn, t, run_id, job)?,
         .Granted { approval, .. } => run_granted(mut db, c, bot, turn, t, approval)?,
         .Shorten { .. } => shorten(mut db, c, bot, turn, t)?,
+        .File { .. } => file_new(mut db, c, bot, turn, t)?,
         .Review { .. } => review(mut db, c, bot, turn, t)?,
     }
 }
@@ -345,16 +346,17 @@ priv fn run_granted(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servito
     }?
 }
 
-/// Folds the older messages of a place into its summary. The last forty stay word for word.
+/// Folds the older messages of a place into its summary. The last ones stay word for word.
 priv fn shorten(mut db: bsqlite.Database, c: Config, bot: Bot, turn: servitor.store.Turn, t: Ctx) needs { std.tasks.Tasks, http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, Door, std.sys.Net, std.sys.Poll } fails { bsqlite.Error } {
     let times = servitor.store.times_wiped(mut db, t.place.id)?
     let (old, upto) = servitor.store.summary(mut db, t.place.id)?
     let all = servitor.store.oldest(mut db, t.place.id, upto, 400)?
-    if all.len() <= 40 { servitor.store.end_turn(mut db, turn.id, "fini", "", wall())?; return }
+    let kept = servitor.store.kept_whole(mut db, t.place.id, wall())?.to_u64()
+    if all.len() <= kept { servitor.store.end_turn(mut db, turn.id, "fini", "", wall())?; return }
     let tz = servitor.agenda.zone_or_utc(c.tz)
     let text: str = ""
     let last = upto
-    for i in 0..all.len() - 40 {
+    for i in 0..all.len() - kept {
         if text.len() > 60_000 { break }
         text.push(line_of(tz, all[i], c.name, ""))
         last = all[i].id

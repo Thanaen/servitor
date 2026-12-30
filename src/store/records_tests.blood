@@ -2,7 +2,7 @@ namespace servitor.store
 
 priv fn kind(w: Option<Work>) -> str {
     match w {
-        .Some(x) => match x { .Talk { .. } => "Talk", .Task { .. } => "Task", .Granted { .. } => "Granted", .Shorten { .. } => "Shorten", .Review { .. } => "Review" },
+        .Some(x) => match x { .Talk { .. } => "Talk", .Task { .. } => "Task", .Granted { .. } => "Granted", .Shorten { .. } => "Shorten", .File { .. } => "File", .Review { .. } => "Review" },
         .None => "",
     }
 }
@@ -262,7 +262,7 @@ test "a summary waits for more than 90 new messages where the bot takes part, an
         // The bot never spoke in place 1, spoke long ago in 2, and 3 has one message too few.
         for p in [3i64, 2, 1] {
             let _ = db.exec("INSERT INTO place(id, kind, discord_id, summary_upto) VALUES($p, 'channel', 'c$p', 0)")?
-            for n in 0i64..(if p == 3 { 90i64 } else { 92i64 }) { let _ = add_message(mut db, Message { place_id: p, person_id: if p != 1 && n == 0 { 0 } else { 7 }, author: "x", body: "b", at: 1 })? }
+            for n in 0i64..(if p == 3 { 90i64 } else { 92i64 }) { let _ = add_message(mut db, Message { place_id: p, person_id: if p != 1 && n == 0 { 0 } else { 7 }, author: "x", body: "b", at: now - 60 })? }
         }
         set_summary(mut db, 2, "s", int_at(db.query("SELECT min(id) FROM message WHERE place_id = 2")?, 0, 0))?
         let late = Offer { now, ..offer("a") }
@@ -276,7 +276,7 @@ test "a summary waits for more than 90 new messages where the bot takes part, an
         assert take_work(mut db, Offer { token: "b", ..late.clone() })? == .Some(Work.Shorten { place_id: 2, turn: 2 })
         end_turn(mut db, 2, "fini", "", now)?
         // Once the bot speaks in place 1 too, the lowest number goes first.
-        let _ = add_message(mut db, Message { place_id: 1, person_id: 0, author: "x", body: "b", at: 1 })?
+        let _ = add_message(mut db, Message { place_id: 1, person_id: 0, author: "x", body: "b", at: now - 60 })?
         assert take_work(mut db, Offer { token: "b2", ..late.clone() })? == .Some(Work.Shorten { place_id: 1, turn: 3 })
         for p in [1i64, 2] { set_summary(mut db, p, "s", 9_999)? }
         end_turn(mut db, 3, "fini", "", now)?
@@ -285,6 +285,42 @@ test "a summary waits for more than 90 new messages where the bot takes part, an
         assert take_work(mut db, Offer { token: "c", ..late.clone() })? == .Some(Work.Review { place_id: 5, turn: 7 })
         end_turn(mut db, 7, "fini", "", now)?
         assert take_work(mut db, Offer { token: "d", ..late.clone() })? is .None
+    }
+}
+
+test "after six hours of silence sixty messages are enough for a summary" {
+    provide { std.sys.Host } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        prepare(mut db)?
+        let _ = db.exec("INSERT INTO place(id, kind, discord_id) VALUES(1, 'dm', 'c1')")?
+        for n in 0i64..61 { let _ = add_message(mut db, Message { place_id: 1, person_id: if n == 0 { 0 } else { 7 }, author: "x", body: "b", at: 100 })? }
+        let there = Offer { now: 100 + 6 * 3600, ..offer("a") }
+        assert take_work(mut db, there)? is .None && kept_whole(mut db, 1, there.now)? == 40
+        let gone = Offer { now: there.now + 1, ..there.clone() }
+        assert kept_whole(mut db, 1, gone.now)? == 30 && kind(take_work(mut db, gone)?) == "Shorten"
+    }
+}
+
+test "memories are filed an hour after the talk, and only with quota and a brain" {
+    provide { std.sys.Host } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        prepare(mut db)?
+        let now: i64 = 200_000
+        for p in 1i64..3 { let _ = db.exec("INSERT INTO place(id, kind, discord_id) VALUES($p, 'dm', 'c$p')")? }
+        // One born in a place that no longer exists has nobody to ask.
+        for p in [1i64, 2, 9] { let _ = add_memory(mut db, Memory { place_id: p, person_id: 7, body: "a", updated: 1 })? }
+        end_turn(mut db, start_turn(mut db, 1, 7, 0, "t", "m", "", now - 3599)?, "fini", "", now)?
+        let quiet = Offer { now, ..offer("a") }
+        for o in [Offer { no_summary: true, ..quiet.clone() }, Offer { no_brain: true, ..quiet.clone() }, Offer { short_quota: true, ..quiet.clone() }, Offer { talk_only: true, ..quiet.clone() }] { assert take_work(mut db, o)? is .None }
+        // Its filing failed: it waits, without holding back the others.
+        set_meta(mut db, "rangement:2", "${now + 1}")?
+        assert take_work(mut db, quiet)? is .None
+        set_meta(mut db, "rangement:2", "$now")?
+        assert take_work(mut db, quiet)? == .Some(Work.File { place_id: 2, turn: 2 })
+        assert take_work(mut db, Offer { token: "b", ..quiet.clone() })? is .None
+        assert take_work(mut db, Offer { token: "c", now: now + 2, ..quiet.clone() })? == .Some(Work.File { place_id: 1, turn: 3 })
     }
 }
 
@@ -364,6 +400,8 @@ test "a database of an older version gets every index, and a second start change
             defer bsqlite.Database.close(move db)
             prepare(mut db)?
             for i in ["message_at", "tool_call_at"] { let _ = db.exec("DROP INDEX $i")? }
+            for x in ["memory_fts", "memory"] { let _ = db.exec("DROP TABLE $x")? }
+            for sql in schema_v1() { if sql.contains(" memory") { let _ = db.exec(sql)? } }
             if from == 6 { for i in ["turn_live", "turn_started", "message_own"] { let _ = db.exec("DROP INDEX $i")? } }
             set_meta(mut db, "schema", "$from")?
             for _ in 0..2 { prepare(mut db)? }

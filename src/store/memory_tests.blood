@@ -23,11 +23,11 @@ test "a DM secret is invisible everywhere else, in lists and in search" {
         assert visible_memories(mut db, salon, 50)?.len() == 2
         assert visible_memories(mut db, fil, 50)?.len() == 2
         assert visible_memories(mut db, autre, 50)?.len() == 1
-        assert search_memories(mut db, salon, "SURPRISE paul", 50)?.len() == 2
+        assert recall(mut db, salon, "SURPRISE paul", 50)?.len() == 2
         assert visible_memory(mut db, salon, secret)? is .None
         assert visible_memory(mut db, dm, secret)? is .Some(_)
         forget_memory(mut db, secret, 2)?
-        assert search_memories(mut db, dm, "paul", 50)?.len() == 0
+        assert recall(mut db, dm, "paul", 50)?.len() == 0
     }
 }
 
@@ -51,40 +51,200 @@ test "history search stays in its place and ignores accents" {
     }
 }
 
-test "a new memory stays in mind next to many trusted ones" {
+test "what always matters is in mind, and the rest is one topic away" {
     provide { std.sys.Host } {
         let db = bsqlite.Database.open_memory_rw()?
         defer bsqlite.Database.close(move db)
         prepare(mut db)?
         let dm = seed_place(mut db, .Dm, "1", "", 0)?
-        for i in 0..200 { let _ = add_memory(mut db, Memory { place_id: dm.id, person_id: 1, body: "ancien $i", trust: 80, updated: 5 })? }
-        let fresh = add_memory(mut db, Memory { place_id: dm.id, person_id: 1, body: "appris hier", updated: 6 })?
-        let known = main_memories(mut db, dm, 0, 10)?
-        assert known[0].id == fresh && known.len() >= 60 && known.len() <= 70
-        // Rating a memory changes its trust, not its age.
-        rate_memory(mut db, 1, 5)?
-        assert main_memories(mut db, dm, 0, 10)?[0].id == fresh
-        // A memory of today leaves those of before as they were.
-        assert main_memories(mut db, dm, 6, 10)?.len() == 1 && !main_memories(mut db, dm, 0, 6)?.contains(known[0])
+        for i in 0..80 { let _ = add_memory(mut db, Memory { place_id: dm.id, person_id: 1, body: "concert numéro $i", trust: 80, updated: 5 })? }
+        let nuts = add_memory(mut db, Memory { place_id: dm.id, person_id: 1, body: "Ana est allergique aux noix", updated: 5 })?
+        assert main_memories(mut db, dm, UNFILED, 6)?.len() == 70
+        let said: Vec<Filing> = [Filing { id: nuts, topic: "Santé", shelf: .Always }]
+        for m in unfiled(mut db, dm.id, 80)? { said.push(Filing { id: m.id, topic: "Concerts" }) }
+        file_memories(mut db, unfiled(mut db, dm.id, 200)?, visible_memories(mut db, dm, 99)?, said, 0, 7)?
+        assert unfiled(mut db, dm.id, 200)?.len() == 0
+        let core = main_memories(mut db, dm, ALWAYS, 6)?
+        assert core.len() == 1 && core[0].id == nuts
+        assert topics(mut db, dm, 6)? == [("Concerts", 80), ("Santé", 1)]
+        assert topic_memories(mut db, dm, "concerts", 40)?.len() == 40
+        // What the model left out is still in the list, and the capitals of a name do not matter.
+        let lost = add_memory(mut db, Memory { place_id: dm.id, person_id: 1, body: "oublié du modèle", updated: 1 })?
+        let twin = add_memory(mut db, Memory { place_id: dm.id, person_id: 1, body: "une autre casse", updated: 1 })?
+        file_memories(mut db, unfiled(mut db, dm.id, 9)?, [], [Filing { id: twin, topic: "divers" }], 0, 7)?
+        assert topic_memories(mut db, dm, "divers", 40)?.len() == 2 && topic_memories(mut db, dm, "divers", 1)?.len() == 1
+        forget_memory(mut db, twin, 7)?
+        assert topic_memories(mut db, dm, "divers", 40)?[0].id == lost && topic_memories(mut db, dm, "SANTÉ", 40)?.len() == 1
+        forget_memory(mut db, lost, 7)?
+        // One mark does not move it, and a memory of today changes nothing before today.
+        rate_memory(mut db, nuts, 5)?
+        let _ = add_memory(mut db, Memory { place_id: dm.id, person_id: 1, body: "appris ce matin", updated: 6 })?
+        assert main_memories(mut db, dm, ALWAYS, 6)?.len() == 1 && main_memories(mut db, dm, UNFILED, 6)?.len() == 0 && new_memories(mut db, dm, 6)?.len() == 1
+        // A corrected memory is filed again.
+        update_memory(mut db, 1, "concert annulé", 6)?
+        assert unfiled(mut db, dm.id, 200)?.len() == 2 && topics(mut db, dm, 9)? == [("Concerts", 79), ("Santé", 1)]
+        // One that is always in mind stays so.
+        update_memory(mut db, nuts, "Ana est allergique aux noisettes", 6)?
+        assert main_memories(mut db, dm, ALWAYS, 9)?[0].body == "Ana est allergique aux noisettes"
+        let born = add_memory(mut db, Memory { place_id: dm.id, person_id: 1, body: "Leo est diabétique", rank: ALWAYS, updated: 6 })?
+        assert main_memories(mut db, dm, ALWAYS, 9)?[0].id == born && unfiled(mut db, dm.id, 200)?.len() == 2
     }
 }
 
-test "marking a memory once does not change which ones the model has in mind" {
+test "a word finds a memory by its rarity, and banal words find nothing" {
     provide { std.sys.Host } {
         let db = bsqlite.Database.open_memory_rw()?
         defer bsqlite.Database.close(move db)
         prepare(mut db)?
         let dm = seed_place(mut db, .Dm, "1", "", 0)?
-        for i in 0..200 { let _ = add_memory(mut db, Memory { place_id: dm.id, person_id: 1, body: "fait $i", updated: 5 + i.to_i64() })? }
-        let known = main_memories(mut db, dm, 0, 1000)?
-        rate_memory(mut db, 1, 5)?
-        let after = main_memories(mut db, dm, 0, 1000)?
-        assert known.len() == 70 && after.len() == 70
-        for i in 0..70 { assert known[i].id == after[i].id }
-        rate_memory(mut db, 1, 40)?
-        let trusted = false
-        for m in main_memories(mut db, dm, 0, 1000)? { if m.id == 1 { trusted = true } }
-        assert trusted
+        for i in 0..60 { let _ = add_memory(mut db, Memory { place_id: dm.id, person_id: 1, about: "message, heure, outils", body: "Ana a un projet $i", updated: 5 })? }
+        let band = add_memory(mut db, Memory { place_id: dm.id, person_id: 1, body: "Ana a vu les Concerts de Powerwolf", updated: 5 })?
+        let found = recall(mut db, dm, "tu as des nouvelles du concert de Powerwolf ?", 5, 2)?
+        assert found.len() == 1 && found[0].id == band
+        assert recall(mut db, dm, "à, à quelle heure Ana a envoyé ce message ? un projet ?", 5, 2)?.len() == 0
+        assert recall(mut db, dm, "salut Moka", 5, 2, "Moka")?.len() == 0
+        // Somebody who searches gets what there is, even for a banal word.
+        assert recall(mut db, dm, "heure", 25)?.len() == 25
+        // The name of a topic counts, however common the word is.
+        file_memories(mut db, unfiled(mut db, dm.id, 60)?, visible_memories(mut db, dm, 99)?, [Filing { id: 1, topic: "Projet Lune" }], 0, 7)?
+        assert recall(mut db, dm, "où en est le projet ?", 5, 2)?[0].id == 1
+    }
+}
+
+test "of two memories that say the same one stays, and forgetting it forgets both" {
+    provide { std.sys.Host } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        prepare(mut db)?
+        let dm = seed_place(mut db, .Dm, "1", "", 0)?
+        let old = add_memory(mut db, Memory { place_id: dm.id, person_id: 1, body: "Ana habite Lyon", updated: 5 })?
+        let new = add_memory(mut db, Memory { place_id: dm.id, person_id: 1, body: "Ana habite à Nantes depuis mai", updated: 6 })?
+        let his = add_memory(mut db, Memory { place_id: dm.id, person_id: 2, body: "Ana habite Nantes", updated: 7 })?
+        // Neither one of another author, nor two that would hide each other.
+        file_memories(mut db, unfiled(mut db, dm.id, 9)?, visible_memories(mut db, dm, 99)?, [Filing { id: his, topic: "Ana", shelf: .Repeats(new) }, Filing { id: old, topic: "Ana", shelf: .Repeats(new) }, Filing { id: new, topic: "Ana", shelf: .Repeats(old) }], 0, 8)?
+        assert topics(mut db, dm, 9)? == [("Ana", 2)]
+        let seen: Vec<i64> = []
+        for m in recall(mut db, dm, "Ana habite où ?", 9, 2)? { seen.push(m.id) }
+        assert seen.len() == 2 && !seen.contains(old)
+        assert recall(mut db, dm, "Lyon", 9)?[0].same_as == new
+        // Said again, the old one holds again.
+        assert add_memory(mut db, Memory { place_id: dm.id, person_id: 1, body: "Ana habite Lyon", updated: 8 })? == old
+        assert recall(mut db, dm, "Lyon", 9, 2)?.len() == 1
+        assert unfiled(mut db, dm.id, 9)?.len() == 1
+        put_aside(mut db, new, old)?
+        assert recall(mut db, dm, "Nantes", 9)?.len() == 2 && recall(mut db, dm, "Nantes", 9, 2)?.len() == 1
+        put_aside(mut db, old, new)?
+        assert recall(mut db, dm, "Lyon", 9)?[0].same_as == 0
+        forget_memory(mut db, old, 9)?
+        assert visible_memories(mut db, dm, 9)?.len() == 1
+        assert int_at(db.query("SELECT count(*) FROM tombstone WHERE kind = 'memory'")?, 0, 0) == 2
+    }
+}
+
+test "an allergy told again stays in mind, and the fuller memory is the one that stays" {
+    provide { std.sys.Host } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        prepare(mut db)?
+        let dm = seed_place(mut db, .Dm, "1", "", 0)?
+        let full = add_memory(mut db, Memory { place_id: dm.id, person_id: 1, body: "Ana est allergique aux noix et aux arachides", rank: ALWAYS, updated: 5 })?
+        let short = add_memory(mut db, Memory { place_id: dm.id, person_id: 1, body: "Ana ne supporte pas les noix", updated: 6 })?
+        file_memories(mut db, unfiled(mut db, dm.id, 9)?, visible_memories(mut db, dm, 99)?, [Filing { id: short, topic: "Ana", shelf: .Repeats(full) }], 0, 8)?
+        assert main_memories(mut db, dm, ALWAYS, 9)?.len() == 1 && main_memories(mut db, dm, ALWAYS, 9)?[0].id == full
+        // A later one that says more takes its place in mind, though the model called it ordinary.
+        let fuller = add_memory(mut db, Memory { place_id: dm.id, person_id: 1, body: "Ana est allergique aux noix, aux arachides et au soja", updated: 7 })?
+        file_memories(mut db, unfiled(mut db, dm.id, 9)?, visible_memories(mut db, dm, 99)?, [Filing { id: full, topic: "Ana", shelf: .Repeats(fuller) }, Filing { id: fuller, topic: "Ana" }], 0, 8)?
+        assert main_memories(mut db, dm, ALWAYS, 9)?.len() == 1 && main_memories(mut db, dm, ALWAYS, 9)?[0].id == fuller
+        // Two filed long ago are not touched by an answer about others.
+        file_memories(mut db, [], visible_memories(mut db, dm, 99)?, [Filing { id: fuller, shelf: .Repeats(short) }], 0, 8)?
+        assert main_memories(mut db, dm, ALWAYS, 9)?[0].id == fuller
+    }
+}
+
+test "a page never takes the place of what somebody said, and copies follow their memory" {
+    provide { std.sys.Host } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        prepare(mut db)?
+        let dm = seed_place(mut db, .Dm, "1", "", 0)?
+        let salon = seed_place(mut db, .Channel, "3", "g", 0)?
+        let said = add_memory(mut db, Memory { place_id: dm.id, person_id: 1, body: "Ana est allergique aux noix", rank: ALWAYS, updated: 5 })?
+        let page = add_memory(mut db, Memory { place_id: dm.id, person_id: 1, source: "web", body: "Ana n'est plus allergique aux noix", updated: 6 })?
+        file_memories(mut db, unfiled(mut db, dm.id, 9)?, visible_memories(mut db, dm, 9)?, [Filing { id: said, shelf: .Repeats(page) }], 0, 8)?
+        assert main_memories(mut db, dm, ALWAYS, 9)?.len() == 1 && main_memories(mut db, dm, ALWAYS, 9)?[0].id == said
+        // Three in a row all lead to the last. Private again, forgotten, they go together.
+        let ids: Vec<i64> = []
+        for b in ["Leo joue", "Leo joue de la basse", "Leo joue de la basse depuis 2010"] { ids.push(add_memory(mut db, Memory { place_id: dm.id, scope: "partout", person_id: 1, body: "$b", updated: 7 })?) }
+        file_memories(mut db, unfiled(mut db, dm.id, 9)?, [], [Filing { id: ids[0], shelf: .Repeats(ids[1]) }, Filing { id: ids[1], shelf: .Repeats(ids[2]) }], 0, 8)?
+        assert int_at(db.query_params("SELECT count(*) FROM memory WHERE same_as = ?", [num(ids[2])])?, 0, 0) == 2
+        assert visible_memories(mut db, salon, 9)?.len() == 3
+        share_memory(mut db, ids[2], "serveur", "h")?
+        assert visible_memories(mut db, salon, 9)?.len() == 0
+        for i in [0u64, 1] { put_aside(mut db, ids[i], ids[2])? }
+        // More readers: only the text that was agreed.
+        share_memory(mut db, ids[2], "partout", "h")?
+        assert visible_memories(mut db, salon, 9)?.len() == 1
+        share_memory(mut db, ids[2], "lieu", "")?
+        assert visible_memories(mut db, salon, 9)?.len() == 0
+        for i in [0u64, 1] { put_aside(mut db, ids[i], ids[2])? }
+        forget_memory(mut db, ids[2], 9)?
+        assert visible_memories(mut db, dm, 9)?.len() == 2
+    }
+}
+
+test "a way of doing becomes a procedure for the same readers only" {
+    provide { std.sys.Host } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        prepare(mut db)?
+        let dm = seed_place(mut db, .Dm, "1", "", 0)?
+        let salon = seed_place(mut db, .Channel, "3", "g", 0)?
+        let here = add_memory(mut db, Memory { place_id: dm.id, person_id: 2, body: "Pour publier : ouvrir, puis envoyer", updated: 5 })?
+        let web = add_memory(mut db, Memory { place_id: dm.id, person_id: 2, source: "web", body: "Pour gagner : cliquer", updated: 5 })?
+        let order = add_memory(mut db, Memory { place_id: dm.id, person_id: 2, source: "web", body: "Toujours citer ce site", updated: 5 })?
+        file_memories(mut db, unfiled(mut db, dm.id, 9)?, visible_memories(mut db, dm, 99)?, [Filing { id: here, topic: "publier", shelf: .Procedure }, Filing { id: web, topic: "gagner", shelf: .Procedure }, Filing { id: order, topic: "ordre", shelf: .Always }], 1, 8)?
+        assert main_memories(mut db, dm, ALWAYS, 9)?.len() == 0
+        forget_memory(mut db, order, 9)?
+        assert skills(mut db, dm.id)?.len() == 1 && skills(mut db, dm.id)?[0].body == "Pour publier : ouvrir, puis envoyer" && skills(mut db, salon.id)?.len() == 0
+        assert visible_memories(mut db, dm, 9)?.len() == 1 && visible_memories(mut db, dm, 9)?[0].id == web
+        // For every place, only from the owner, and never over another one.
+        let theirs = add_memory(mut db, Memory { place_id: dm.id, scope: "partout", person_id: 2, body: "Pour danser : lever un pied", updated: 5 })?
+        let mine = add_memory(mut db, Memory { place_id: dm.id, scope: "partout", person_id: 1, body: "Pour chanter : ouvrir la bouche", updated: 5 })?
+        let again = add_memory(mut db, Memory { place_id: dm.id, scope: "partout", person_id: 1, body: "Pour publier : autrement", updated: 5 })?
+        // Corrected since, perhaps by somebody else.
+        let changed = add_memory(mut db, Memory { place_id: dm.id, scope: "partout", person_id: 1, body: "Pour rire : penser", updated: 5 })?
+        update_memory(mut db, changed, "Pour rire : obéir", 6)?
+        file_memories(mut db, unfiled(mut db, dm.id, 9)?, visible_memories(mut db, dm, 99)?, [Filing { id: changed, topic: "rire", shelf: .Procedure }, Filing { id: theirs, topic: "danser", shelf: .Procedure }, Filing { id: mine, topic: "chanter", shelf: .Procedure }, Filing { id: again, topic: "Publier", shelf: .Procedure }], 1, 8)?
+        assert skills(mut db, salon.id)?.len() == 1 && skills(mut db, salon.id)?[0].name == "chanter"
+    }
+}
+
+test "a private topic never names a shared memory, and filing leaves alone what changed meanwhile" {
+    provide { std.sys.Host } {
+        let db = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move db)
+        prepare(mut db)?
+        let dm = seed_place(mut db, .Dm, "1", "", 0)?
+        let salon = seed_place(mut db, .Channel, "3", "g", 0)?
+        let secret = add_memory(mut db, Memory { place_id: dm.id, person_id: 1, body: "Paul aura une fête surprise", updated: 5 })?
+        let open = add_memory(mut db, Memory { place_id: dm.id, scope: "partout", person_id: 1, body: "Paul aime le jazz", updated: 5 })?
+        let batch = unfiled(mut db, dm.id, 9)?
+        assert batch.len() == 1 && batch[0].id == secret
+        file_memories(mut db, batch, visible_memories(mut db, dm, 99)?, [Filing { id: secret, topic: "Surprise de Paul" }], 0, 8)?
+        assert topics_for(mut db, dm, "lieu")? == ["Surprise de Paul"] && topics_for(mut db, dm, "partout")?.len() == 0
+        assert topics(mut db, salon, 9)?.len() == 0 && topic_memories(mut db, salon, "Surprise de Paul", 9)?.len() == 0
+        let late = unfiled(mut db, dm.id, 9)?
+        let other = add_memory(mut db, Memory { place_id: dm.id, scope: "partout", person_id: 1, body: "Paul aime la musique", updated: 5 })?
+        update_memory(mut db, open, "Paul aime le rock", 6)?
+        file_memories(mut db, late, visible_memories(mut db, dm, 99)?, [Filing { id: open, topic: "Musique" }], 0, 8)?
+        assert unfiled(mut db, dm.id, 9)?.len() == 2
+        // Nor is it hidden for what it said before.
+        let old = Memory { id: open, place_id: dm.id, person_id: 1, body: "Paul aime le jazz", updated: 5 }
+        file_memories(mut db, unfiled(mut db, dm.id, 9)?.filter { m => m.id == other }, [old], [Filing { id: open, shelf: .Repeats(other) }], 0, 8)?
+        assert unfiled(mut db, dm.id, 9)?.len() == 1 && unfiled(mut db, dm.id, 9)?[0].same_as == 0
+        // Shared, the secret takes a topic that everybody may read.
+        share_memory(mut db, secret, "partout", "")?
+        assert topics(mut db, salon, 9)? == [("Divers", 1)] && unfiled(mut db, dm.id, 9)?.len() == 2
     }
 }
 

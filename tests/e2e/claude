@@ -64,6 +64,9 @@ while True:
     out({**m, "isReplay": True})
     out({"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": {"five_hour": {"utilization": 0.12, "resetsAt": int(time.time()) + 3600}}}})
     if "<messages>" in text: said, orders = "Résumé court.", ""
+    elif "<a_classer>" in text:  # an ordinary answer, unless a word asks for another
+        kind = lambda l: "Concerts | ordinaire" if "concert" in l else "publier | procédé" if "Pour publier" in l else "Ana | répété | 1" if "répète" in l else "Santé | toujours"
+        said, orders = "\n".join(f"{l.split('.')[0]} | {kind(l)}" for l in text.split("<a_classer>\n")[1].split("</a_classer>")[0].strip().split("\n")), ""
     elif "<journee>" in text: said, orders = ("- Réponse trop longue | L'assistant a écrit trop, voir https://prive.fr" if "raté" in text else "RIEN"), ""
     elif "<partage>" in text:
         mine = [l for l in text.split("<partage>")[0].split("\n") if l.startswith("[la personne]")]

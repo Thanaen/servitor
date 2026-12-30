@@ -789,6 +789,22 @@ async def import_de_hermes(w):
     await w.until(lambda: [x for x in w.sent if x["content"] == "depuis python"], "script repris")
 
 @scenario
+async def rangement(w):
+    await w.ask("dis x"); add = lambda *s: [db.execute("insert into memory(place_id, person_id, about, scope, body, trust, source, state, created, updated) values(1, 1, 'message, heure', ?, ?, 80, 'hermes:fait', 'actif', 1, ?)", (scope, x, i + 1)) for i, (scope, x) in enumerate(s)]
+    db = sqlite3.connect(w.dir + "/db", timeout=10); add(("lieu", "Ana ne supporte pas les noix"), ("lieu", "Le concert de Powerwolf était parfait"), ("lieu", "Un autre concert, à Bercy"), ("lieu", "Pour publier : ouvrir, puis envoyer"), ("partout", "Leo fête un concert de jazz")); db.commit()
+    # Rien n'est rangé pendant qu'on parle : les souvenirs récents tiennent lieu de noyau.
+    c = (await w.ask("souvenirs"))["content"]; assert "Bercy" in c and "noix" in c and "Tu en sais plus" not in c and w.sql("select count(*) from memory where rank > 0")[0][0] == 0, c
+    db.execute("update turn set started = started - 7200"); db.commit(); db.close()
+    await w.until(lambda: not w.sql("select 1 from memory where rank = 0"), "rangement", 20)
+    c = (await w.ask("souvenirs"))["content"]; assert "noix (privé)" in c and "Bercy" not in c and "Concerts (3)" in c and "message, heure" not in c, c
+    assert w.sql("select name, body from skill") == [("publier", "Pour publier : ouvrir, puis envoyer")]
+    c = (await w.ask("et powerwolf alors ? ;; contexte"))["content"]; useful = c.split("<souvenirs_utiles>")[1]; assert "Powerwolf" in useful and "Bercy" not in useful, c
+    assert "<souvenirs_utiles>" not in (await w.ask("quelle heure est-il ? ;; contexte"))["content"].split("</historique>")[-1]
+    r = (await w.ask('outil chercher_memoire {"sujet":"concerts"}'))["content"]; assert all(x in r for x in ("Powerwolf", "Bercy", "jazz")) and "noix" not in r, r
+    # L'autre ne voit ni le noyau privé, ni combien de souvenirs privés a ce sujet.
+    c = (await w.ask("souvenirs", who="2"))["content"]; assert "Concerts (1)" in c and "noix" not in c, c
+
+@scenario
 async def import_partage(w):
     h = w.dir + "/hermes"; [os.makedirs(h + d) for d in ("/memories", "/skills/vins")]
     open(h + "/memories/MEMORY.md", "w").write("Le salon des vins est ouvert\n§\nLeo déménage (dit en privé)\n"); open(h + "/memories/USER.md", "w").write("Ana se lève tard")
@@ -830,7 +846,7 @@ async def souvenir_partage(w):
     r = await w.ask('outil partager_souvenir {"id":1}'); assert "pas encore dit" in r["content"] and scope()[0] == "lieu" and not r.get("components"), r
     r = await w.ask('outil partager_souvenir {"id":1}', who="2"); assert "n'existe pas" in r["content"], r
     await w.ask('dis oui, tu peux ;; outil partager_souvenir {"id":1}'); assert scope()[0] == "partout"
-    n = len(w.sent); await w.ask("souvenirs", who="2"); await w.until(lambda: "jazz (partageable, dit par Ana le" in "".join(x["content"] for x in w.sent[n:]), "souvenir partagé visible")
+    n = len(w.sent); await w.ask("souvenirs", who="2"); await w.until(lambda: "jazz (" in "".join(x["content"] for x in w.sent[n:]), "souvenir partagé visible"); assert "privé" not in "".join(x["content"] for x in w.sent[n:])
     await w.ask('outil corriger_souvenir {"id":1,"texte":"Ana déteste le jazz"}'); assert "adore" in scope()[1]
     await w.ask('dis oui, corrige ;; outil corriger_souvenir {"id":1,"texte":"Ana déteste le jazz"}'); assert "déteste" in scope()[1]
     assert not [x for x in w.sent if x.get("components")]
