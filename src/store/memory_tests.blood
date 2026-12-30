@@ -68,6 +68,11 @@ test "what always matters is in mind, and the rest is one topic away" {
         assert core.len() == 1 && core[0].id == nuts
         assert topics(mut db, dm, 6)? == [("Concerts", 80), ("Santé", 1)]
         assert topic_memories(mut db, dm, "concerts", 40)?.len() == 40
+        // What the model left out is still in the list, and the capitals of a name do not matter.
+        let lost = add_memory(mut db, Memory { place_id: dm.id, person_id: 1, body: "oublié du modèle", updated: 1 })?
+        file_memories(mut db, unfiled(mut db, dm.id, 9)?, [], [], 0, 7)?
+        assert topic_memories(mut db, dm, "divers", 40)?[0].id == lost && topic_memories(mut db, dm, "SANTÉ", 40)?.len() == 1
+        forget_memory(mut db, lost, 7)?
         // One mark does not move it, and a memory of today changes nothing before today.
         rate_memory(mut db, nuts, 5)?
         let _ = add_memory(mut db, Memory { place_id: dm.id, person_id: 1, body: "appris ce matin", updated: 6 })?
@@ -93,7 +98,7 @@ test "a word finds a memory by its rarity, and banal words find nothing" {
         let band = add_memory(mut db, Memory { place_id: dm.id, person_id: 1, body: "Ana a vu les Concerts de Powerwolf", updated: 5 })?
         let found = recall(mut db, dm, "tu as des nouvelles du concert de Powerwolf ?", 5, 2)?
         assert found.len() == 1 && found[0].id == band
-        assert recall(mut db, dm, "à quelle heure Ana a envoyé ce message ? un projet ?", 5, 2)?.len() == 0
+        assert recall(mut db, dm, "à, à quelle heure Ana a envoyé ce message ? un projet ?", 5, 2)?.len() == 0
         assert recall(mut db, dm, "salut Moka", 5, 2, "Moka")?.len() == 0
         // Somebody who searches gets what there is, even for a banal word.
         assert recall(mut db, dm, "heure", 25)?.len() == 25
@@ -122,6 +127,7 @@ test "of two memories that say the same one stays, and forgetting it forgets bot
         // Said again, the old one holds again.
         assert add_memory(mut db, Memory { place_id: dm.id, person_id: 1, body: "Ana habite Lyon", updated: 8 })? == old
         assert recall(mut db, dm, "Lyon", 9, 2)?.len() == 1
+        assert unfiled(mut db, dm.id, 9)?.len() == 1
         put_aside(mut db, new, old)?
         assert recall(mut db, dm, "Nantes", 9)?.len() == 2 && recall(mut db, dm, "Nantes", 9, 2)?.len() == 1
         put_aside(mut db, old, new)?
@@ -235,7 +241,7 @@ test "a private topic never names a shared memory, and filing leaves alone what 
         assert unfiled(mut db, dm.id, 9)?.len() == 1 && unfiled(mut db, dm.id, 9)?[0].same_as == 0
         // Shared, the secret takes a topic that everybody may read.
         share_memory(mut db, secret, "partout", "")?
-        assert topics(mut db, salon, 9)?.len() == 0 && unfiled(mut db, dm.id, 9)?.len() == 2
+        assert topics(mut db, salon, 9)? == [("Divers", 1)] && unfiled(mut db, dm.id, 9)?.len() == 2
     }
 }
 

@@ -67,8 +67,8 @@ pub fn add_memory(mut db: bsqlite.Database, m: Memory) -> i64 needs { std.sys.Fs
     let same = db.query_params("SELECT id, same_as FROM memory WHERE place_id = ? AND about = ? AND body = ?", [num(m.place_id), txt(m.about), txt(m.body)])?
     if !same.is_empty() {
         let id = int_at(same, 0, 0)
-        // Said again, so it holds again.
-        if int_at(same, 0, 1) != 0 { let _ = db.exec_params("UPDATE memory SET same_as = 0, updated = ? WHERE id = ?", [num(m.updated), num(id)])? }
+        // Said again, so it holds again, and is compared again with the one that took its place.
+        if int_at(same, 0, 1) != 0 { let _ = db.exec_params("UPDATE memory SET same_as = 0, topic = '', rank = $UNFILED, updated = ? WHERE id = ?", [num(m.updated), num(id)])? }
         if m.rank == ALWAYS { rank_memory(mut db, id, ALWAYS)? }
         return id
     }
@@ -104,11 +104,14 @@ pub fn new_memories(mut db: bsqlite.Database, p: servitor.domain.Place, since: i
 
 /// The memories of one topic, the last first.
 pub fn topic_memories(mut db: bsqlite.Database, p: servitor.domain.Place, topic: str, limit: i64) -> Vec<Memory> needs { std.sys.Fs } fails { bsqlite.Error } {
-    let out: Vec<Memory> = []
-    for m in memories_by(mut db, p, "m.updated DESC, m.id DESC", 5000, "m.topic <> ''")? {
-        if out.len().to_i64() < limit && std.text.lower(m.topic) == std.text.lower(topic) { out.push(m.clone()) }
+    // SQL only knows the capitals of ASCII, so the exact name is found here.
+    for t in topics(mut db, p, servitor.store.NO_END)? {
+        if std.text.lower(t.0) != std.text.lower(topic) { continue }
+        let args = seen_from(p)
+        args.push(num(limit)); args.push(txt(t.0))
+        return memories_of(db.query_params("SELECT $MEM_COLS FROM memory m WHERE $VISIBLE AND m.topic = ?5 ORDER BY m.updated DESC, m.id DESC LIMIT ?4", args)?)
     }
-    out
+    []
 }
 
 /// The topics a place may see and how many memories each has, the largest first.
@@ -122,7 +125,7 @@ pub fn topics(mut db: bsqlite.Database, p: servitor.domain.Place, before: i64) -
 }
 
 /// Words that say nothing of the subject of a message, in French and in English.
-priv const EMPTY_WORDS: str = " a ai aie ait alors an apres après as assez au aujourd aujourdhui aura aurait aussi autre autres aux avait avant avec avez avoir avons beaucoup ben bien bon bonjour bonne bonsoir bref c ca ça car ce cela celle celui ces cest cet cette ceux chaque chez chose choses ci comme comment compte contre coup cote côté crois d dans de deja déjà demain depuis dernier derniere dernière dernieres dernières derniers des deux dire dis dit dois doit donc dont du elle elles en encore ensuite entre es est et etait était etaient étaient etais étais ete été etes êtes etre être eu eux faire fais fait faut fois font genre gros guere h heure heures hier hop ici il ils j jai jamais je jour journee journée jours jusqu jusque juste l la là le les leur leurs long lui m ma maintenant mais mal matin me meme même mercredi merci mes mettre midi mieux mis mise mm mois moi moins moment mon mot mots n ne ni non nos notre nous nouveau nouvelle oh ok on ont ou où ouais oui par parce parle parler pas passe passer pendant petit petite peu peut peux plein plus plutot plutôt pour pourquoi pourrait pourrais pouvoir pouvez prend prendre pris propos puis qu quand que quel quelle quelles quels quelque quelques qui quoi rappelle recent récent rien s sa sais sait salut samedi sans se semaine sera ses seul si soir soiree soirée son sont sous souvent stp sur t ta tard tas te tel tellement temps tes tete tiens toi ton tot tôt toujours tous tout toute toutes trop trouve trouver truc trucs tu un une va vais vas venir vers veut veux vient viens voila voilà voir vois vont vos votre vous voudrais vraiment vu y lundi mardi jeudi vendredi dimanche janvier fevrier février mars avril mai juin juillet aout août septembre octobre novembre decembre décembre cherche chercher sortie message messages question reponse réponse souvenir souvenirs outil outils about after again all also am and any are be because been before but by can could day did do does doing dont each for from get go going good got had has have he hello help her here hey him his how i if in into is it its just know last let like ll look lot make many may maybe me more most much my need new next no not now of off oh one only or other our out over please re really right said same say see she should so some something still such sure take tell than thanks that the their them then there these they thing things think this those time to today told tomorrow tonight too two up us use ve very want was way we week well were what when where which while who why will with would yes yesterday yet you your "
+priv const EMPTY_WORDS: str = " a à ai aie ait alors an apres après as assez au aujourd aujourdhui aura aurait aussi autre autres aux avait avant avec avez avoir avons beaucoup ben bien bon bonjour bonne bonsoir bref c ca ça car ce cela celle celui ces cest cet cette ceux chaque chez chose choses ci comme comment compte contre coup cote côté crois d dans de deja déjà demain depuis dernier derniere dernière dernieres dernières derniers des deux dire dis dit dois doit donc dont du elle elles en encore ensuite entre es est et etait était etaient étaient etais étais ete été etes êtes etre être eu eux faire fais fait faut fois font genre gros guere h heure heures hier hop ici il ils j jai jamais je jour journee journée jours jusqu jusque juste l la là le les leur leurs long lui m ma maintenant mais mal matin me meme même mercredi merci mes mettre midi mieux mis mise mm mois moi moins moment mon mot mots n ne ni non nos notre nous nouveau nouvelle oh ok on ont ou où ouais oui par parce parle parler pas passe passer pendant petit petite peu peut peux plein plus plutot plutôt pour pourquoi pourrait pourrais pouvoir pouvez prend prendre pris propos puis qu quand que quel quelle quelles quels quelque quelques qui quoi rappelle recent récent rien s sa sais sait salut samedi sans se semaine sera ses seul si soir soiree soirée son sont sous souvent stp sur t ta tard tas te tel tellement temps tes tete tiens toi ton tot tôt toujours tous tout toute toutes trop trouve trouver truc trucs tu un une va vais vas venir vers veut veux vient viens voila voilà voir vois vont vos votre vous voudrais vraiment vu y lundi mardi jeudi vendredi dimanche janvier fevrier février mars avril mai juin juillet aout août septembre octobre novembre decembre décembre cherche chercher sortie message messages question reponse réponse souvenir souvenirs outil outils about after again all also am and any are be because been before but by can could day did do does doing dont each for from get go going good got had has have he hello help her here hey him his how i if in into is it its just know last let like ll look lot make many may maybe me more most much my need new next no not now of off oh one only or other our out over please re really right said same say see she should so some something still such sure take tell than thanks that the their them then there these they thing things think this those time to today told tomorrow tonight too two up us use ve very want was way we week well were what when where which while who why will with would yes yesterday yet you your "
 
 /// A word without the mark of its plural, long enough to find its other endings too. Empty for a short one.
 priv fn stem_of(word: str) -> str {
@@ -237,14 +240,14 @@ pub struct Filing {
 }
 
 /// Files the memories of `batch` as a model said, knowing those of `near`, filed before. One it left out is ordinary, so that filing always ends. One that changed or went away
-/// meanwhile is left alone. What came from the web never gets a place in every request.
+/// meanwhile is left alone. Without a topic, it goes with the others that have none, so the list still leads to it. What came from the web never gets a place in every request.
 pub fn file_memories(mut db: bsqlite.Database, batch: Vec<Memory>, near: Vec<Memory>, said: Vec<Filing>, owner: i64, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
     db.transaction_immediate { mut d =>
         let filed: Vec<Memory> = []
         for m in batch {
             let f = Filing { id: m.id }
             for x in said { if x.id == m.id { f = x.clone() } }
-            let n = d.exec_params("UPDATE memory SET topic = ?, rank = ? WHERE id = ? AND body = ? AND scope = ? AND rank = $UNFILED", [txt(f.topic), num(if f.shelf is .Always && m.source != "web" && m.trust >= TRUST_FAIR { ALWAYS } else { ORDINARY }), num(m.id), txt(m.body), txt(m.scope)])?
+            let n = d.exec_params("UPDATE memory SET topic = ?, rank = ? WHERE id = ? AND body = ? AND scope = ? AND rank = $UNFILED", [txt(if f.topic.is_empty() { "Divers" } else { f.topic }), num(if f.shelf is .Always && m.source != "web" && m.trust >= TRUST_FAIR { ALWAYS } else { ORDINARY }), num(m.id), txt(m.body), txt(m.scope)])?
             if n > 0 { filed.push(m.clone()) }
         }
         let read: Vec<i64> = []
