@@ -44,8 +44,9 @@ pub fn brain_main() -> u8 needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, st
 }
 
 /// `claude` starts this relay as its only MCP server. The token opens the tools of one turn, and dies with it.
+/// The shell leaves with `socat`: `cat` alone would still hold it, and `claude` would wait for tools that are closed.
 priv fn mcp_config(token: str, socket: str) -> str {
     let env = jobj([("T", js(token)), ("S", js(socket))])
-    let relay = jobj([("command", js("sh")), ("args", jlist([js("-c"), js("(printf '%s\\n' \"$$T\"; cat) | socat -t 5 - \"UNIX-CONNECT:$$S\"")])), ("env", env)])
+    let relay = jobj([("command", js("sh")), ("args", jlist([js("-c"), js("(printf '%s\\n' \"$$T\"; exec cat 2>/dev/null) | { socat -t 5 - \"UNIX-CONNECT:$$S\"; kill $$$$; }")])), ("env", env)])
     jobj([("mcpServers", jobj([("servitor", relay)]))]).encode()
 }

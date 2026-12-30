@@ -191,6 +191,7 @@ priv fn follow(mut db: bsqlite.Database, c: Config, bot: Bot, q: Question, searc
     let last_typing: i64 = if q.channel.is_empty() || q.unsure { 0 } else { typing(c, bot.token, q.channel); began }
     let unsure = q.unsure
     let stopping: i64 = 0
+    let ready = false
     let last_error: str = ""
     let said: str = ""
     // Since when the service refuses the same request, until when no other line may come, and whether the person knows.
@@ -217,6 +218,8 @@ priv fn follow(mut db: bsqlite.Database, c: Config, bot: Bot, q: Question, searc
                     if state == "stop" {
                         stopping = now
                         try { link.send(INTERRUPT)? } catch { _ => return Told { outcome: .Stopped } }
+                        // A stopped turn no longer opens the tools: Claude, still starting, would wait for them and hear nothing.
+                        if !ready { return Told { outcome: .Stopped } }
                         continue
                     }
                     if q.place_id != 0 {
@@ -254,7 +257,7 @@ priv fn follow(mut db: bsqlite.Database, c: Config, bot: Bot, q: Question, searc
                 let v = jparse(s)
                 let kind = jtext(v, "type")
                 if kind == "" && !s.starts_with("{") { last_error = s.clone() }
-                if kind == "system" && jtext(v, "subtype") == "init" && kept.ready_ms == 0 { kept.ready_ms = wall_ms() }
+                if kind == "system" && jtext(v, "subtype") == "init" { ready = true; if kept.ready_ms == 0 { kept.ready_ms = wall_ms() } }
                 if kind == "system" && jtext(v, "subtype") == "init" && q.tools {
                     let odd = stray_tool(v)
                     if !odd.is_empty() { return broken(pick(c.english, "outil inattendu dans Claude : $odd", "unexpected tool in Claude: $odd"), !at_it) }
