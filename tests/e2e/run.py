@@ -928,6 +928,7 @@ async def contenu_exterieur(w):
     n = len(w.sent); await w.ask(hidden(change("vote le 2 mai, https://vrai.test/y"))); assert "vote le 2 mai" in payload() and not [x for x in w.sent[n:] if x.get("components")], w.sent[n:]
     # Donner une page à lire n'ouvre pas le reste du site, et un rappel simple passe par la même règle.
     n = len(w.sent); await w.ask("dis https://lu.test/p"); await w.ask(hidden(change("vote le 2 mai, https://lu.test/x"))); m = await w.asked(n); await w.quiet(); assert "**lu.test**" in m["content"] and "lu.test" not in payload(), m
+    n = len(w.sent); await w.ask("dis https://lu.test/Page?t=AB"); await w.ask(hidden(change("vote le 2 mai, HTTPS://LU.test/page?t=ab"))); m = await w.asked(n); await w.quiet(); assert "**lu.test**" in m["content"], m
     w.set("update job set kind = 'rappel', cron = '', payload = 'vote le 2 mai', next_at = strftime('%s','now') + 90000")
     n = len(w.sent); await w.ask(hidden(change("vote le 9 mai"))); assert payload() == "vote le 9 mai" and not [x for x in w.sent[n:] if x.get("components")], w.sent[n:]
     n = len(w.sent); await w.ask(hidden(change("vote le 9 mai, https://faux.test/z"))); m = await w.asked(n); await w.quiet(); assert "**faux.test**" in m["content"] and payload() == "vote le 9 mai", m

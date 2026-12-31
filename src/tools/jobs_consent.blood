@@ -46,10 +46,10 @@ priv fn slipped_site(mut db: bsqlite.Database, t: Ctx, before: servitor.store.Jo
     let said = servitor.store.payload_of_turn(mut db, t.turn)?
     for m in servitor.store.recent(mut db, t.place.id, 0, 24)? { if m.person_id == t.person.id && !m.discord_id.is_empty() { said.push("\n${m.body}") } }
     let hosts: Vec<str> = []
-    for u in servitor.domain.find_urls(std.text.lower("${before.title}\n${before.payload}\n${before.script}")) { hosts.push(u.host.clone()) }
+    for u in servitor.domain.find_urls("${before.title}\n${before.payload}\n${before.script}") { hosts.push(u.host.clone()) }
     let pages: Vec<str> = []
-    for u in servitor.domain.find_urls(std.text.lower(said)) { pages.push(u.key.clone()) }
-    for u in servitor.domain.find_urls(std.text.lower("${j.title}\n${j.payload}\n${j.script}")) { if !hosts.contains(u.host) && !pages.contains(u.key) { return u.host.clone() } }
+    for u in servitor.domain.find_urls(said) { pages.push(u.key.clone()) }
+    for u in servitor.domain.find_urls("${j.title}\n${j.payload}\n${j.script}") { if !hosts.contains(u.host) && !pages.contains(u.key) { return u.host.clone() } }
     ""
 }
 

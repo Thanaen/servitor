@@ -75,3 +75,8 @@ test "a link keeps the number it has in the text" {
     assert links_between(p, label, label + 4, 9).starts_with("[2] ") && links_between(p, half, label - 3, 9).starts_with("[2] ")
     assert links_between(p, 0, p.text.len(), 2).contains("[2] https://site.fr/b\nLes suivants")
 }
+
+test "an address keeps its case, whatever the case of its scheme" {
+    let u = find_urls("voir HTTPS://Exemple.FR/Page?T=AB")
+    assert u.len() == 1 && u[0].key == "exemple.fr/Page?T=AB" && u[0].https
+}
