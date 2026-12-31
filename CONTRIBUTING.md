@@ -6,7 +6,7 @@ or in French.
 ## Issues are open, pull requests are not
 
 - Bugs and ideas are welcome: use the
-  [issue forms](https://github.com/Thanaen/servitor/issues/new/choose).
+  [issue forms](https://source.tanstack.com/@Thanaen/servitor/issues/new).
 - Security problems go through [SECURITY.md](SECURITY.md), never a public issue.
 - Only collaborators can open pull requests. If you have a fix in mind, describe it
   in an issue. The code is under the [MIT license](LICENSE), so you can also change
@@ -14,9 +14,10 @@ or in French.
 
 ## For collaborators
 
-- `main` only changes through a pull request, with the CI green and one approval on
-  the last commit. Every conversation must be resolved.
-- Squash-merge: GitHub then signs the commit, and `main` only takes signed commits.
+- `main` only changes through a pull request, up to date and with the CI green.
+  Every conversation must be resolved. Squash-merge: the history stays linear.
+- Work happens on [TanStack Source](https://source.tanstack.com/@Thanaen/servitor).
+  GitHub is a read-only copy: nothing comes back from it.
 - Commit messages and the comments in `src/` are in English. What people read in
   Discord is in both languages: write each text with `pick(english, fr, en)`. What
   only the model reads, and what a terminal shows, is in French.

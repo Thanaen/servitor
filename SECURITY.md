@@ -9,17 +9,17 @@ line, nothing is updated, by night or by hand.
 
 ## Report a vulnerability
 
-Do not open a public issue. Report it privately through GitHub:
-[open a security advisory](https://github.com/Thanaen/servitor/security/advisories/new)
-(the **Report a vulnerability** button under the **Security** tab).
+Do not open a public issue. Report it privately on TanStack Source:
+[open an issue](https://source.tanstack.com/@Thanaen/servitor/issues/new) and turn on **Private issue**.
+Only you and the maintainer can read it.
 
 Include what an attacker can do, the steps to reproduce it, and the version
 (`sudo servitor-doctor` shows it). You can write in English or in French. Do not
 include a working token.
 
 servitor is maintained by one person in their free time, so an answer can take a
-few days. Once a fix ships, the advisory is published and credits you unless you
-ask otherwise.
+few days. Once a fix ships, the release notes credit you unless you ask
+otherwise.
 
 ## Scope
 

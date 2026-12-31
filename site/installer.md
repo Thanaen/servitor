@@ -33,7 +33,7 @@ Sur le serveur, dans un dossier vide :
 sudo apt-get update && sudo apt-get install -y curl minisign zstd
 (
 set -e
-url=https://github.com/Thanaen/servitor/releases/latest/download
+url=https://source.tanstack.com/@Thanaen/servitor/releases/latest/download
 curl -fLO "$url/derniere" -fLO "$url/derniere.minisig"
 minisign -Vm derniere -P RWRxvT5UaZFd+nck3+03qhom2H98+z8LTxIVo5x8C9uOVVZur8pc2YJt
 read -r version empreinte _ < derniere

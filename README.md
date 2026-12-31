@@ -9,7 +9,7 @@ Il lui faut une machine Ubuntu 24.04, 25.10 ou Debian 13, de préférence à lui
 Avec un agent comme Claude Code, colle : « Installe servitor sur mon serveur en suivant https://servitor.thanaen.dev/installer.md ». Ou à la main :
 
 1. Crée une application sur le [portail Discord](https://discord.com/developers/applications). Dans « Installation », mets « Install Link » sur « None ». Dans « Bot », active « Message Content Intent » et désactive « Public Bot », pour que toi seul puisses l'inviter. Invite-le avec ce lien, où `ID` est l'identifiant de l'application : `https://discord.com/oauth2/authorize?client_id=ID&scope=bot+applications.commands&permissions=309237763136`.
-2. Sur la machine, décompresse l'archive de la [dernière version](https://github.com/Thanaen/servitor/releases/latest), puis lance :
+2. Sur la machine, décompresse l'archive de la [dernière version](https://source.tanstack.com/@Thanaen/servitor/releases), puis lance :
 
    ```sh
    sudo deploy/install.sh
@@ -60,7 +60,7 @@ Chacun voit les commandes dans la langue de son Discord, en français ou en angl
 | Reprendre un profil Hermes | `sudo servitor-import --help` |
 | Lire le journal | `journalctl -u servitor-gateway` |
 
-**Mises à jour.** Écris `REPO=Thanaen/servitor` dans `/etc/servitor/update.conf`. Pour une copie dans un dépôt privé, mets un jeton GitHub en lecture seule dans `/etc/servitor/update_token` (droits 600). Chaque nuit, la machine vérifie la signature, attend que le bot soit libre, sauvegarde, bascule, puis teste Discord, Claude et les conteneurs. Une version qui échoue est annulée et n'est plus retentée. Il ne dit rien quand tout s'est bien passé. Il te prévient d'un retour en arrière, ou après deux nuits sans pouvoir se mettre à jour.
+**Mises à jour.** Écris `REPO=Thanaen/servitor` dans `/etc/servitor/update.conf`. Pour une copie dans un dépôt privé, sur TanStack Source, mets un jeton en lecture seule dans `/etc/servitor/update_token` (droits 600). Chaque nuit, la machine vérifie la signature, attend que le bot soit libre, sauvegarde, bascule, puis teste Discord, Claude et les conteneurs. Une version qui échoue est annulée et n'est plus retentée. Il ne dit rien quand tout s'est bien passé. Il te prévient d'un retour en arrière, ou après deux nuits sans pouvoir se mettre à jour.
 
 **Accords.** Par défaut (`approvals = auto` dans `/etc/servitor/servitor.conf`), un modèle relit chaque action sensible et ne retient que celles qui sont dangereuses : le bot tient seul ses souvenirs, ses données et ses routines, et peut les corriger de sa propre initiative. Une action retenue passe par les boutons, avec la raison ; une page web, ou un texte à garder après une lecture, est simplement refusé. Un modèle peut se tromper : écris `demander` si une erreur coûterait cher. Une installation faite avant ce choix garde son réglage.
 
@@ -107,11 +107,11 @@ sudo tests/majs.sh                        # mises à jour, retour arrière, rest
 sudo tests/sauvegarde.sh                  # la sauvegarde face à un bot qui écrit, un disque plein, une coupure ; sans rien installer
 ```
 
-Chaque nuit, si `main` a changé et que sa CI est verte, GitHub publie une version, que les machines installent vers 5 h. Son numéro est `majeur.mineur` de `package.blood`, puis le nombre de commits : seul un changement de `majeur.mineur` se fait à la main, par une PR. Pour publier tout de suite : `gh workflow run release.yml`.
+Chaque nuit, si `main` a changé et que sa CI est verte, TanStack Source publie une version, que les machines installent vers 5 h. Son numéro est `majeur.mineur` de `package.blood`, puis le nombre de commits : seul un changement de `majeur.mineur` se fait à la main, par une PR. Pour publier tout de suite : `src workflow run release.ts`. GitHub n'est qu'une copie en lecture seule, tenue par `.source/workflows/miroir.ts`.
 
-La clé qui signe les versions est dans l'environnement GitHub `release`, que seuls les workflows de `main` lisent. C'est un choix assumé : qui fait entrer du code dans `main` peut installer ce qu'il veut sur les machines, et lire cette clé. Ce qui protège les machines, ce sont donc les règles de `main` : une PR, une CI verte et une approbation. La signature protège du reste : une version ou un fichier remplacés sans passer par `main`. Si la clé fuit, retire le secret `MINISIGN_KEY`, puis mets une nouvelle clé publique dans `deploy/update.pub` et, à la main, dans `/etc/servitor/update.pub` sur chaque machine.
+La clé qui signe les versions est chez Vercel, dans un petit service, `signature/`. Il ne signe que pour la publication de `main`, et ne donne jamais la clé. Il se déploie à la main : `cd signature && vercel deploy --prod`. C'est un choix assumé : qui fait entrer du code dans `main` peut installer ce qu'il veut sur les machines. Ce qui protège les machines, ce sont donc les règles de `main` : une PR et une CI verte. La signature protège du reste : une version ou un fichier remplacés sans passer par `main`. Si la clé fuit, change `MINISIGN_KEY` dans le projet Vercel `servitor-signature` et redéploie-le, puis mets une nouvelle clé publique dans `deploy/update.pub` et, à la main, dans `/etc/servitor/update.pub` sur chaque machine.
 
-Un problème ou une idée ? [Ouvre une issue](https://github.com/Thanaen/servitor/issues/new/choose). Les PR sont réservées aux collaborateurs : voir [CONTRIBUTING.md](CONTRIBUTING.md). Une faille se signale en privé : voir [SECURITY.md](SECURITY.md).
+Un problème ou une idée ? [Ouvre une issue](https://source.tanstack.com/@Thanaen/servitor/issues/new). Les PR sont réservées aux collaborateurs : voir [CONTRIBUTING.md](CONTRIBUTING.md). Une faille se signale en privé : voir [SECURITY.md](SECURITY.md).
 
 ## Licence
 

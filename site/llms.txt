@@ -1,6 +1,6 @@
 # Servitor
 
-> Un bot Discord pour un petit groupe de confiance, écrit en Blood. Il discute, se souvient, lance des automatisations, lit le web, travaille dans son propre conteneur et se met à jour seul. Son cerveau est le CLI Claude, avec un abonnement. Le code est sur https://github.com/Thanaen/servitor.
+> Un bot Discord pour un petit groupe de confiance, écrit en Blood. Il discute, se souvient, lance des automatisations, lit le web, travaille dans son propre conteneur et se met à jour seul. Son cerveau est le CLI Claude, avec un abonnement. Le code est sur https://source.tanstack.com/@Thanaen/servitor.
 
 ## Installer
 

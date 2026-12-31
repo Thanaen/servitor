@@ -1,6 +1,6 @@
 #!/bin/bash
 # Mise à jour de servitor. Aucune entrée du modèle n'arrive ici.
-# /etc/servitor/update.conf : URL=<dossier qui contient « derniere » et les archives>, ou REPO=owner/repo (GitHub).
+# /etc/servitor/update.conf : URL=<dossier qui contient « derniere » et les archives>, ou REPO=owner/repo (TanStack Source).
 . /opt/servitor/current/deploy/lib.sh
 cd /
 URL=; REPO=; [ ! -f $ETC/update.conf ] || . $ETC/update.conf
@@ -14,11 +14,11 @@ later() { # later <reason in French> <in English>. Two nights in a row are no lo
   die "$1"
 }
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
-get() { # get <file>
-  if [ -n "$URL" ]; then curl -fsSL --max-time 300 -o "$t/$1" "$URL/$1"; return; fi
-  local auth=(); [ ! -s $ETC/update_token ] || auth=(-H "Authorization: Bearer $(cat $ETC/update_token)")
-  [ -f "$t/rel.json" ] || curl -fsSL "${auth[@]}" -o "$t/rel.json" "https://api.github.com/repos/$REPO/releases/latest"
-  curl -fsSL --max-time 300 "${auth[@]}" -H 'Accept: application/octet-stream' -o "$t/$1" "$(jq -re --arg n "$1" '.assets[]|select(.name==$n).url' "$t/rel.json")"
+get() { # get <file> [folder of the release]
+  local auth=() from=${URL:-https://source.tanstack.com/@$REPO/releases/${2:-latest/download}}
+  # Only a Source token goes to Source: an old machine may still hold a GitHub one.
+  [ -n "$URL" ] || ! grep -qs '^tsp_' $ETC/update_token || auth=(-H "Authorization: Bearer $(cat $ETC/update_token)")
+  curl -fsSL --max-time 300 "${auth[@]}" -o "$t/$1" "$from/$1"
 }
 signed() { minisign -Vqm "$t/$1" -p $ETC/update.pub >/dev/null || die "Signature refusée : $1"; }
 get derniere; get derniere.minisig; signed derniere
@@ -30,7 +30,7 @@ now=$(basename "$(readlink -f $OPT/current)")
 ! grep -qx "$v" $OPT/refusees 2>/dev/null || { say "$v a déjà échoué ici : ignorée."; exit 0; }
 # A fault that is already there must not be blamed on the new version.
 doctor court >/dev/null 2>&1 || later "quelque chose ne va pas avant la mise à jour." "something was already wrong before the update."
-f=servitor-$v-$(uname -m).tar.zst; get "$f"; echo "$sum  $t/$f" | sha256sum -c --quiet || die "Archive abîmée."
+f=servitor-$v-$(uname -m).tar.zst; get "$f" "download/v$v"; echo "$sum  $t/$f" | sha256sum -c --quiet || die "Archive abîmée."
 rm -rf "$OPT/versions/$v"; install -d "$OPT/versions/$v"; tar --zstd -xf "$t/$f" -C "$OPT/versions/$v" --no-same-owner -m; chmod 755 "$OPT/versions/$v"; touch "$OPT/versions/$v"
 get_claude "$claude"
 idle || later "du travail est en cours depuis 30 minutes." "I was still busy after 30 minutes."

@@ -6,7 +6,7 @@ body:
     attributes:
       value: |
         Thanks for taking the time to report a problem. You can write in English or in French.
-        For a security issue, do not open a public issue: follow [SECURITY.md](https://github.com/Thanaen/servitor/blob/main/SECURITY.md).
+        For a security issue, do not open a public issue: follow [SECURITY.md](https://source.tanstack.com/@Thanaen/servitor/blob/main/SECURITY.md).
 
         This page is public. Never paste a token, and remove names and private messages from what you share.
   - type: textarea
