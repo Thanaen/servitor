@@ -38,15 +38,31 @@ priv fn consent(mut db: bsqlite.Database, c: Config, t: Ctx, j: servitor.store.J
     Need { asked: away || commands || shared, by_owner, may_judge: !stranger && (!by_owner || is_owner(c, t.person)) }
 }
 
+/// The first site a changed job would add that neither the job nor the person ever named, after outside words were read.
+/// An address the person wrote counts for that page only: they may have given it just to be read.
+/// A page can hide its own link behind a true correction, and a model does not always see it: only a person accepts that.
+priv fn slipped_site(mut db: bsqlite.Database, t: Ctx, before: servitor.store.Job, j: servitor.store.Job) -> str needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    if j.id == 0 || !read_lately(mut db, t)? { return "" }
+    let said = servitor.store.payload_of_turn(mut db, t.turn)?
+    for m in servitor.store.recent(mut db, t.place.id, 0, 24)? { if m.person_id == t.person.id && !m.discord_id.is_empty() { said.push("\n${m.body}") } }
+    let hosts: Vec<str> = []
+    for u in servitor.domain.find_urls("${before.title}\n${before.payload}\n${before.script}") { hosts.push(u.host.clone()) }
+    let pages: Vec<str> = []
+    for u in servitor.domain.find_urls(said) { pages.push(u.key.clone()) }
+    for u in servitor.domain.find_urls("${j.title}\n${j.payload}\n${j.script}") { if !hosts.contains(u.host) && !pages.contains(u.key) { return u.host.clone() } }
+    ""
+}
+
 /// Asks for a job, described entirely. `before` is what it replaces.
-priv fn ask_job(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str, before: servitor.store.Job, j: servitor.store.Job, need: Need, tz: time.TimeZone) -> Out needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+priv fn ask_job(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str, before: servitor.store.Job, j: servitor.store.Job, need: Need, tz: time.TimeZone, site: str = "") -> Out needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
     let kind = if j.kind == "rappel" { pick(c.english, "Rappel :", "Reminder:") } else if j.kind == "agent" { pick(c.english, "Consigne que j'exécuterai :", "Instruction I will carry out:") } else { pick(c.english, "Commande dans mon conteneur, dont je publierai la sortie :", "Command in my container, whose output I will post:") }
     let whither = if j.place_id == t.place.id { "" } else { ", ${place_label(mut db, j.place_id, c.english)?}" }
     let date = servitor.agenda.say_date(tz, j.next_at, c.english)
     let when = if j.cron.is_empty() { date } else { pick(c.english, "au rythme `${j.cron}`, à partir de $date", "on the schedule `${j.cron}`, starting $date") }
     let check = if j.script.is_empty() { "" } else { "\n${pick(c.english, "Commande de contrôle, lancée d'abord :", "Check command, run first:")}\n${exact(j.script)}" }
     let read = if j.kind != "rappel" && read_lately(mut db, t)? { pick(c.english, "\nÉcrit après avoir lu un contenu extérieur.", "\nWritten after reading outside content.") } else { "" }
-    ask_first(name, jobj([("id", jn(j.id)), ("_tache", job_json(j)), ("_avant", job_json(before))]), need.by_owner, "${if j.id == 0 { pick(c.english, "Créer", "Create") } else { pick(c.english, "Changer la tâche ${j.id} :", "Change task ${j.id}:") }} ${pick(c.english, "« ${j.title} »", "“${j.title}”")}$whither, $when${if j.urgent { pick(c.english, ", même quand le quota est presque épuisé", ", even when the quota is almost used up") } else { "" }}.$read\n$kind\n${exact(j.payload)}$check", need.may_judge)
+    let added = if site.is_empty() { "" } else { pick(c.english, "\nNouveau site, que tu n'as pas donné : **$site**.", "\nNew site, which you did not give: **$site**.") }
+    ask_first(name, jobj([("id", jn(j.id)), ("_tache", job_json(j)), ("_avant", job_json(before))]), need.by_owner, "${if j.id == 0 { pick(c.english, "Créer", "Create") } else { pick(c.english, "Changer la tâche ${j.id} :", "Change task ${j.id}:") }} ${pick(c.english, "« ${j.title} »", "“${j.title}”")}$whither, $when${if j.urgent { pick(c.english, ", même quand le quota est presque épuisé", ", even when the quota is almost used up") } else { "" }}.$read$added\n$kind\n${exact(j.payload)}$check", need.may_judge && site.is_empty())
 }
 
 /// The automation somebody accepted, or why it can no longer run.

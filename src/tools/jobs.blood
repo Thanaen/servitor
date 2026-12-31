@@ -76,7 +76,8 @@ priv fn change_job(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: 
             let rewritten = jhas(args, "titre") || jhas(args, "contenu") || jhas(args, "rythme")
             let revived = j.state == "active" && found.state != "active"
             let need = consent(mut db, c, t, j)?
-            if (need.asked && (rewritten || revived)) || (j.kind == "agent" && jhas(args, "contenu") && read_lately(mut db, t)?) { return ask_job(mut db, c, bot, t, name, found, j, need, tz)? }
+            let site = slipped_site(mut db, t, found, j)?
+            if !site.is_empty() || (need.asked && (rewritten || revived)) || (j.kind == "agent" && jhas(args, "contenu") && read_lately(mut db, t)?) { return ask_job(mut db, c, bot, t, name, found, j, need, tz, site)? }
             servitor.store.save_job(mut db, j)?
             yes("Modifiée. ${if j.state == "active" { "Prochaine fois : ${servitor.agenda.say_date(tz, j.next_at)}." } else { "Elle est suspendue." }}")
         }

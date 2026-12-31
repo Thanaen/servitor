@@ -64,10 +64,12 @@ priv fn ends_url(b: u8) -> bool {
 pub fn find_urls(text: str) -> Vec<WebUrl> {
     let out: Vec<WebUrl> = []
     let from: u64 = 0
+    // The scheme is read in any case, the address itself is kept as written.
+    let low = std.text.ascii_lower_str(text)
     loop {
-        let at = text.find_from("http", from) catch { NotFound { .. } => { return out } }
+        let at = low.find_from("http", from) catch { NotFound { .. } => { return out } }
         from = at + 4
-        if !(std.text.matches_at(text, at, "http://") || std.text.matches_at(text, at, "https://")) { continue }
+        if !(std.text.matches_at(low, at, "http://") || std.text.matches_at(low, at, "https://")) { continue }
         let end = std.text.skip_bytes(text, at, { b => !ends_url(b) })
         let opens: u64 = 0
         let closes: u64 = 0
