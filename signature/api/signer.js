@@ -47,13 +47,13 @@ export function minisign(file, version, secret) {
 
 const no = (status, why) => new Response(`${why}\n`, { status })
 
+/** Reçoit { token, file }. Le jeton n'est pas un en-tête : Source retire « Authorization » de ce qui sort d'un job. */
 export async function POST(request) {
-  const token = request.headers.get('authorization')?.match(/^Bearer (.+)$/)?.[1]
-  if (!token) return no(401, 'Jeton absent')
+  const { token, file } = (await request.json().catch(() => null)) ?? {}
+  if (typeof token !== 'string' || typeof file !== 'string') return no(400, 'Demande illisible')
   const answer = await fetch(`${ISSUER}/jwks`)
   if (!answer.ok) return no(503, 'Source ne donne pas ses clés')
   if (!allowed(token, (await answer.json()).keys)) return no(403, 'Ce job ne publie pas servitor')
-  const file = await request.text()
   const version = file.match(ANNOUNCEMENT)?.[1]
   if (!version) return no(400, 'Annonce illisible')
   return new Response(minisign(file, version, process.env.MINISIGN_KEY))

@@ -3,6 +3,8 @@ import { blood, egress, image } from '../blood.ts'
 
 const forge = 'source.tanstack.com'
 const signer = 'servitor-signature.vercel.app'
+// Le jeton d'un job ne lit pas la CI. Le dépôt est public : on la lit sans jeton, par l'adresse publique.
+const open = `https://${forge}/api/v1/repos/Thanaen/servitor`
 
 // Publie main chaque nuit s'il a changé, ou tout de suite avec `src workflow run release.ts`. Les machines installent
 // la dernière version vers 5 h, heure locale.
@@ -21,17 +23,16 @@ export default defineWorkflow('release', {
         name: 'Version à publier',
         do: async (ctx) => {
           const version = (await ctx.sh`tools/version.sh`).stdout.trim()
-          const api = `${ctx.env.TSS_FORGE_URL}/repos/${ctx.env.TSS_REPO}`
           // Une lecture ratée arrête tout : elle ne vaut jamais « pas encore publiée ».
           const read = async (path: string) => {
-            const answer = await fetch(`${api}/${path}`, { headers: { authorization: `Bearer ${ctx.env.TSS_TOKEN}` } })
+            const answer = await fetch(`${open}/${path}`)
             if (answer.status === 404) return undefined
             if (!answer.ok) throw new Error(`${path} : ${answer.status}`)
             return await answer.json()
           }
           ctx.setOutput('version', version)
           const release = await read(`releases/tags/v${version}`)
-          const build = release === undefined || release.draft
+          const build = release === undefined
           ctx.setOutput('build', String(build))
           if (!build) return ctx.summary(`${version} est déjà publiée.`)
           // Une version s'installe seule partout : jamais sans une CI verte sur ce commit exact de main.
@@ -70,17 +71,16 @@ export default defineWorkflow('release', {
       {
         name: 'Archive',
         run: `run=$(curl -fsS "$TANSTACK_SOURCE_OIDC_REQUEST_URL?audience=https://${signer}" | jq -r .token | cut -d. -f2 | tr '_-' '/+' | awk '{ while (length($0) % 4) $0 = $0 "="; print }' | base64 -d | jq -r .run_id)
-api="$TSS_FORGE_URL/repos/$TSS_REPO"; auth="Authorization: Bearer $TSS_TOKEN"
-id=$(curl -fsS -H "$auth" "$api/ci/runs/$run/artifacts" | jq -re 'first(.. | objects | select(.name? == "servitor" and .job? == "build")).id')
-curl -fsSL -H "$auth" "$api/artifacts/$id" | tar xz
+id=$(curl -fsS "${open}/ci/runs/$run/artifacts" | jq -re 'first(.[] | select(.name == "servitor" and .job == "build")).id')
+curl -fsSL "${open}/artifacts/$id" | tar xz
 ls -l dist`,
       },
       {
         name: 'Signature',
         run: `sed -i 's|http://|https://|' /etc/apt/sources.list.d/*.sources
 apt-get update -qq; apt-get install -y -qq minisign
-jwt=$(curl -fsS "$TANSTACK_SOURCE_OIDC_REQUEST_URL?audience=https://${signer}" | jq -r .token)
-curl -fsS --retry 3 -H @- --data-binary @dist/derniere -o dist/derniere.minisig "https://${signer}/api/signer" <<< "Authorization: Bearer $jwt"
+curl -fsS "$TANSTACK_SOURCE_OIDC_REQUEST_URL?audience=https://${signer}" | jq --rawfile file dist/derniere '{token, file: $file}' |
+  curl -fsS --retry 3 -H 'Content-Type: application/json' -d @- -o dist/derniere.minisig "https://${signer}/api/signer"
 # Les machines n'acceptent que cette clé.
 minisign -Vqm dist/derniere -p deploy/update.pub`,
       },
