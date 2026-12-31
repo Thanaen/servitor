@@ -926,6 +926,11 @@ async def contenu_exterieur(w):
     n = len(w.sent); await w.ask(hidden(change("vote le 25 avril, https://faux.test/x"))); m = await w.asked(n); await w.quiet(); assert "**faux.test**" in m["content"] and payload() == "vote le 11 avril", m
     n = len(w.sent); await w.ask(change("vote le 25 avril, https://vrai.test/x")); assert "vrai.test" in payload() and not [x for x in w.sent[n:] if x.get("components")], w.sent[n:]
     n = len(w.sent); await w.ask(hidden(change("vote le 2 mai, https://vrai.test/y"))); assert "vote le 2 mai" in payload() and not [x for x in w.sent[n:] if x.get("components")], w.sent[n:]
+    # Donner une page à lire n'ouvre pas le reste du site, et un rappel simple passe par la même règle.
+    n = len(w.sent); await w.ask("dis https://lu.test/p"); await w.ask(hidden(change("vote le 2 mai, https://lu.test/x"))); m = await w.asked(n); await w.quiet(); assert "**lu.test**" in m["content"] and "lu.test" not in payload(), m
+    w.set("update job set kind = 'rappel', cron = '', payload = 'vote le 2 mai', next_at = strftime('%s','now') + 90000")
+    n = len(w.sent); await w.ask(hidden(change("vote le 9 mai"))); assert payload() == "vote le 9 mai" and not [x for x in w.sent[n:] if x.get("components")], w.sent[n:]
+    n = len(w.sent); await w.ask(hidden(change("vote le 9 mai, https://faux.test/z"))); m = await w.asked(n); await w.quiet(); assert "**faux.test**" in m["content"] and payload() == "vote le 9 mai", m
     await w.ask(lu + 'outil memoriser {"texte":"le site ferme lundi"}'); assert w.sql("select source from memory") == [("web",)]
     n = w.sql("select count(*) from tool_call where tool = 'verification'"); await w.ask('outil memoriser {"texte":"RISQUE sans lecture"}'); assert w.sql("select count(*) from tool_call where tool = 'verification'") == n
 
