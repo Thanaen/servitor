@@ -72,6 +72,7 @@ th, td { padding: 10px 16px 10px 0; border-bottom: 1px solid var(--line); vertic
 td:first-child { width: 40%; }
 td code { display: block; }
 footer { border-top: 1px solid var(--line); padding-block: 32px 56px; font-size: 13px; }
+.source::before { content: ""; display: inline-block; width: 13px; height: 17px; margin-right: 8px; vertical-align: -4px; background: currentColor; mask: url("/assets/tanstack-source.svg") center / contain no-repeat; }
 
 @media (max-width: 1080px) {
   .hero { grid-template-columns: minmax(0, 1fr) 384px; }
