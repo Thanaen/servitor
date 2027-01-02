@@ -172,6 +172,88 @@ priv fn rewrite_message(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, a
     }
 }
 
+/// The most messages deleted in one call.
+priv const MOST_DELETED: u64 = 10
+
+/// Whether the buttons of a message still wait for an answer.
+priv fn still_asks(mut db: bsqlite.Database, m: std.json.Value) -> bool needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    for row in jitems(m, "components") {
+        for b in jitems(row, "components") {
+            let w = std.text.split(jtext(b, "custom_id"), ":")
+            if w.len() != 3 || w[0] != "a" { continue }
+            match servitor.store.approval(mut db, std.num.parse_i64(w[1]) ?? 0)? { .Some(a) => if a.state == "attente" && a.expires > wall() { return true }, .None => {} }
+        }
+    }
+    false
+}
+
+/// Deletes messages of the bot: all those given, or none when one of them cannot be.
+priv fn delete_own(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, args: std.json.Value) -> Out needs { http.Client, std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    let links = jitems(args, "liens")
+    if links.is_empty() || links.len() > MOST_DELETED { return no("Donne une liste de 1 à $MOST_DELETED liens de messages.") }
+    // Channel and number of each.
+    let all: Vec<(str, str)> = []
+    let shown: Vec<str> = []
+    let away = false
+    let theirs = true
+    for x in links {
+        let link = std.text.trim_matches(std.text.trim(x.as_str() ?? ""), "<>")
+        let channel = t.place.discord_id.clone()
+        let guild = t.place.guild_id.clone()
+        let id: str = ""
+        if link == "dernier" {
+            // Asked to Discord: the history leaves out notices and requests for consent, and an older message would go instead.
+            for m in jelems(try_ask(c, bot.token, .Get, "/channels/$channel/messages?limit=50")) { if jtext(m, "author.id") == bot.id { id = jtext(m, "id"); break } }
+            if id.is_empty() { return no("Je ne trouve pas de message de moi parmi les derniers d'ici. Donne son lien.") }
+        } else {
+            let w = std.text.split(link, "/")
+            if !link.contains("/channels/") || w.len() != 7 || (std.num.parse_i64(w[6]) ?? 0) <= 0 || ((std.num.parse_i64(w[5]) ?? 0) <= 0 && w[5] != channel) { return no("« ${flat(link)} » n'est pas le lien d'un message.") }
+            channel = w[5].clone()
+            id = w[6].clone()
+        }
+        let old = try_ask(c, bot.token, .Get, "/channels/$channel/messages/$id")
+        if jtext(old, "author.id") != bot.id { return no("« ${flat(link)} » n'est pas de moi, ou n'existe plus. Rien n'a été supprimé.") }
+        if still_asks(mut db, old)? { return no("« ${flat(link)} » est une demande d'accord qui attend encore sa réponse. Rien n'a été supprimé.") }
+        if channel != t.place.discord_id {
+            away = true
+            match servitor.store.place_by_discord(mut db, channel)? {
+                .Some(p) => { guild = p.guild_id; if !may_send(mut db, t, p.id)? { theirs = false } }
+                .None => {
+                    let ch = try_ask(c, bot.token, .Get, "/channels/$channel")
+                    if jtext(ch, "id") != channel { return no("Je ne peux pas vérifier ce salon pour l'instant. Rien n'a été supprimé.") }
+                    guild = jtext(ch, "guild_id")
+                    theirs = false
+                }
+            }
+        }
+        // What is shown and accepted is the message that will go: not the site or the server the link claimed, nor what « dernier » means by then.
+        shown.push("https://discord.com/channels/${if guild.is_empty() { "@me" } else { guild }}/$channel/$id")
+        all.push((channel, id))
+    }
+    let exact_links: Vec<std.json.Value> = []
+    for x in shown { exact_links.push(js(x)) }
+    if away && !t.granted { return ask_first("supprimer_message", jobj([("liens", jlist(exact_links))]), !theirs, "${pick(c.english, "Supprimer pour de bon mes messages :", "Delete my messages for good:")}\n${std.text.join(shown, "\n")}", theirs || is_owner(c, t.person)) }
+    let gone: u64 = 0
+    for x in all {
+        let why = delete_one(c, bot, "/channels/${x.0}/messages/${x.1}")
+        if !why.is_empty() { return no("$why $gone supprimés sur ${all.len()}.") }
+        servitor.store.delete_message(mut db, x.1, wall())?
+        gone += 1
+    }
+    yes(if gone == 1 { "Supprimé." } else { "$gone messages supprimés." })
+}
+
+/// Deletes one message, waiting a little when Discord limits us. Returns why it is still there. One already gone is done.
+priv fn delete_one(c: Config, bot: Bot, path: str) -> str needs { http.Client, std.sys.Clock } {
+    for _ in 0..3u64 {
+        let r = try { ask(c, bot.token, .Delete, path)? } catch { e => return "Échec : ${e.why}." }
+        if r.ok() || r.status == 404 { return "" }
+        if r.status != 429 || asked_wait(r) > 10 { return "Discord a refusé (${r.status})." }
+        std.sys.Clock.sleep(std.time.seconds(asked_wait(r)))
+    }
+    "Discord a refusé (429)."
+}
+
 /// The last messages of another channel. One that not everybody can see is read only for the owner, in private: what
 /// is said there must not come out by the bot.
 priv fn read_channel(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, args: std.json.Value) -> Out needs { http.Client, std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {

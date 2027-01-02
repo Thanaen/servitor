@@ -154,13 +154,17 @@ priv fn fetch_url(c: Config, first: servitor.domain.WebUrl, max: u64, patience: 
 
 priv const PAGE_CHARS: u64 = 20_000
 
+/// What to do with a page that did not open: some sites answer only to a real browser. On its own line, which reports leave out.
+priv const UNREAD: str = "Ouvre cette adresse avec navigateur avant de chercher ailleurs. S'il échoue aussi, dis dans ta réponse que tu n'as pas pu lire cette page, même si une autre source répond."
+
 priv fn read_page(mut db: bsqlite.Database, c: Config, t: Ctx, u: servitor.domain.WebUrl, from: i64) -> Out needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
     let got = try fetch_url(c, u, 6_000_000, if from > 0 { FETCH_SECS } else { PAGE_QUIET })
     match got {
-        .Err(e) => no("Échec : ${e.why}"),
+        .Err(e) => no("Échec : ${e.why}\n$UNREAD"),
         .Ok(pair) => {
             let (r, at) = move pair
-            if !r.ok() { return no("Le site répond ${r.status}.") }
+            // A page that does not exist has nothing more to show in a browser.
+            if !r.ok() { return no("Le site répond ${r.status}.${if r.status == 404 || r.status == 410 { "" } else { "\n$UNREAD" }}") }
             let kind = std.text.lower(r.kind)
             let cut = r.cut
             let page = if kind.contains("html") || kind.is_empty() { servitor.domain.read_html(Reply.into_text(move r), at) } else if kind.starts_with("text/") || kind.contains("json") || kind.contains("xml") { servitor.domain.Page { text: Reply.into_text(move r) } } else {
@@ -359,6 +363,7 @@ priv fn attempt(mut db: bsqlite.Database, c: Config, bot: Bot, t: Ctx, name: str
     if name == "voir_forum" { return see_forum(mut db, c, bot, t, args)? }
     if name == "publier_forum" { return publish_post(mut db, c, bot, t, args)? }
     if name == "modifier_message" { return rewrite_message(mut db, c, bot, t, args)? }
+    if name == "supprimer_message" { return delete_own(mut db, c, bot, t, args)? }
     if name == "ouvrir_fil" {
         let last = servitor.store.last_message_of(mut db, t.place.id, 0)?
         if !(t.place.kind is .Channel) || last.is_empty() { return no("Un fil s'ouvre seulement dans un salon.") }

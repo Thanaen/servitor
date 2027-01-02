@@ -208,6 +208,19 @@ pub fn outgoing_state(mut db: bsqlite.Database, nonce: str) -> str from {} needs
     text_at(db.query_params("SELECT state FROM outbox WHERE nonce = ?", [txt(nonce)])?, 0, 0)
 }
 
+/// The messages in channels that show a request expired for less than three days, because a message is tried for two: number here, channel and number on Discord.
+/// One that left while its request expired is found too.
+pub fn requests_to_fold(mut db: bsqlite.Database, now: i64) -> Vec<(i64, str, str)> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let r = db.query_params("SELECT o.id, p.discord_id, o.discord_id FROM approval a JOIN outbox o ON o.approval_id = a.id JOIN place p ON p.id = o.place_id WHERE a.state = 'expire' AND a.expires > ? AND o.state = 'envoye' AND o.discord_id <> '' AND p.guild_id <> ''", [num(now - 3 * 86400)])?
+    let out: Vec<(i64, str, str)> = []
+    for i in 0..r.len() { out.push((int_at(r, i, 0), text_at(r, i, 1), text_at(r, i, 2))) }
+    out
+}
+
+pub fn folded(mut db: bsqlite.Database, id: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("UPDATE outbox SET state = 'replie' WHERE id = ?", [num(id)])?
+}
+
 /// Gives a run one more chance later. False when it had it already.
 pub fn retry_run(mut db: bsqlite.Database, run_id: i64, not_before: i64) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
     db.exec_params("UPDATE job_run SET state = 'attente', not_before = ?, tries = tries + 1 WHERE id = ? AND state = 'en_cours' AND tries = 0", [num(not_before), num(run_id)])? > 0

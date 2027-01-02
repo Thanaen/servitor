@@ -148,7 +148,9 @@ priv fn on_click(mut db: bsqlite.Database, c: Config, calls: std.sync.Channel<Ca
     }
     if !yes { match servitor.store.approval(mut db, id)? { .Some(a) => note_refusal(mut db, a, "Refusé", a.person_id != who.id, wall())?, .None => {} } }
     let by = match servitor.store.person(mut db, who.id)? { .Some(x) => x.name, .None => "" }
-    respond(calls, d, 7, "${jtext(d, "message.content")}\n${if yes { pick(c.english, "✅ Accepté par", "✅ Accepted by") } else { pick(c.english, "❌ Refusé par", "❌ Refused by") }} $by.", false, late)
+    let answer = "${if yes { pick(c.english, "✅ Accepté par", "✅ Accepted by") } else { pick(c.english, "❌ Refusé par", "❌ Refused by") }} $by."
+    // Once answered, a request is only noise for the others of a channel. In private, it stays as a record.
+    respond(calls, d, 7, if jtext(d, "guild_id").is_empty() { "${jtext(d, "message.content")}\n$answer" } else { "-# $answer" }, false, late)
 }
 
 pub const PRIVACY: str = "**Ce que je garde**\n- Les messages des lieux où je suis, sur la machine de mon propriétaire. Lui seul peut techniquement les lire, DM compris.\n- Les souvenirs que je note. Ils sont privés : ils restent dans la conversation où ils sont nés. Je te demande avant d'en rendre un partageable avec les autres.\n- Mes conversations, résumés compris, passent par Claude, d'Anthropic. Les messages vocaux sont transcrits par OpenAI.\n- Je relis mes journées pour m'améliorer. Quand quelque chose marche mal, j'envoie une description technique, sans nom ni citation, à mon propriétaire, sur un dépôt GitHub privé.\n\n**Ce que tu peux faire**\n- `/memoire` pour voir, `/oublier` pour effacer.\n- `/effacer-historique` pour vider ma copie de la conversation et son résumé.\n- Supprimer un message sur Discord l'efface aussi de ma copie. Il peut rester dans mon résumé, mes journaux (90 jours) et mes sauvegardes."

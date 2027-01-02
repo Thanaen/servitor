@@ -230,11 +230,13 @@ pub fn offer(calls: std.sync.Channel<Call>, d: std.json.Value, xs: Vec<(str, str
 }
 
 /// Answers a click or a command. Kind 4 posts a message, 7 replaces the one holding the button.
-/// `late` is the bot's id when `defer_answer` came first, empty otherwise.
+/// `late` is the bot's id when `defer_answer` came first, empty otherwise. In a channel, 7 also removes its files.
 pub fn respond(calls: std.sync.Channel<Call>, d: std.json.Value, kind: i64, body: str, private_: bool, late: str = "") needs { std.sys.Clock, std.sys.Stdio } {
     // After a click, only a new message leaves the one with the buttons alone. An edit keeps who can see the message.
     let edits = !late.is_empty() && !(kind == 4 && jint(d, "type") == 3)
-    let data = jobj([("content", js(servitor.domain.clip(body, 1900))), ("flags", jn(if private_ && !edits { 64 } else { 4 })), ("components", jlist([])), ("allowed_mentions", jparse(r#"{"parse":[]}"#))])
+    let f: Vec<(str, std.json.Value)> = [("content", js(servitor.domain.clip(body, 1900))), ("flags", jn(if private_ && !edits { 64 } else { 4 })), ("components", jlist([])), ("allowed_mentions", jparse(r#"{"parse":[]}"#))]
+    if kind == 7 && !jtext(d, "guild_id").is_empty() { f.push(("attachments", jlist([]))) }
+    let data = jobj(f)
     if !late.is_empty() {
         let hook = "/webhooks/$late/${jtext(d, "token")}"
         let _ = leave(calls, if edits { Call { method: .Patch, path: "$hook/messages/@original", body: data.encode() } } else { Call { method: .Post, path: hook, body: data.encode() } })

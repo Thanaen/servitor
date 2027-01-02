@@ -23,7 +23,7 @@ class World:
     def __init__(s, bin, claude=HERE, keep=("PATH",)):
         s.bin = os.path.abspath(bin); s.claude = claude; s.keep = keep
         s.dir = tempfile.mkdtemp(prefix="servitor-e2e-"); s.ws = None; s.seq = 0; s.sent = []; s.hits = []; s.commands = None
-        s.next_id = 1000; s.history = {}; s.fail = []; s.identified = 0; s.resumed = 0; s.replies = []; s.defers = {}; s.edited = {}; s.procs = []; s.gw = None; s.nonces = {}; s.lost = 0; s.beats = True; s.pages = {}; s.refused = None; s.forum = []; s.patched = []; s.repo_private = True; s.closed = []; s.locked = set(); s.open = True; s.stuck = None; s.slow = {}; s.replay = []; s.hush = {}; s.silent = False; s.refuse_reads = None; s.pulse = []; s.reading = 0; s.peak = 0; s.reached = []; s.wait = lambda p: 0; s.down = lambda p: False; s.past = []; s.now = {}; s.most = {}; s.service_secs = 0; s.asked_at = {}; s.reports = []; s.mute = None
+        s.next_id = 1000; s.history = {}; s.fail = []; s.identified = 0; s.resumed = 0; s.replies = []; s.defers = {}; s.edited = {}; s.procs = []; s.gw = None; s.nonces = {}; s.lost = 0; s.beats = True; s.pages = {}; s.refused = None; s.forum = []; s.patched = []; s.deleted = []; s.limited = 0; s.repo_private = True; s.closed = []; s.locked = set(); s.open = True; s.stuck = None; s.slow = {}; s.replay = []; s.hush = {}; s.silent = False; s.refuse_reads = None; s.pulse = []; s.reading = 0; s.peak = 0; s.reached = []; s.wait = lambda p: 0; s.down = lambda p: False; s.past = []; s.now = {}; s.most = {}; s.service_secs = 0; s.asked_at = {}; s.reports = []; s.mute = None
     async def start(s):
         app = web.Application(client_max_size=50_000_000); app.router.add_route("*", "/{p:.*}", s.http)
         s.runner = web.AppRunner(app, handler_cancellation=True); await s.runner.setup(); site = web.TCPSite(s.runner, "127.0.0.1", 0); await site.start()
@@ -104,6 +104,9 @@ mcp.concerts = https://concerts.test/mcp x-api-key:concerts lister
             o = next((x for x in s.sent if x["id"] == m[2]), None)
             if m[2] == "555": return web.json_response({"id": "555", "author": {"id": "2"}, "content": "pas à moi"})
             return web.json_response({"id": m[2], "author": {"id": ME}, "content": o["content"] if o else "ancien", "components": (o or {}).get("components", [])})
+        if m and q.method == "DELETE":
+            if s.limited: s.limited -= 1; return web.json_response({"retry_after": 0.2}, status=429)
+            s.deleted.append((m[1], m[2])); return web.Response(status=204)
         if m and q.method == "PATCH": s.patched.append((m[1], m[2], json.loads(body))); return web.json_response({"id": m[2]})
         if p == "/guilds/g/roles": return web.json_response([{"id": "g", "permissions": "1024" if s.open else "0"}])
         if p.startswith("/guilds/"): s.hits.append(("membre", p, None)); return web.json_response({"message": "Unknown Member"}, status=404) if p.endswith("/9") else web.json_response({"user": {}})
@@ -127,6 +130,9 @@ mcp.concerts = https://concerts.test/mcp x-api-key:concerts lister
         if "/reactions/" in p: s.hits.append(("react", p, None)); return web.Response(status=204)
         if p.endswith("/threads"): return web.json_response({"id": "fil1", "type": 11, "name": json.loads(body)["name"], "parent_id": p.split("/")[2], "owner_id": ME})
         m = re.match(r"/channels/([^/]+)/messages$", p)
+        if m and q.method == "GET" and "after" not in q.query:  # les derniers, ceux du bot compris
+            mine = [{**x, "author": {"id": ME, "username": "moka"}} for x in s.sent if x["channel_id"] == m[1] and (m[1], x["id"]) not in s.deleted]
+            return web.json_response([{k: v for k, v in x.items() if k != "file"} for x in sorted(s.history.get(m[1], []) + mine, key=lambda x: -int(x["id"]))[:int(q.query.get("limit", 50))]])
         if m and q.method == "GET":
             after = q.query.get("after", "0"); msgs = [x for x in s.history.get(m[1], []) if int(x["id"]) > int(after or 0)]
             return web.json_response(list(reversed(msgs[:int(q.query.get("limit", 50))])))
@@ -683,6 +689,50 @@ async def vocal_ecrit(w):  # who calls the bot sees « is typing » while a voic
     await w.quiet(); n = len(w.sent); await w.say("dors 14 ;; dis deux", who="3", **chan); await asyncio.sleep(1); w.hits.clear(); await w.say(f"<@{ME}> dis trois", who="3", referenced_message={"id": "v1", "author": {"id": "1"}}, message_reference={"message_id": "v1"}, **chan)
     await w.until(lambda: [h for h in w.hits if h[0] == "muet"], "envoi à la transcription"); await asyncio.sleep(1); assert not written() and len(shown()) == 1, w.hits
     await w.until(lambda: len(shown()) > 1, "« écrit… » revient", 11); assert len(w.sent) == n; await w.until(lambda: len(w.sent) > n + 1, "réponses")
+
+@scenario
+async def message_supprime(w):
+    await w.ask("dis de trop"); own = w.sent[-1]["id"]; link = lambda *ids: json.dumps({"liens": [f"https://discord.com/channels/{i}" for i in ids]})
+    await w.ask('outil supprimer_message {"liens":["dernier"]}'); assert w.deleted == [("dm1", own)] and not w.sql(f"select 1 from message where discord_id = '{own}' and body <> ''"), w.deleted
+    for bad in (link("g/42/555"), link("g/42"), "{}", '{"liens":"https://discord.com/channels/g/42/556"}', link("g/42/556", "g/42/555")):
+        n = len(w.sent); await w.ask("outil supprimer_message " + bad); assert len(w.deleted) == 1 and not w.sent[-1].get("components"), (bad, w.deleted)
+    # Ailleurs, un accord : une seule demande pour tous, et un refus passager de Discord n'arrête rien.
+    await w.quiet(); n = len(w.sent); await w.say("outil supprimer_message " + link("5/77/701", "5/77/702")); m = await w.asked(n); assert "77/701" in m["content"] and "77/702" in m["content"] and len(w.deleted) == 1
+    await w.quiet(); await w.ask("outil supprimer_message " + link(f"5/77/{m['id']}")); assert "attend encore sa réponse" in w.sent[-1]["content"] and len(w.deleted) == 1, w.sent[-1]
+    w.limited = 1; await w.click(m, 0); await w.until(lambda: w.deleted[1:] == [("77", "701"), ("77", "702")], "suppression")
+    # « dernier » reste le message montré, même si une réponse est partie avant l'accord.
+    await w.quiet(); own = (await w.ask("dis le dernier"))["id"]; n = len(w.sent); await w.say('outil supprimer_message {"liens":["dernier","https://discord.com/channels/5/77/703"]}'); m = await w.asked(n); assert own in m["content"], m
+    await w.quiet(); await w.ask("dis plus récent"); await w.click(m, 0); await w.until(lambda: w.deleted[3:] == [("dm1", own), ("77", "703")], "le message montré")
+    # Une demande en attente est le dernier message : elle est refusée, et rien de plus ancien ne part à sa place.
+    await w.quiet(); await w.say('outil envoyer_message {"destination":"salon","texte":"attends"} ;; dors 2 ;; outil supprimer_message {"liens":["dernier"]}'); await w.until(lambda: "attend encore sa réponse" in w.sent[-1]["content"], "refus"); assert len(w.deleted) == 5, w.deleted; w.set("update approval set state = 'refuse' where action = 'envoyer_message'")
+    # Le lien montré est celui du message visé, pas celui qu'on a donné.
+    await w.quiet(); w.set("update place set discord_id = '66' where discord_id = 'c2'"); n = len(w.sent); await w.say('outil supprimer_message {"liens":["https://piege.test/channels/5/66/704"]}'); m = await w.asked(n)
+    assert "https://discord.com/channels/g/66/704" in m["content"] and "piege" not in m["content"], m
+    # La demande a reçu sa réponse : elle se supprime aussi, et ici sans rien demander.
+    await w.click(m, 0); await w.until(lambda: w.deleted[5:] == [("66", "704")], "message visé"); await w.quiet(); w.set("update place set discord_id = '88' where discord_id = 'dm1'"); await w.say("outil supprimer_message " + link(f"5/88/{m['id']}"), channel="88"); await w.until(lambda: w.deleted[6:] == [("88", m["id"])], "demande supprimée")
+
+@scenario
+async def demandes_repliees(w):  # une demande traitée ou oubliée ne garde ni son texte ni ses boutons dans un salon ; en privé, elle reste
+    chan = dict(channel="c1", guild="g", mentions=[{"id": ME, "username": "moka"}]); order = 'outil publier_forum {"forum":"concerts","titre":"%s","texte":"Le 3 mars","etiquettes":["metal"]}'
+    for i, word in ((0, "Accepté"), (1, "Refusé")):
+        await w.quiet(); n = len(w.sent); await w.say(f"<@{ME}> " + order % word, who="2", **chan); r = (await w.click(await w.asked(n), i, who="2"))["data"]
+        assert word in r["content"] and "3 mars" not in r["content"] and r["components"] == [] and r["attachments"] == [], r
+    await w.quiet(); n = len(w.sent); await w.say(f"<@{ME}> " + order % "Oubli", who="2", **chan); m = await w.asked(n); await w.quiet()
+    # Discord en panne au premier essai : le repli est refait.
+    w.down = lambda p: m["id"] in p; w.set("update approval set expires = unixepoch() - 1 where state = 'attente'"); await w.until(lambda: [p for p in w.reached if m["id"] in p], "premier essai", 40); assert not w.patched
+    w.down = lambda p: False; await w.until(lambda: w.patched, "demande oubliée repliée", 40); await asyncio.sleep(17); assert len(w.patched) == 1; assert w.patched[0][:2] == ("c1", m["id"]) and "Oubli" not in w.patched[0][2]["content"] and w.patched[0][2]["components"] == [] and w.patched[0][2]["flags"] == 4, w.patched
+    # Une demande que Discord prend seulement après son expiration est repliée à son arrivée.
+    w.set("insert into approval(place_id, person_id, by_owner, action, args, summary, state, created, expires) select id, 1, 0, 'a', '{}', '', 'expire', 0, unixepoch() - 1 from place where discord_id = 'c1'")
+    w.set("insert into outbox(place_id, body, approval_id, nonce, state, at) select place_id, 'trop tard', id, 'tard', 'attente', 0 from approval where action = 'a'")
+    late = (await w.until(lambda: [x for x in w.sent if x["content"] == "trop tard"], "demande tardive"))[0]; await w.until(lambda: w.patched[1:] and w.patched[1][:2] == ("c1", late["id"]), "demande tardive repliée", 40)
+    await w.quiet(); n = len(w.sent); await w.say('outil envoyer_message {"destination":"salon","texte":"bien reçu"}', who="2"); r = (await w.click(await w.asked(n), 0, who="2"))["data"]
+    assert "bien reçu" in r["content"] and "Accepté" in r["content"] and "attachments" not in r, r
+
+@scenario
+async def page_refusee(w):  # une page qui ne s'ouvre pas mène au navigateur, puis à un aveu ; une page absente, non
+    w.pages["site.test/refus"] = lambda: web.Response(status=403)
+    r = (await w.ask('https://site.test/refus ;; outil lire_page {"url":"https://site.test/refus"}'))["content"]; assert "répond 403" in r and "navigateur" in r and "pas pu lire" in r, r
+    r = (await w.ask('https://site.test/absente ;; outil lire_page {"url":"https://site.test/absente"}'))["content"]; assert "répond 404" in r and "navigateur" not in r, r
 
 @scenario
 async def forums(w):

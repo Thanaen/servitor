@@ -62,6 +62,7 @@ pub fn recover(mut db: bsqlite.Database, now: i64, english: bool) -> i64 needs {
 pub fn clock_loop(mut db: bsqlite.Database, c: Config, bot: Bot) needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { bsqlite.Error } {
     let last_day: i64 = 0
     let last_ping: i64 = 0
+    let next_fold: i64 = 0
     let next_proof: u64 = 0
     let next_check: u64 = 0
     let next_wipe: u64 = 0
@@ -86,6 +87,7 @@ pub fn clock_loop(mut db: bsqlite.Database, c: Config, bot: Bot) needs { http.Cl
             if !url.is_empty() && now - seen < 180 { let _ = try call(c, .Get, url, [("user-agent", "servitor")], [], 100_000, 10) }
         }
         for a in servitor.store.expire_approvals(mut db, now)? { note_refusal(mut db, a, "Personne n'a répondu en 24 h", a.by_owner, now)? }
+        if now >= next_fold { let wait = fold_requests(mut db, c, bot, now)?; next_fold = wall() + wait }
         warn_quota(mut db, c, bot, now)?
         if now - last_commands >= 600 { last_commands = now; if !register_commands(mut db, c, bot)? { log("discord: commandes toujours pas enregistrées") } }
         if c.auto_reports && now >= next_reports {
@@ -169,6 +171,23 @@ pub fn reason_of(tool_name: str, result: str, english: bool) -> str {
     let end = result.len()
     for mark in [":", "«", "\n", "("] { end = std.num.min(end, std.text.find(result, mark) ?? end) }
     " ${pick(english, "Dernière raison :", "Last reason:")} ${servitor.domain.clip(std.text.trim(servitor.domain.cut(result, 0, end)), 100)}"
+}
+
+/// Seconds between two looks at the requests to fold.
+priv const FOLD_SECS: i64 = 15
+
+/// Folds the requests nobody answered, in channels: their text and their buttons are only noise there. What Discord does
+/// not take now is tried again at the next pass. Gives the seconds to wait before it.
+priv fn fold_requests(mut db: bsqlite.Database, c: Config, bot: Bot, now: i64) -> i64 needs { http.Client, std.sys.Fs } fails { bsqlite.Error } {
+    let small = jobj([("content", js(pick(c.english, "-# Demande d'accord restée sans réponse.", "-# Approval request left unanswered."))), ("flags", jn(4)), ("components", jlist([])), ("attachments", jlist([]))]).encode()
+    for x in servitor.store.requests_to_fold(mut db, now)? {
+        let r = try { ask(c, bot.token, .Patch, "/channels/${x.1}/messages/${x.2}", small, 10)? } catch { WebFail { .. } => return FOLD_SECS }
+        if r.status == 429 { return std.num.max(FOLD_SECS, asked_wait(r)) }
+        // A refused token is replaced one day; any other refusal is final.
+        if r.status == 401 || r.status >= 500 { return FOLD_SECS }
+        servitor.store.folded(mut db, x.0)?
+    }
+    FOLD_SECS
 }
 
 /// Tells the owner, once per window, that automations wait for the subscription.
